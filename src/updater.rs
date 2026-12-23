@@ -1,11 +1,12 @@
 // --- Actualización automática vía GitHub Releases con verificación SHA-256 ---
 
 use std::collections::HashMap;
-use std::fs::{self, File};
-use std::io::{self, Read};
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Duration;
+use std::sync::Once;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -19,9 +20,80 @@ pub const GITHUB_LATEST_RELEASE_URL: &str =
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const POST_UPDATE_WAIT_ARG: &str = "--post-update-wait";
 const USER_AGENT: &str = "NavIto-Updater";
+const ACCEPT_HEADER: &str = "application/vnd.github+json";
 const MAX_ASSET_BYTES: u64 = 150 * 1024 * 1024;
+const API_TIMEOUT: Duration = Duration::from_secs(30);
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(120);
 const OLD_BINARY_NAME_WIN: &str = "navito.old.exe";
 const OLD_BINARY_NAME_UNIX: &str = "navito.old";
+const UPDATER_LOG_FILE: &str = "updater.log";
+const MAX_LOG_BYTES: u64 = 256 * 1024;
+
+static LOG_INIT: Once = Once::new();
+
+// --- Registro diagnóstico persistente ---
+
+pub fn updater_log_path() -> Option<PathBuf> {
+    navito_root().map(|root| root.join(UPDATER_LOG_FILE))
+}
+
+fn truncate_log_at(path: &Path) {
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if let Ok(mut file) = OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .open(path)
+    {
+        let ts = unix_seconds();
+        let _ = writeln!(
+            file,
+            "[{ts}] NavIto updater log iniciado (v{CURRENT_VERSION})"
+        );
+    }
+}
+
+pub fn init_log() {
+    LOG_INIT.call_once(|| {
+        if let Some(path) = updater_log_path() {
+            truncate_log_at(&path);
+        }
+    });
+}
+
+pub fn log_line(message: &str) {
+    let Some(path) = updater_log_path() else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if let Ok(meta) = fs::metadata(&path)
+        && meta.len() > MAX_LOG_BYTES
+    {
+        truncate_log_at(&path);
+    }
+    if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(&path) {
+        let ts = unix_seconds();
+        let _ = writeln!(file, "[{ts}] {message}");
+    }
+}
+
+fn unix_seconds() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn build_http_agent(timeout: Duration) -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .timeout_global(Some(timeout))
+        .build()
+        .new_agent()
+}
 
 // --- Modelos de GitHub Releases ---
 
@@ -185,37 +257,48 @@ fn select_platform_asset(assets: &[GithubAsset]) -> Option<GithubAsset> {
     {
         if let Some(zip_asset) = assets
             .iter()
-            .find(|a| a.name.eq_ignore_ascii_case("navito-windows-x64.zip"))
+            .find(|a| a.name.trim().eq_ignore_ascii_case("navito-windows-x64.zip"))
         {
             return Some(zip_asset.clone());
         }
         if let Some(exe_asset) = assets.iter().find(|a| {
-            let lower = a.name.to_ascii_lowercase();
+            let lower = a.name.trim().to_ascii_lowercase();
             lower.ends_with(".exe") && (lower.contains("setup") || lower.contains("navito"))
         }) {
             return Some(exe_asset.clone());
         }
         assets
             .iter()
-            .find(|a| a.name.to_ascii_lowercase().ends_with(".msi"))
+            .find(|a| a.name.trim().to_ascii_lowercase().ends_with(".msi"))
             .cloned()
     }
     #[cfg(not(target_os = "windows"))]
     {
         if let Some(zip_asset) = assets
             .iter()
-            .find(|a| a.name.eq_ignore_ascii_case("navito-linux-x64.zip"))
+            .find(|a| a.name.trim().eq_ignore_ascii_case("navito-linux-x64.zip"))
         {
             return Some(zip_asset.clone());
         }
         assets
             .iter()
             .find(|a| {
-                let lower = a.name.to_ascii_lowercase();
+                let lower = a.name.trim().to_ascii_lowercase();
                 lower.ends_with(".appimage") || lower.ends_with(".deb")
             })
             .cloned()
     }
+}
+
+fn select_checksums_asset(assets: &[GithubAsset]) -> Option<&GithubAsset> {
+    assets
+        .iter()
+        .find(|a| a.name.trim().eq_ignore_ascii_case("SHA256SUMS.txt"))
+}
+
+fn normalize_release_notes(body: Option<String>) -> Option<String> {
+    body.map(|text| text.trim().to_string())
+        .filter(|text| !text.is_empty())
 }
 
 fn updates_dir_for(version: &str) -> Result<PathBuf, String> {
@@ -237,8 +320,10 @@ fn updates_dir_for(version: &str) -> Result<PathBuf, String> {
     Ok(dir)
 }
 
-fn download_to_path(url: &str, dest: &Path) -> Result<(), String> {
-    let mut resp = ureq::get(url)
+fn download_to_path(url: &str, dest: &Path) -> Result<u64, String> {
+    let agent = build_http_agent(DOWNLOAD_TIMEOUT);
+    let mut resp = agent
+        .get(url)
         .header("User-Agent", USER_AGENT)
         .call()
         .map_err(|err| format!("Error descargando archivo: {err}"))?;
@@ -251,102 +336,102 @@ fn download_to_path(url: &str, dest: &Path) -> Result<(), String> {
         let _ = fs::remove_file(dest);
         return Err("El archivo de actualización excede el tamaño máximo permitido".to_string());
     }
-    Ok(())
+    Ok(written)
 }
 
 fn run_update_check(proxy: &EventLoopProxy<AppEvent>, auto_download: bool) {
+    init_log();
+    log_line(&format!(
+        "Iniciando comprobación de actualización (current=v{CURRENT_VERSION}, auto_download={auto_download})"
+    ));
     emit_status(proxy, "checking", None, None, None, None);
 
-    let mut resp = match ureq::get(GITHUB_LATEST_RELEASE_URL)
+    let agent = build_http_agent(API_TIMEOUT);
+    log_line(&format!("GET {GITHUB_LATEST_RELEASE_URL}"));
+    let mut resp = match agent
+        .get(GITHUB_LATEST_RELEASE_URL)
         .header("User-Agent", USER_AGENT)
-        .header("Accept", "application/vnd.github+json")
+        .header("Accept", ACCEPT_HEADER)
         .call()
     {
         Ok(r) => r,
         Err(err) => {
-            emit_status(
-                proxy,
-                "error",
-                None,
-                None,
-                Some(format!("No se pudo consultar GitHub Releases: {err}")),
-                None,
-            );
+            let msg = format!("No se pudo consultar GitHub Releases: {err}");
+            log_line(&format!("ERROR red/HTTP: {msg}"));
+            emit_status(proxy, "error", None, None, Some(msg), None);
             return;
         }
     };
+
+    let status_code = resp.status();
+    log_line(&format!("HTTP status recibido: {status_code}"));
 
     let body_text = match resp.body_mut().read_to_string() {
         Ok(text) => text,
         Err(err) => {
-            emit_status(
-                proxy,
-                "error",
-                None,
-                None,
-                Some(format!("Error leyendo respuesta de GitHub Releases: {err}")),
-                None,
-            );
+            let msg = format!("Error leyendo respuesta de GitHub Releases: {err}");
+            log_line(&format!("ERROR lectura cuerpo: {msg}"));
+            emit_status(proxy, "error", None, None, Some(msg), None);
             return;
         }
     };
+    log_line(&format!(
+        "Respuesta JSON recibida ({} bytes)",
+        body_text.len()
+    ));
 
     let release: GithubRelease = match serde_json::from_str(&body_text) {
         Ok(rel) => rel,
         Err(err) => {
-            emit_status(
-                proxy,
-                "error",
-                None,
-                None,
-                Some(format!("Respuesta inválida de GitHub Releases: {err}")),
-                None,
-            );
+            let msg = format!("Respuesta inválida de GitHub Releases: {err}");
+            log_line(&format!("ERROR parseo JSON: {msg}"));
+            emit_status(proxy, "error", None, None, Some(msg), None);
             return;
         }
     };
 
     let latest = release.tag_name.trim().to_string();
-    let notes = release.body.clone();
-    if !is_newer_version(CURRENT_VERSION, &latest) {
+    let notes = normalize_release_notes(release.body);
+    let asset_names: Vec<&str> = release.assets.iter().map(|a| a.name.as_str()).collect();
+    log_line(&format!(
+        "Release detectada: tag='{latest}', notes_len={}, assets={asset_names:?}",
+        notes.as_ref().map(String::len).unwrap_or(0)
+    ));
+
+    let newer = is_newer_version(CURRENT_VERSION, &latest);
+    log_line(&format!(
+        "Comparación SemVer: current={:?} vs latest={:?} => newer={newer}",
+        parse_semver(CURRENT_VERSION),
+        parse_semver(&latest)
+    ));
+    if !newer {
+        log_line("Sin actualización nueva; estado=up_to_date");
         emit_status(proxy, "up_to_date", Some(latest), notes, None, None);
         return;
     }
 
     if !auto_download {
+        log_line("Actualización disponible sin descarga automática; estado=available");
         emit_status(proxy, "available", Some(latest), notes, None, None);
         return;
     }
 
     let Some(asset) = select_platform_asset(&release.assets) else {
-        emit_status(
-            proxy,
-            "error",
-            Some(latest),
-            notes,
-            Some("La release no incluye un paquete compatible para esta plataforma".to_string()),
-            None,
-        );
+        let msg = "La release no incluye un paquete compatible para esta plataforma".to_string();
+        log_line(&format!("ERROR asset: {msg}"));
+        emit_status(proxy, "error", Some(latest), notes, Some(msg), None);
         return;
     };
+    log_line(&format!("Asset seleccionado: {}", asset.name));
 
-    let Some(sums_asset) = release
-        .assets
-        .iter()
-        .find(|a| a.name.eq_ignore_ascii_case("SHA256SUMS.txt"))
-    else {
-        emit_status(
-            proxy,
-            "error",
-            Some(latest),
-            notes,
-            Some(
-                "Falta SHA256SUMS.txt en la release; descarga cancelada por seguridad".to_string(),
-            ),
-            None,
-        );
+    let Some(sums_asset) = select_checksums_asset(&release.assets) else {
+        let msg =
+            "Falta SHA256SUMS.txt en la release; descarga cancelada por seguridad".to_string();
+        log_line(&format!("ERROR checksums: {msg}"));
+        emit_status(proxy, "error", Some(latest), notes, Some(msg), None);
         return;
     };
+    log_line(&format!("Asset SHA-256 seleccionado: {}", sums_asset.name));
 
     emit_status(
         proxy,
@@ -357,63 +442,65 @@ fn run_update_check(proxy: &EventLoopProxy<AppEvent>, auto_download: bool) {
         None,
     );
 
-    let sums_text = match ureq::get(&sums_asset.browser_download_url)
+    let sums_text = match agent
+        .get(&sums_asset.browser_download_url)
         .header("User-Agent", USER_AGENT)
         .call()
         .and_then(|mut r| r.body_mut().read_to_string())
     {
         Ok(t) => t,
         Err(err) => {
-            emit_status(
-                proxy,
-                "error",
-                Some(latest),
-                notes,
-                Some(format!("No se pudo descargar SHA256SUMS.txt: {err}")),
-                None,
-            );
+            let msg = format!("No se pudo descargar SHA256SUMS.txt: {err}");
+            log_line(&format!("ERROR descarga SHA256SUMS: {msg}"));
+            emit_status(proxy, "error", Some(latest), notes, Some(msg), None);
             return;
         }
     };
 
     let sums = parse_sha256_sums(&sums_text);
-    let asset_key = asset.name.to_ascii_lowercase();
+    let asset_key = asset.name.trim().to_ascii_lowercase();
     let Some(expected_hash) = sums.get(&asset_key) else {
-        emit_status(
-            proxy,
-            "error",
-            Some(latest),
-            notes,
-            Some(format!(
-                "SHA256SUMS.txt no contiene hash para {}",
-                asset.name
-            )),
-            None,
-        );
+        let keys: Vec<&String> = sums.keys().collect();
+        let msg = format!("SHA256SUMS.txt no contiene hash para {}", asset.name);
+        log_line(&format!("ERROR checksum faltante: {msg} (claves={keys:?})"));
+        emit_status(proxy, "error", Some(latest), notes, Some(msg), None);
         return;
     };
+    log_line(&format!("Hash esperado para {asset_key}: {expected_hash}"));
 
     let dir = match updates_dir_for(&latest) {
         Ok(d) => d,
         Err(err) => {
+            log_line(&format!("ERROR creando carpeta de actualizaciones: {err}"));
             emit_status(proxy, "error", Some(latest), notes, Some(err), None);
             return;
         }
     };
 
-    let dest = dir.join(&asset.name);
-    if let Err(err) = download_to_path(&asset.browser_download_url, &dest) {
-        let _ = fs::remove_file(&dest);
-        emit_status(proxy, "error", Some(latest), notes, Some(err), None);
-        return;
-    }
+    let dest = dir.join(asset.name.trim());
+    log_line(&format!("Descargando paquete hacia {}", dest.display()));
+    let written = match download_to_path(&asset.browser_download_url, &dest) {
+        Ok(bytes) => bytes,
+        Err(err) => {
+            let _ = fs::remove_file(&dest);
+            log_line(&format!("ERROR descarga paquete: {err}"));
+            emit_status(proxy, "error", Some(latest), notes, Some(err), None);
+            return;
+        }
+    };
+    log_line(&format!("Paquete descargado ({written} bytes)"));
 
     if let Err(err) = verify_file_sha256(&dest, expected_hash) {
         let _ = fs::remove_file(&dest);
+        log_line(&format!("ERROR verificación SHA-256: {err}"));
         emit_status(proxy, "error", Some(latest), notes, Some(err), None);
         return;
     }
 
+    log_line(&format!(
+        "SHA-256 verificado correctamente; actualización lista en {}",
+        dest.display()
+    ));
     emit_status(proxy, "ready", Some(latest), notes, None, Some(dest));
 }
 
@@ -472,6 +559,12 @@ fn collect_staged_candidates(
             .and_then(|p| p.file_name())
             .and_then(|n| n.to_str())
             .and_then(parse_semver);
+        if let Some(current_ver) = parse_semver(CURRENT_VERSION)
+            && let Some(candidate_ver) = ver
+            && candidate_ver <= current_ver
+        {
+            continue;
+        }
         let modified = entry
             .metadata()
             .and_then(|m| m.modified())
@@ -492,11 +585,18 @@ fn is_dir_writable(dir: &Path) -> bool {
 }
 
 pub fn apply_staged_update_and_restart(staged_path: &Path) -> Result<bool, String> {
+    init_log();
+    log_line(&format!(
+        "Aplicando actualización desde {}",
+        staged_path.display()
+    ));
     if !staged_path.exists() {
-        return Err(format!(
+        let msg = format!(
             "No se encontró el archivo de actualización: {}",
             staged_path.display()
-        ));
+        );
+        log_line(&format!("ERROR reemplazo: {msg}"));
+        return Err(msg);
     }
     let ext = staged_path
         .extension()
@@ -769,11 +869,34 @@ mod tests {
     #[test]
     fn compares_semver_versions_correctly() {
         assert!(is_newer_version("0.1.0", "v0.1.1"));
+        assert!(is_newer_version("0.1.7", "v0.2.0"));
+        assert!(is_newer_version("0.9.0", "0.10.0"));
         assert!(is_newer_version("0.2.0", "0.10.0"));
         assert!(is_newer_version("v0.1.3-alpha", "v0.1.4"));
         assert!(!is_newer_version("0.1.4", "0.1.4"));
         assert!(!is_newer_version("v0.2.0", "0.1.9"));
         assert!(!is_newer_version("invalid", "0.1.4"));
+    }
+
+    #[test]
+    fn deserializes_release_with_null_or_empty_body_and_case_insensitive_assets() {
+        let with_null = r#"{
+            "tag_name": "v0.2.0",
+            "body": null,
+            "assets": [
+                { "name": "NAVITO-WINDOWS-X64.ZIP", "browser_download_url": "https://example.com/app.zip" },
+                { "name": "sha256sums.txt", "browser_download_url": "https://example.com/sums.txt" }
+            ]
+        }"#;
+        let rel: GithubRelease = serde_json::from_str(with_null).unwrap();
+        assert_eq!(rel.tag_name, "v0.2.0");
+        assert_eq!(normalize_release_notes(rel.body), None);
+        assert!(select_platform_asset(&rel.assets).is_some());
+        assert!(select_checksums_asset(&rel.assets).is_some());
+
+        let with_empty = r#"{ "tag_name": "v0.2.1", "body": "   ", "assets": [] }"#;
+        let rel_empty: GithubRelease = serde_json::from_str(with_empty).unwrap();
+        assert_eq!(normalize_release_notes(rel_empty.body), None);
     }
 
     #[test]

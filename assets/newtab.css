@@ -485,8 +485,10 @@ body.opacity-solid {
   font-size: 13px;
 }
 
-.hidden {
+.hidden,
+.modal-backdrop.hidden {
   display: none !important;
+  pointer-events: none !important;
 }
 
 /* --- Asistente de bienvenida (Onboarding) --- */

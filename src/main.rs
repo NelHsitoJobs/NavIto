@@ -33,6 +33,38 @@ use crate::ipc::AppEvent;
 
 // --- Integración de proceso Windows ---
 
+fn startup_log_path() -> Option<std::path::PathBuf> {
+    addons::navito_root().map(|root| root.join("startup.log"))
+}
+
+fn append_startup_log(message: &str) {
+    use std::io::Write;
+
+    eprintln!("[NavIto] {message}");
+    let Some(path) = startup_log_path() else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(meta) = std::fs::metadata(&path)
+        && meta.len() > 128 * 1024
+    {
+        let _ = std::fs::remove_file(&path);
+    }
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+    {
+        let _ = writeln!(file, "[{ts}] {message}");
+    }
+}
+
 #[cfg(target_os = "windows")]
 struct ProcessJobGuard(isize);
 
@@ -112,6 +144,8 @@ fn init_windows_process_grouping() -> Option<ProcessJobGuard> {
         ) -> i32;
         fn AssignProcessToJobObject(h_job: isize, h_process: isize) -> i32;
         fn GetCurrentProcess() -> isize;
+        fn GetLastError() -> u32;
+        fn CloseHandle(h_object: *mut c_void) -> i32;
     }
 
     let app_id: Vec<u16> = "NelHsitoJobs.NavIto"
@@ -119,9 +153,19 @@ fn init_windows_process_grouping() -> Option<ProcessJobGuard> {
         .chain(std::iter::once(0))
         .collect();
     unsafe {
-        let _ = SetCurrentProcessExplicitAppUserModelID(app_id.as_ptr());
+        let aumid_hr = SetCurrentProcessExplicitAppUserModelID(app_id.as_ptr());
+        if aumid_hr < 0 {
+            append_startup_log(&format!(
+                "SetCurrentProcessExplicitAppUserModelID aviso HRESULT=0x{:08x}",
+                aumid_hr as u32
+            ));
+        }
         let job = CreateJobObjectW(ptr::null_mut(), ptr::null());
         if job == 0 {
+            append_startup_log(&format!(
+                "CreateJobObjectW falló (error={}); continuando sin Job Object",
+                GetLastError()
+            ));
             return None;
         }
         let mut info = JobObjectExtendedLimitInformation::default();
@@ -133,8 +177,22 @@ fn init_windows_process_grouping() -> Option<ProcessJobGuard> {
             (&info as *const JobObjectExtendedLimitInformation).cast::<c_void>(),
             std::mem::size_of::<JobObjectExtendedLimitInformation>() as u32,
         );
-        if configured != 0 {
-            let _ = AssignProcessToJobObject(job, GetCurrentProcess());
+        if configured == 0 {
+            append_startup_log(&format!(
+                "SetInformationJobObject falló (error={}); continuando sin Job Object",
+                GetLastError()
+            ));
+            let _ = CloseHandle(job as *mut c_void);
+            return None;
+        }
+        let assigned = AssignProcessToJobObject(job, GetCurrentProcess());
+        if assigned == 0 {
+            append_startup_log(&format!(
+                "AssignProcessToJobObject rechazado (error={}); continuando sin Job Object",
+                GetLastError()
+            ));
+            let _ = CloseHandle(job as *mut c_void);
+            return None;
         }
         Some(ProcessJobGuard(job))
     }
@@ -160,6 +218,7 @@ fn main() {
         return;
     }
 
+    updater::init_log();
     updater::cleanup_old_binary();
 
     let post_update_wait = std::env::args()

@@ -143,6 +143,17 @@ CREATE TABLE IF NOT EXISTS passwords (
     UNIQUE(origin, username)
 );
 
+CREATE TABLE IF NOT EXISTS downloads (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL,
+    path TEXT NOT NULL,
+    url TEXT NOT NULL,
+    status TEXT NOT NULL,
+    received_bytes INTEGER NOT NULL DEFAULT 0,
+    total_bytes INTEGER,
+    started_at INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS security_exceptions (
     host TEXT PRIMARY KEY,
     allow_http INTEGER NOT NULL DEFAULT 0,
@@ -211,9 +222,57 @@ impl Storage {
         self.conn
             .execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")?;
         self.conn.execute_batch(SCHEMA_SQL)?;
+        self.migrate_settings_schema();
         self.seed_default_shortcuts()?;
         self.seed_default_bookmarks()?;
         Ok(())
+    }
+
+    pub fn migrate_settings_schema(&self) {
+        const SETTING_MIGRATION_COLUMNS: [(&str, &str); 5] = [
+            ("language", "TEXT NOT NULL DEFAULT 'en'"),
+            ("onboarding_completed", "INTEGER NOT NULL DEFAULT 0"),
+            ("transparent_mode", "INTEGER NOT NULL DEFAULT 1"),
+            ("theme_accent", "TEXT NOT NULL DEFAULT '#6c5ce7'"),
+            ("startup_mode", "TEXT NOT NULL DEFAULT 'newtab'"),
+        ];
+        for (col, spec) in SETTING_MIGRATION_COLUMNS {
+            let sql = format!("ALTER TABLE settings ADD COLUMN {col} {spec}");
+            if let Err(err) = self.conn.execute(&sql, []) {
+                let msg = err.to_string().to_ascii_lowercase();
+                if !msg.contains("duplicate column") {
+                    eprintln!("[NavIto] Migración SQLite aviso ({col}): {err}");
+                }
+            }
+        }
+    }
+
+    pub fn sync_settings_columns(
+        &self,
+        key: &str,
+        language: &str,
+        onboarding_completed: bool,
+        transparent_mode: bool,
+        theme_accent: &str,
+        startup_mode: &str,
+    ) {
+        let _ = self.conn.execute(
+            "UPDATE settings
+             SET language = ?2,
+                 onboarding_completed = ?3,
+                 transparent_mode = ?4,
+                 theme_accent = ?5,
+                 startup_mode = ?6
+             WHERE key = ?1",
+            params![
+                key,
+                language,
+                if onboarding_completed { 1_i64 } else { 0_i64 },
+                if transparent_mode { 1_i64 } else { 0_i64 },
+                theme_accent,
+                startup_mode,
+            ],
+        );
     }
 
     fn seed_default_shortcuts(&self) -> rusqlite::Result<()> {
@@ -1099,6 +1158,74 @@ impl Storage {
     pub fn delete_password(&self, id: i64) -> rusqlite::Result<()> {
         self.conn
             .execute("DELETE FROM passwords WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    // --- Historial persistente de descargas ---
+
+    pub fn upsert_download(&self, item: &crate::ipc::DownloadInfo) -> rusqlite::Result<()> {
+        let status = match item.status {
+            crate::ipc::DownloadStatus::InProgress => "in_progress",
+            crate::ipc::DownloadStatus::Completed => "completed",
+            crate::ipc::DownloadStatus::Failed => "failed",
+        };
+        let total = item.total_bytes.map(|v| v as i64);
+        self.conn.execute(
+            "INSERT INTO downloads (id, name, path, url, status, received_bytes, total_bytes, started_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+             ON CONFLICT(id) DO UPDATE SET
+                 name = excluded.name,
+                 path = excluded.path,
+                 url = excluded.url,
+                 status = excluded.status,
+                 received_bytes = excluded.received_bytes,
+                 total_bytes = excluded.total_bytes,
+                 started_at = excluded.started_at",
+            params![
+                item.id as i64,
+                item.name,
+                item.path,
+                item.url,
+                status,
+                item.received_bytes as i64,
+                total,
+                item.started_at,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_downloads(&self, limit: usize) -> rusqlite::Result<Vec<crate::ipc::DownloadInfo>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, name, path, url, status, received_bytes, total_bytes, started_at
+             FROM downloads
+             ORDER BY started_at DESC, id DESC
+             LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![limit.clamp(1, 500) as i64], |row| {
+            let status_raw: String = row.get(4)?;
+            let status = match status_raw.as_str() {
+                "in_progress" => crate::ipc::DownloadStatus::InProgress,
+                "completed" => crate::ipc::DownloadStatus::Completed,
+                _ => crate::ipc::DownloadStatus::Failed,
+            };
+            let total_raw: Option<i64> = row.get(6)?;
+            Ok(crate::ipc::DownloadInfo {
+                id: row.get::<_, i64>(0)?.max(0) as u64,
+                name: row.get(1)?,
+                path: row.get(2)?,
+                url: row.get(3)?,
+                status,
+                received_bytes: row.get::<_, i64>(5)?.max(0) as u64,
+                total_bytes: total_raw.filter(|v| *v >= 0).map(|v| v as u64),
+                started_at: row.get(7)?,
+            })
+        })?;
+        rows.collect()
+    }
+
+    pub fn clear_downloads(&self) -> rusqlite::Result<()> {
+        self.conn.execute("DELETE FROM downloads", [])?;
         Ok(())
     }
 }

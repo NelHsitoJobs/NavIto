@@ -4,8 +4,10 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::ipc::{DownloadId, DownloadInfo, DownloadStatus};
+use crate::storage::Storage;
 
 pub struct DownloadManager {
     items: HashMap<DownloadId, DownloadInfo>,
@@ -28,6 +30,35 @@ impl DownloadManager {
         }
     }
 
+    pub fn load_from_storage(&mut self, storage: &Storage) {
+        let Ok(rows) = storage.list_downloads(500) else {
+            return;
+        };
+        let mut max_id = 0_u64;
+        for mut item in rows {
+            if item.id > max_id {
+                max_id = item.id;
+            }
+            if item.status == DownloadStatus::InProgress {
+                item.status = DownloadStatus::Failed;
+            }
+            if item.total_bytes.is_none()
+                && item.status == DownloadStatus::Completed
+                && let Ok(meta) = fs::metadata(&item.path)
+            {
+                let len = meta.len();
+                item.received_bytes = len;
+                item.total_bytes = Some(len);
+            }
+            self.items.insert(item.id, item);
+        }
+        self.next_id = max_id.saturating_add(1).max(1);
+    }
+
+    pub fn next_sequence_start(&self) -> DownloadId {
+        self.next_id
+    }
+
     pub fn allocate_id(&mut self) -> DownloadId {
         let id = self.next_id;
         self.next_id += 1;
@@ -39,15 +70,42 @@ impl DownloadManager {
             .file_name()
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_else(|| "descarga".to_string());
+        let started_at = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
         let info = DownloadInfo {
             id,
             name,
             path,
             url,
             status: DownloadStatus::InProgress,
+            received_bytes: 0,
+            total_bytes: None,
+            started_at,
         };
+        if id >= self.next_id {
+            self.next_id = id.saturating_add(1);
+        }
         self.items.insert(id, info.clone());
         info
+    }
+
+    pub fn update_progress(
+        &mut self,
+        id: DownloadId,
+        received_bytes: u64,
+        total_bytes: Option<u64>,
+    ) -> Option<DownloadInfo> {
+        let item = self.items.get_mut(&id)?;
+        if item.status != DownloadStatus::InProgress {
+            return None;
+        }
+        item.received_bytes = received_bytes;
+        if let Some(total) = total_bytes.filter(|v| *v > 0) {
+            item.total_bytes = Some(total);
+        }
+        Some(item.clone())
     }
 
     pub fn mark_completed(
@@ -63,6 +121,11 @@ impl DownloadManager {
             }
             item.path = final_path;
         }
+        if success && let Ok(meta) = fs::metadata(&item.path) {
+            let len = meta.len();
+            item.received_bytes = len;
+            item.total_bytes = Some(len);
+        }
         item.status = if success {
             DownloadStatus::Completed
         } else {
@@ -75,7 +138,52 @@ impl DownloadManager {
         self.items.get(&id)
     }
 
+    pub fn all_sorted(&self) -> Vec<DownloadInfo> {
+        let mut list: Vec<DownloadInfo> = self.items.values().cloned().collect();
+        list.sort_by(|a, b| {
+            b.started_at
+                .cmp(&a.started_at)
+                .then_with(|| b.id.cmp(&a.id))
+        });
+        list
+    }
+
+    pub fn clear_all(&mut self, storage: &Storage) {
+        self.items
+            .retain(|_, item| item.status == DownloadStatus::InProgress);
+        let _ = storage.clear_downloads();
+        for item in self.items.values() {
+            let _ = storage.upsert_download(item);
+        }
+    }
+
     // --- Acciones nativas del SO ---
+
+    pub fn open_downloads_folder(&self, custom_file_manager: Option<&str>) -> Result<(), String> {
+        let dir = user_downloads_dir();
+        #[cfg(target_os = "windows")]
+        {
+            if let Some(arke_path) = resolve_arke_executable(custom_file_manager)
+                && Command::new(arke_path).arg(&dir).spawn().is_ok()
+            {
+                return Ok(());
+            }
+            Command::new("explorer.exe")
+                .arg(&dir)
+                .spawn()
+                .map(|_| ())
+                .map_err(|err| err.to_string())
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = custom_file_manager;
+            Command::new("xdg-open")
+                .arg(&dir)
+                .spawn()
+                .map(|_| ())
+                .map_err(|err| err.to_string())
+        }
+    }
 
     pub fn open_file(&self, id: DownloadId) -> Result<(), String> {
         let item = self

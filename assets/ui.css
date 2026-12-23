@@ -23,7 +23,21 @@ body {
   flex-direction: column;
   border-bottom: none;
   box-shadow: inset 0 -1px 0 rgba(255, 255, 255, 0.08);
+  pointer-events: auto;
+  -webkit-app-region: no-drag;
   transition: background 180ms ease, box-shadow 140ms ease;
+}
+
+.chrome-shell button,
+.chrome-shell input,
+.chrome-shell select,
+.chrome-shell .tab,
+.chrome-shell .tab-bar,
+.chrome-shell .toolbar,
+.chrome-shell .omnibox-form,
+.chrome-shell .bookmarks-bar {
+  pointer-events: auto;
+  -webkit-app-region: no-drag;
 }
 
 .chrome-shell.drop-target-active {
@@ -769,6 +783,7 @@ body.layout-compact.with-bookmarks .chrome-shell {
 
 .hidden {
   display: none !important;
+  pointer-events: none !important;
 }
 
 .palette-overlay {

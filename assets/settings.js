@@ -93,7 +93,9 @@ let copyPendingId = null;
 let toastTimer = null;
 
 function sendIpc(payload) {
-  window.ipc.postMessage(JSON.stringify(payload));
+  if (window.ipc && typeof window.ipc.postMessage === "function") {
+    window.ipc.postMessage(JSON.stringify(payload));
+  }
 }
 
 function showToast(text) {
@@ -744,5 +746,6 @@ btnCheckUpdates.addEventListener("click", () => {
 });
 
 sendIpc({ type: "GetSettings" });
+sendIpc({ type: "UiReady", surface: "settings" });
 sendIpc({ type: "ListSecurityExceptions" });
 sendIpc({ type: "GetMcpStatus" });

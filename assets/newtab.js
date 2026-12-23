@@ -177,7 +177,9 @@ function applyNewtabSettings(settings) {
 }
 
 function sendIpc(payload) {
-  window.ipc.postMessage(JSON.stringify(payload));
+  if (window.ipc && typeof window.ipc.postMessage === "function") {
+    window.ipc.postMessage(JSON.stringify(payload));
+  }
 }
 
 function updateBangPill(value) {

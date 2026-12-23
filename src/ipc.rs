@@ -64,6 +64,11 @@ pub enum AppEvent {
         url: String,
         path: String,
     },
+    DownloadProgress {
+        url: String,
+        received_bytes: u64,
+        total_bytes: Option<u64>,
+    },
     DownloadCompleted {
         id: DownloadId,
         path: Option<String>,
@@ -322,6 +327,12 @@ pub struct DownloadInfo {
     pub path: String,
     pub url: String,
     pub status: DownloadStatus,
+    #[serde(default)]
+    pub received_bytes: u64,
+    #[serde(default)]
+    pub total_bytes: Option<u64>,
+    #[serde(default)]
+    pub started_at: i64,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
@@ -570,6 +581,25 @@ pub enum UiCommand {
     ShowDownloadInFolder {
         id: DownloadId,
     },
+    ToggleDownloadsPanel {
+        #[serde(default)]
+        anchor_x: Option<f64>,
+        #[serde(default)]
+        anchor_right: Option<f64>,
+        #[serde(default)]
+        anchor_bottom: Option<f64>,
+    },
+    SetDownloadsPanelHeight {
+        height: f64,
+    },
+    OpenDownloadsPage,
+    GetDownloads,
+    ClearDownloads,
+    OpenDownloadsFolder,
+    UiReady {
+        #[serde(default)]
+        surface: Option<String>,
+    },
     RespondPermission {
         request_id: u64,
         allow: bool,
@@ -792,6 +822,9 @@ pub enum HostEvent {
     },
     DownloadUpdated {
         download: DownloadInfo,
+    },
+    DownloadsList {
+        items: Vec<DownloadInfo>,
     },
     PromptPermission {
         request_id: u64,
@@ -1068,6 +1101,28 @@ mod tests {
             (
                 UiCommand::ShowDownloadInFolder { id: 7 },
                 "ShowDownloadInFolder",
+            ),
+            (
+                UiCommand::ToggleDownloadsPanel {
+                    anchor_x: Some(980.0),
+                    anchor_right: Some(1020.0),
+                    anchor_bottom: Some(74.0),
+                },
+                "ToggleDownloadsPanel",
+            ),
+            (
+                UiCommand::SetDownloadsPanelHeight { height: 280.0 },
+                "SetDownloadsPanelHeight",
+            ),
+            (UiCommand::OpenDownloadsPage, "OpenDownloadsPage"),
+            (UiCommand::GetDownloads, "GetDownloads"),
+            (UiCommand::ClearDownloads, "ClearDownloads"),
+            (UiCommand::OpenDownloadsFolder, "OpenDownloadsFolder"),
+            (
+                UiCommand::UiReady {
+                    surface: Some("chrome".to_string()),
+                },
+                "UiReady",
             ),
             (
                 UiCommand::RespondPermission {
@@ -1407,9 +1462,27 @@ mod tests {
                         path: "C:\\Users\\test\\Downloads\\archivo.zip".to_string(),
                         url: "https://example.com/archivo.zip".to_string(),
                         status: DownloadStatus::Completed,
+                        received_bytes: 1024,
+                        total_bytes: Some(1024),
+                        started_at: 1700000000,
                     },
                 },
                 "DownloadUpdated",
+            ),
+            (
+                HostEvent::DownloadsList {
+                    items: vec![DownloadInfo {
+                        id: 1,
+                        name: "archivo.zip".to_string(),
+                        path: "C:\\Users\\test\\Downloads\\archivo.zip".to_string(),
+                        url: "https://example.com/archivo.zip".to_string(),
+                        status: DownloadStatus::Completed,
+                        received_bytes: 1024,
+                        total_bytes: Some(1024),
+                        started_at: 1700000000,
+                    }],
+                },
+                "DownloadsList",
             ),
             (
                 HostEvent::PromptPermission {

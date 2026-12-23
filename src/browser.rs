@@ -52,6 +52,7 @@ pub const APP_UI_URL: &str = "app://ui";
 pub const APP_NEWTAB_URL: &str = "app://newtab";
 pub const APP_ADDONS_URL: &str = "app://addons";
 pub const APP_SETTINGS_URL: &str = "app://settings";
+pub const APP_DOWNLOADS_URL: &str = "app://downloads";
 pub const APP_BLOCKED_URL: &str = "app://blocked";
 pub const APP_UNSAFE_WARNING_URL: &str = "app://unsafe-warning";
 pub const APP_TILE_OVERLAY_URL: &str = "app://tile-overlay";
@@ -120,6 +121,9 @@ const ADDONS_JS: &str = include_str!("../assets/addons_panel.js");
 const SETTINGS_HTML: &str = include_str!("../assets/settings.html");
 const SETTINGS_CSS: &str = include_str!("../assets/settings.css");
 const SETTINGS_JS: &str = include_str!("../assets/settings.js");
+const DOWNLOADS_HTML: &str = include_str!("../assets/downloads.html");
+const DOWNLOADS_CSS: &str = include_str!("../assets/downloads.css");
+const DOWNLOADS_JS: &str = include_str!("../assets/downloads.js");
 const UNSAFE_WARNING_HTML: &str = include_str!("../assets/unsafe_warning.html");
 const UNSAFE_WARNING_CSS: &str = include_str!("../assets/unsafe_warning.css");
 const UNSAFE_WARNING_JS: &str = include_str!("../assets/unsafe_warning.js");
@@ -131,6 +135,7 @@ enum PanelMode {
     Hub,
     Prompt,
     Shield,
+    Downloads,
 }
 
 impl PanelMode {
@@ -140,6 +145,7 @@ impl PanelMode {
             PanelMode::Hub => "hub",
             PanelMode::Prompt => "prompt",
             PanelMode::Shield => "shield",
+            PanelMode::Downloads => "downloads",
         }
     }
 }
@@ -226,8 +232,12 @@ pub struct BrowserApp {
     last_reconciled: HashMap<WindowId, ReconcileSnapshot>,
     pending_omnibox_focus: HashMap<WindowId, TabId>,
     staged_update_path: Option<PathBuf>,
-    last_update_event: HostEvent,
+    last_update_status: HostEvent,
     pending_session_restore: Option<(Vec<String>, usize, Vec<usize>)>,
+    shared_browser_args: Option<String>,
+    downloads_anchor: Option<(f64, f64)>,
+    downloads_panel_height: f64,
+    last_dl_progress_emit: HashMap<String, (u64, std::time::Instant)>,
     suspend_gens: HashMap<TabId, u64>,
     reconcile_gen: Arc<AtomicU64>,
     proxy: EventLoopProxy<AppEvent>,
@@ -274,11 +284,19 @@ impl BrowserApp {
         let chrome_bounds = chrome_phys.to_wry_rect();
 
         let mut web_context = WebContext::new(Some(ensure_profile_subdir("webview2_profile")));
+        #[cfg(target_os = "windows")]
+        let shared_browser_args = security::build_windows_browser_args(
+            addons::windows_extension_browser_args(),
+            settings.get().webrtc_ip_protection,
+        );
+        #[cfg(not(target_os = "windows"))]
+        let shared_browser_args: Option<String> = None;
 
         let chrome_proxy = proxy.clone();
         let chrome_ready_proxy = proxy.clone();
         let chrome_bg = Arc::clone(&custom_bg_path);
-        let chrome_builder = WebViewBuilder::new_with_web_context(&mut web_context)
+        #[allow(unused_mut)]
+        let mut chrome_builder = WebViewBuilder::new_with_web_context(&mut web_context)
             .with_bounds(chrome_bounds)
             .with_transparent(true)
             .with_background_color(TRANSPARENT_BG)
@@ -299,6 +317,11 @@ impl BrowserApp {
             })
             .with_url(platform_load_url(APP_UI_URL));
 
+        #[cfg(target_os = "windows")]
+        if let Some(ref args) = shared_browser_args {
+            chrome_builder = chrome_builder.with_additional_browser_args(args.clone());
+        }
+
         let chrome_ui = build_child_webview(
             chrome_builder,
             &window,
@@ -312,7 +335,8 @@ impl BrowserApp {
         let (_, initial_content_phys) = settings.window_rects_physical(client_size, client_scale);
         let overlay_bg = Arc::clone(&custom_bg_path);
         let overlay_ipc_proxy = proxy.clone();
-        let overlay_builder = WebViewBuilder::new_with_web_context(&mut web_context)
+        #[allow(unused_mut)]
+        let mut overlay_builder = WebViewBuilder::new_with_web_context(&mut web_context)
             .with_bounds(initial_content_phys.to_wry_rect())
             .with_visible(false)
             .with_transparent(true)
@@ -327,6 +351,12 @@ impl BrowserApp {
                 });
             })
             .with_url(platform_load_url(APP_TILE_OVERLAY_URL));
+
+        #[cfg(target_os = "windows")]
+        if let Some(ref args) = shared_browser_args {
+            overlay_builder = overlay_builder.with_additional_browser_args(args.clone());
+        }
+
         let tile_overlay = build_child_webview(
             overlay_builder,
             &window,
@@ -335,6 +365,8 @@ impl BrowserApp {
         )?;
         let _ = tile_overlay.set_background_color(TRANSPARENT_BG);
         apply_tab_surface(&tile_overlay, true);
+        win32_clear_webview_region(&tile_overlay);
+        win32_set_webview_visible_no_activate(&tile_overlay, false);
 
         let addons = AddonManager::new();
         let shields = AdblockShields::new(&storage);
@@ -344,6 +376,9 @@ impl BrowserApp {
         let mcp_server = McpServer::new(mcp_token.clone(), settings.get().mcp_allow_interactions);
         let permissions = PermissionManager::new(&storage);
         let passwords = PasswordVault::new();
+        let mut downloads = DownloadManager::new();
+        downloads.load_from_storage(&storage);
+        let initial_dl_seq = downloads.next_sequence_start();
 
         let mut tabs = TabManager::new();
         tabs.set_tile_gap(settings.get().tiling_gap_px as f64);
@@ -371,11 +406,11 @@ impl BrowserApp {
             security_exceptions,
             mcp_token,
             mcp_server,
-            downloads: DownloadManager::new(),
+            downloads,
             permissions,
             passwords,
             custom_bg_path,
-            download_seq: Arc::new(AtomicU64::new(1)),
+            download_seq: Arc::new(AtomicU64::new(initial_dl_seq)),
             active_downloads: Arc::new(Mutex::new(HashMap::new())),
             highlighted_drop_target: None,
             dock_preview_target: None,
@@ -386,7 +421,7 @@ impl BrowserApp {
             last_reconciled: HashMap::new(),
             pending_omnibox_focus: HashMap::new(),
             staged_update_path: None,
-            last_update_event: HostEvent::UpdateStatus {
+            last_update_status: HostEvent::UpdateStatus {
                 state: "idle".to_string(),
                 current_version: updater::CURRENT_VERSION.to_string(),
                 latest_version: None,
@@ -394,6 +429,10 @@ impl BrowserApp {
                 error: None,
             },
             pending_session_restore: None,
+            shared_browser_args,
+            downloads_anchor: None,
+            downloads_panel_height: 196.0,
+            last_dl_progress_emit: HashMap::new(),
             suspend_gens: HashMap::new(),
             reconcile_gen: Arc::new(AtomicU64::new(0)),
             proxy,
@@ -409,7 +448,7 @@ impl BrowserApp {
             .map(|v| v != "false")
             .unwrap_or(true);
         let _ = app.storage.set_setting(SETTING_CLEAN_EXIT, "false");
-        app.init_startup_session(prev_clean_exit);
+        app.init_startup_session(prev_clean_exit)?;
         app.reconcile_window_geometry(main_window_id);
         app.sync_mcp_server();
         app.broadcast_tabs();
@@ -899,7 +938,7 @@ impl BrowserApp {
         }
     }
 
-    fn init_startup_session(&mut self, prev_clean_exit: bool) {
+    fn init_startup_session(&mut self, prev_clean_exit: bool) -> wry::Result<()> {
         let should_auto_restore = self.settings.get().startup_mode == "restore";
         if should_auto_restore {
             let restored = self.storage.load_session().ok().flatten();
@@ -909,10 +948,17 @@ impl BrowserApp {
                 let pinned_indices = self.storage.load_pinned_indices().unwrap_or_default();
                 let target_idx = active_index.min(urls.len() - 1);
                 let mut created_ids = Vec::with_capacity(urls.len());
+                let mut active_tab_id: Option<TabId> = None;
                 for (idx, url) in urls.into_iter().enumerate() {
                     if idx == target_idx {
-                        if let Ok(id) = self.create_tab(&url) {
-                            created_ids.push(id);
+                        match self.create_tab(&url) {
+                            Ok(id) => {
+                                active_tab_id = Some(id);
+                                created_ids.push(id);
+                            }
+                            Err(err) => {
+                                eprintln!("[NavIto] Error creando pestaña activa inicial: {err}");
+                            }
                         }
                     } else {
                         let id = self.tabs.allocate_id();
@@ -926,27 +972,40 @@ impl BrowserApp {
                             self.tabs.set_pinned(tab_id, true);
                         }
                     }
-                    let target_id = created_ids[active_index.min(created_ids.len() - 1)];
+                    let target_id =
+                        active_tab_id.unwrap_or(created_ids[target_idx.min(created_ids.len() - 1)]);
                     self.ensure_tab_webview_loaded(target_id);
+                    self.resume_and_cancel_suspend(target_id);
                     let bounds = self.current_content_rect();
                     let _ = self.tabs.switch_to(target_id, bounds);
-                    return;
+                    if self
+                        .tabs
+                        .get(target_id)
+                        .and_then(|t| t.webview.as_ref())
+                        .is_some()
+                    {
+                        return Ok(());
+                    }
                 }
             }
         }
-        let _ = self.create_tab(APP_NEWTAB_URL);
+        let first_id = self.create_tab(APP_NEWTAB_URL)?;
+        self.resume_and_cancel_suspend(first_id);
+        let bounds = self.current_content_rect();
+        let _ = self.tabs.switch_to(first_id, bounds);
         if prev_clean_exit {
-            return;
+            return Ok(());
         }
         let restored = self.storage.load_session().ok().flatten();
         let Some((urls, active_index, _layout_json)) = restored else {
-            return;
+            return Ok(());
         };
         if !urls.iter().any(|u| !is_newtab_url(u)) {
-            return;
+            return Ok(());
         }
         let pinned_indices = self.storage.load_pinned_indices().unwrap_or_default();
         self.pending_session_restore = Some((urls, active_index, pinned_indices));
+        Ok(())
     }
 
     fn restore_pending_session(&mut self) {
@@ -1031,7 +1090,8 @@ impl BrowserApp {
             let panel_proxy = self.proxy.clone();
             let panel_bg = Arc::clone(&self.custom_bg_path);
             let main_window_id = self.window.id();
-            let panel_builder = WebViewBuilder::new_with_web_context(&mut self.web_context)
+            #[allow(unused_mut)]
+            let mut panel_builder = WebViewBuilder::new_with_web_context(&mut self.web_context)
                 .with_bounds(addons_hub_rect_physical(client_size, client_scale))
                 .with_visible(false)
                 .with_transparent(true)
@@ -1046,6 +1106,12 @@ impl BrowserApp {
                     });
                 })
                 .with_url(platform_load_url(APP_ADDONS_URL));
+
+            #[cfg(target_os = "windows")]
+            if let Some(ref args) = self.shared_browser_args {
+                panel_builder = panel_builder.with_additional_browser_args(args.clone());
+            }
+
             let panel = build_child_webview(
                 panel_builder,
                 &self.window,
@@ -1082,6 +1148,14 @@ impl BrowserApp {
             PanelMode::Shield => {
                 shift_rect_y_physical(addons_shield_rect_physical(size, scale), extra_phys)
             }
+            PanelMode::Downloads => downloads_panel_rect_physical(
+                size,
+                scale,
+                self.downloads_anchor,
+                self.downloads_panel_height,
+                self.settings.get().layout_mode,
+                self.settings.bookmarks_bar_extra(),
+            ),
             PanelMode::Closed => return,
         };
         let pos = bounds.position.to_physical::<i32>(1.0);
@@ -1107,7 +1181,7 @@ impl BrowserApp {
                     let _ = panel.set_visible(false);
                 }
             }
-            PanelMode::Hub | PanelMode::Prompt | PanelMode::Shield => {
+            PanelMode::Hub | PanelMode::Prompt | PanelMode::Shield | PanelMode::Downloads => {
                 if self.ensure_addons_panel().is_none() {
                     return;
                 }
@@ -1115,6 +1189,7 @@ impl BrowserApp {
                 self.position_addons_panel_physical(size, scale);
                 if let Some(panel) = self.addons_panel.as_ref() {
                     let _ = panel.set_visible(true);
+                    win32_bring_chrome_webview_to_top(panel);
                     let _ = panel.focus();
                 }
             }
@@ -1190,7 +1265,7 @@ impl BrowserApp {
         let shields = self.shields.clone();
         let exceptions = self.security_exceptions.clone();
         let https_only = self.settings.get().https_only_mode;
-        let webrtc_protect = self.settings.get().webrtc_ip_protection;
+        let dl_progress_proxy = self.proxy.clone();
 
         #[allow(unused_mut)]
         let mut builder = WebViewBuilder::new_with_web_context(&mut self.web_context)
@@ -1293,11 +1368,8 @@ impl BrowserApp {
             .with_url(platform_load_url(&canonical));
 
         #[cfg(target_os = "windows")]
-        if let Some(args) = security::build_windows_browser_args(
-            addons::windows_extension_browser_args(),
-            webrtc_protect,
-        ) {
-            builder = builder.with_additional_browser_args(args);
+        if let Some(ref args) = self.shared_browser_args {
+            builder = builder.with_additional_browser_args(args.clone());
         }
 
         let webview = build_child_webview(
@@ -1307,6 +1379,7 @@ impl BrowserApp {
             &self.fixed_container,
         )?;
 
+        attach_download_progress_handler(&webview, dl_progress_proxy);
         adblock_engine::attach_resource_blocker(
             &webview,
             id,
@@ -1331,6 +1404,8 @@ impl BrowserApp {
             "Nueva pestaña".to_string()
         } else if canonical == APP_SETTINGS_URL {
             "Configuración".to_string()
+        } else if canonical == APP_DOWNLOADS_URL {
+            "Downloads".to_string()
         } else {
             canonical.clone()
         };
@@ -1423,6 +1498,7 @@ impl BrowserApp {
                 };
                 if let Some(detached) = self.detached_windows.get(&window_id) {
                     send_event_to_webview(&detached.chrome_ui, &settings_event);
+                    send_event_to_webview(&detached.chrome_ui, &self.last_update_status);
                     send_event_to_webview(
                         &detached.chrome_ui,
                         &HostEvent::WindowModeChanged {
@@ -1562,6 +1638,9 @@ impl BrowserApp {
             }
             AppEvent::ChromeReady => {
                 self.broadcast_tabs();
+                self.send_to_chrome(&HostEvent::SettingsUpdated {
+                    settings: self.settings.get().clone(),
+                });
                 self.send_to_chrome(&HostEvent::WindowModeChanged {
                     is_incognito: false,
                     always_on_top: self.is_always_on_top,
@@ -1570,6 +1649,7 @@ impl BrowserApp {
                     enabled: self.shields.is_global_enabled(),
                 });
                 self.emit_bookmarks();
+                self.send_to_chrome(&self.last_update_status);
                 if let Some(active) = self.tabs.active_tab() {
                     self.send_to_chrome(&HostEvent::UrlChanged {
                         tab_id: active.id,
@@ -1646,6 +1726,27 @@ impl BrowserApp {
                         }
                         if let Some(wv) = self.tabs.get(tab_id).and_then(|t| t.webview.as_ref()) {
                             let _ = wv.evaluate_script(passwords::LOGIN_DETECTOR_SCRIPT);
+                        }
+                        if is_settings_url(&normalized)
+                            && let Some(wv) = self.tabs.get(tab_id).and_then(|t| t.webview.as_ref())
+                        {
+                            send_event_to_webview(wv, &self.last_update_status);
+                        }
+                        if is_downloads_url(&normalized)
+                            && let Some(wv) = self.tabs.get(tab_id).and_then(|t| t.webview.as_ref())
+                        {
+                            send_event_to_webview(
+                                wv,
+                                &HostEvent::SettingsUpdated {
+                                    settings: self.settings.get().clone(),
+                                },
+                            );
+                            send_event_to_webview(
+                                wv,
+                                &HostEvent::DownloadsList {
+                                    items: self.downloads.all_sorted(),
+                                },
+                            );
                         }
                         self.save_session();
                     }
@@ -1773,12 +1874,55 @@ impl BrowserApp {
             }
             AppEvent::DownloadStarted { id, url, path } => {
                 let download = self.downloads.register_started(id, url, path);
+                let _ = self.storage.upsert_download(&download);
                 self.send_to_chrome(&HostEvent::DownloadUpdated { download });
+                self.emit_downloads_list();
+                FlowAction::Continue
+            }
+            AppEvent::DownloadProgress {
+                url,
+                received_bytes,
+                total_bytes,
+            } => {
+                let dl_id = self
+                    .active_downloads
+                    .lock()
+                    .ok()
+                    .and_then(|map| map.get(&url).copied());
+                let Some(id_val) = dl_id else {
+                    return FlowAction::Continue;
+                };
+                let now = std::time::Instant::now();
+                let should_emit = match self.last_dl_progress_emit.get(&url) {
+                    Some((prev_bytes, prev_time)) => {
+                        received_bytes.saturating_sub(*prev_bytes) >= 65_536
+                            || now.duration_since(*prev_time)
+                                >= std::time::Duration::from_millis(120)
+                            || total_bytes.map(|t| received_bytes >= t).unwrap_or(false)
+                    }
+                    None => true,
+                };
+                if !should_emit {
+                    return FlowAction::Continue;
+                }
+                self.last_dl_progress_emit
+                    .insert(url, (received_bytes, now));
+                if let Some(download) =
+                    self.downloads
+                        .update_progress(id_val, received_bytes, total_bytes)
+                {
+                    let _ = self.storage.upsert_download(&download);
+                    self.send_to_chrome(&HostEvent::DownloadUpdated { download });
+                    self.emit_downloads_list();
+                }
                 FlowAction::Continue
             }
             AppEvent::DownloadCompleted { id, path, success } => {
                 if let Some(download) = self.downloads.mark_completed(id, path, success) {
+                    self.last_dl_progress_emit.remove(&download.url);
+                    let _ = self.storage.upsert_download(&download);
                     self.send_to_chrome(&HostEvent::DownloadUpdated { download });
+                    self.emit_downloads_list();
                 }
                 FlowAction::Continue
             }
@@ -1805,7 +1949,9 @@ impl BrowserApp {
                 FlowAction::Continue
             }
             AppEvent::TabFocused { window_id, tab_id } => {
-                if self.panel_mode == PanelMode::Shield && window_id == self.window.id() {
+                if matches!(self.panel_mode, PanelMode::Shield | PanelMode::Downloads)
+                    && window_id == self.window.id()
+                {
                     self.set_panel_mode(PanelMode::Closed);
                 }
                 if window_id == self.window.id() {
@@ -1929,7 +2075,7 @@ impl BrowserApp {
                     release_notes,
                     error,
                 };
-                self.last_update_event = event.clone();
+                self.last_update_status = event.clone();
                 self.emit_update_status(&event);
                 FlowAction::Continue
             }
@@ -2213,6 +2359,90 @@ impl BrowserApp {
                 let custom = self.settings.get().file_manager_path.as_deref();
                 let _ = self.downloads.show_in_folder(id, custom);
             }
+            UiCommand::ToggleDownloadsPanel {
+                anchor_x: _,
+                anchor_right,
+                anchor_bottom,
+            } => {
+                if let (Some(right), Some(bottom)) = (anchor_right, anchor_bottom) {
+                    self.downloads_anchor = Some((right, bottom));
+                }
+                if self.panel_mode == PanelMode::Downloads {
+                    self.set_panel_mode(PanelMode::Closed);
+                } else {
+                    self.set_panel_mode(PanelMode::Downloads);
+                    self.send_to_panel(&HostEvent::SettingsUpdated {
+                        settings: self.settings.get().clone(),
+                    });
+                    self.emit_downloads_list();
+                }
+            }
+            UiCommand::SetDownloadsPanelHeight { height } => {
+                let clamped = if height.is_finite() {
+                    height.clamp(148.0, 420.0)
+                } else {
+                    196.0
+                };
+                if (self.downloads_panel_height - clamped).abs() >= 1.0 {
+                    self.downloads_panel_height = clamped;
+                    if self.panel_mode == PanelMode::Downloads {
+                        let (size, scale) = win32_client_size_and_scale(&self.window);
+                        self.position_addons_panel_physical(size, scale);
+                    }
+                }
+            }
+            UiCommand::OpenDownloadsPage => {
+                self.set_panel_mode(PanelMode::Closed);
+                let existing_id = self
+                    .tabs
+                    .all_tabs()
+                    .find(|t| is_downloads_url(&t.url))
+                    .map(|t| t.id);
+                if let Some(tab_id) = existing_id {
+                    self.activate_tab_with_focus(tab_id);
+                } else if self.create_tab(APP_DOWNLOADS_URL).is_ok() {
+                    self.broadcast_tabs();
+                    self.save_session();
+                }
+                self.emit_downloads_list();
+            }
+            UiCommand::GetDownloads => {
+                self.send_to_source(
+                    source,
+                    &HostEvent::DownloadsList {
+                        items: self.downloads.all_sorted(),
+                    },
+                );
+            }
+            UiCommand::ClearDownloads => {
+                self.downloads.clear_all(&self.storage);
+                self.emit_downloads_list();
+            }
+            UiCommand::OpenDownloadsFolder => {
+                let custom = self.settings.get().file_manager_path.as_deref();
+                let _ = self.downloads.open_downloads_folder(custom);
+            }
+            UiCommand::UiReady { surface } => {
+                let kind = surface.as_deref().unwrap_or("chrome");
+                self.send_to_source(
+                    source,
+                    &HostEvent::SettingsUpdated {
+                        settings: self.settings.get().clone(),
+                    },
+                );
+                self.send_to_source(source, &self.last_update_status);
+                if kind == "downloads" {
+                    self.send_to_source(
+                        source,
+                        &HostEvent::DownloadsList {
+                            items: self.downloads.all_sorted(),
+                        },
+                    );
+                }
+                if kind == "chrome" {
+                    self.emit_downloads_list();
+                }
+            }
             UiCommand::RespondPermission {
                 request_id,
                 allow,
@@ -2299,7 +2529,7 @@ impl BrowserApp {
                         enabled: self.shields.is_global_enabled(),
                     },
                 );
-                self.send_to_source(source, &self.last_update_event);
+                self.send_to_source(source, &self.last_update_status);
             }
             UiCommand::UpdateSettings { settings } => {
                 let updated = self.settings.update(&self.storage, settings);
@@ -2768,7 +2998,7 @@ impl BrowserApp {
                                 .to_string(),
                         ),
                     };
-                    self.last_update_event = event.clone();
+                    self.last_update_status = event.clone();
                     self.emit_update_status(&event);
                     return FlowAction::Continue;
                 };
@@ -2788,7 +3018,7 @@ impl BrowserApp {
                             release_notes: None,
                             error: Some(err),
                         };
-                        self.last_update_event = event.clone();
+                        self.last_update_status = event.clone();
                         self.emit_update_status(&event);
                     }
                 }
@@ -3682,8 +3912,7 @@ impl BrowserApp {
         };
         for tab in self.tabs.all_tabs() {
             let is_active = self.tabs.active_id() == Some(tab.id);
-            let is_settings = tab.url.starts_with(APP_SETTINGS_URL)
-                || tab.url.starts_with("http://app.localhost/settings");
+            let is_settings = is_settings_url(&tab.url);
             if (is_active || is_settings)
                 && let Some(wv) = tab.webview.as_ref()
             {
@@ -3692,6 +3921,23 @@ impl BrowserApp {
         }
         for detached in self.detached_windows.values() {
             send_event_to_webview(&detached.chrome_ui, event);
+        }
+    }
+
+    fn emit_downloads_list(&self) {
+        let event = HostEvent::DownloadsList {
+            items: self.downloads.all_sorted(),
+        };
+        self.send_to_panel(&event);
+        let Ok(script) = event.to_script() else {
+            return;
+        };
+        for tab in self.tabs.all_tabs() {
+            if is_downloads_url(&tab.url)
+                && let Some(wv) = tab.webview.as_ref()
+            {
+                let _ = wv.evaluate_script(&script);
+            }
         }
     }
 
@@ -3923,7 +4169,8 @@ impl BrowserApp {
         let chrome_proxy = self.proxy.clone();
         let ready_proxy = self.proxy.clone();
         let chrome_bg = Arc::clone(&self.custom_bg_path);
-        let chrome_builder = WebViewBuilder::new_with_web_context(&mut self.web_context)
+        #[allow(unused_mut)]
+        let mut chrome_builder = WebViewBuilder::new_with_web_context(&mut self.web_context)
             .with_bounds(chrome_bounds)
             .with_transparent(true)
             .with_background_color(TRANSPARENT_BG)
@@ -3944,6 +4191,11 @@ impl BrowserApp {
             })
             .with_url(platform_load_url(APP_UI_URL));
 
+        #[cfg(target_os = "windows")]
+        if let Some(ref args) = self.shared_browser_args {
+            chrome_builder = chrome_builder.with_additional_browser_args(args.clone());
+        }
+
         let chrome_ui = build_child_webview(
             chrome_builder,
             &new_window,
@@ -3960,7 +4212,8 @@ impl BrowserApp {
             .window_rects_physical(client_size, client_scale);
         let overlay_bg = Arc::clone(&self.custom_bg_path);
         let overlay_ipc_proxy = self.proxy.clone();
-        let overlay_builder = WebViewBuilder::new_with_web_context(&mut self.web_context)
+        #[allow(unused_mut)]
+        let mut overlay_builder = WebViewBuilder::new_with_web_context(&mut self.web_context)
             .with_bounds(initial_content_phys.to_wry_rect())
             .with_visible(false)
             .with_transparent(true)
@@ -3975,6 +4228,12 @@ impl BrowserApp {
                 });
             })
             .with_url(platform_load_url(APP_TILE_OVERLAY_URL));
+
+        #[cfg(target_os = "windows")]
+        if let Some(ref args) = self.shared_browser_args {
+            overlay_builder = overlay_builder.with_additional_browser_args(args.clone());
+        }
+
         let tile_overlay = build_child_webview(
             overlay_builder,
             &new_window,
@@ -3984,6 +4243,8 @@ impl BrowserApp {
         .ok()?;
         let _ = tile_overlay.set_background_color(TRANSPARENT_BG);
         apply_tab_surface(&tile_overlay, true);
+        win32_clear_webview_region(&tile_overlay);
+        win32_set_webview_visible_no_activate(&tile_overlay, false);
 
         let mut tabs = TabManager::new();
         tabs.set_tile_gap(self.settings.get().tiling_gap_px as f64);
@@ -4057,6 +4318,7 @@ impl BrowserApp {
 
         let webview = {
             let detached = self.detached_windows.get_mut(&window_id)?;
+            let is_incognito = detached.incognito_context.is_some();
             #[allow(unused_mut)]
             let mut builder = if let Some(ctx) = detached.incognito_context.as_mut() {
                 WebViewBuilder::new_with_web_context(ctx)
@@ -4139,10 +4401,14 @@ impl BrowserApp {
             .with_url(platform_load_url(&canonical));
 
             #[cfg(target_os = "windows")]
-            if let Some(args) = security::build_windows_browser_args(
-                addons::windows_extension_browser_args(),
-                webrtc_protect,
-            ) {
+            if let Some(args) = if is_incognito {
+                security::build_windows_browser_args(
+                    addons::windows_extension_browser_args(),
+                    webrtc_protect,
+                )
+            } else {
+                self.shared_browser_args.clone()
+            } {
                 builder = builder.with_additional_browser_args(args);
             }
 
@@ -4169,6 +4435,8 @@ impl BrowserApp {
             "Nueva pestaña".to_string()
         } else if canonical == APP_SETTINGS_URL {
             "Configuración".to_string()
+        } else if canonical == APP_DOWNLOADS_URL {
+            "Downloads".to_string()
         } else {
             canonical.clone()
         };
@@ -5466,7 +5734,7 @@ fn handle_app_protocol(
         (
             _,
             "/i18n.js" | "/ui/i18n.js" | "/newtab/i18n.js" | "/settings/i18n.js"
-            | "/addons/i18n.js",
+            | "/addons/i18n.js" | "/downloads/i18n.js",
         ) => (
             StatusCode::OK,
             "text/javascript; charset=utf-8",
@@ -5524,6 +5792,21 @@ fn handle_app_protocol(
             StatusCode::OK,
             "text/javascript; charset=utf-8",
             SETTINGS_JS.as_bytes(),
+        ),
+        ("downloads", "/" | "") | (_, "/downloads" | "/downloads/" | "/downloads.html") => (
+            StatusCode::OK,
+            "text/html; charset=utf-8",
+            DOWNLOADS_HTML.as_bytes(),
+        ),
+        (_, "/downloads.css" | "/downloads/downloads.css") => (
+            StatusCode::OK,
+            "text/css; charset=utf-8",
+            DOWNLOADS_CSS.as_bytes(),
+        ),
+        (_, "/downloads.js" | "/downloads/downloads.js") => (
+            StatusCode::OK,
+            "text/javascript; charset=utf-8",
+            DOWNLOADS_JS.as_bytes(),
         ),
         ("unsafe-warning", "/" | "")
         | (_, "/unsafe-warning" | "/unsafe-warning/" | "/unsafe_warning.html") => (
@@ -6650,19 +6933,36 @@ impl Drop for DetachedWindow {
     }
 }
 
+pub fn is_settings_url(url: &str) -> bool {
+    let lower = url.trim().to_ascii_lowercase();
+    let base = lower.split(['?', '#']).next().unwrap_or(&lower);
+    matches!(
+        base,
+        "app://settings"
+            | "app://settings/"
+            | "app://localhost/settings"
+            | "app://localhost/settings/"
+            | "http://app.localhost/settings"
+            | "http://app.localhost/settings/"
+    )
+}
+
+pub fn is_downloads_url(url: &str) -> bool {
+    let lower = url.trim().to_ascii_lowercase();
+    let base = lower.split(['?', '#']).next().unwrap_or(&lower);
+    matches!(
+        base,
+        "app://downloads"
+            | "app://downloads/"
+            | "app://localhost/downloads"
+            | "app://localhost/downloads/"
+            | "http://app.localhost/downloads"
+            | "http://app.localhost/downloads/"
+    )
+}
+
 pub fn is_transparent_url(url: &str) -> bool {
-    is_newtab_url(url) || {
-        let lower = url.trim().to_ascii_lowercase();
-        matches!(
-            lower.as_str(),
-            "app://settings"
-                | "app://settings/"
-                | "app://localhost/settings"
-                | "app://localhost/settings/"
-                | "http://app.localhost/settings"
-                | "http://app.localhost/settings/"
-        )
-    }
+    is_newtab_url(url) || is_settings_url(url) || is_downloads_url(url)
 }
 
 pub fn is_newtab_url(url: &str) -> bool {
@@ -6717,16 +7017,11 @@ pub fn canonical_url(url: &str) -> String {
     ) {
         return APP_ADDONS_URL.to_string();
     }
-    if matches!(
-        lower.as_str(),
-        "app://settings"
-            | "app://settings/"
-            | "app://localhost/settings"
-            | "app://localhost/settings/"
-            | "http://app.localhost/settings"
-            | "http://app.localhost/settings/"
-    ) {
+    if is_settings_url(trimmed) {
         return APP_SETTINGS_URL.to_string();
+    }
+    if is_downloads_url(trimmed) {
+        return APP_DOWNLOADS_URL.to_string();
     }
     trimmed.to_string()
 }
@@ -6743,9 +7038,11 @@ pub fn platform_load_url(url: &str) -> String {
         if url.eq_ignore_ascii_case(APP_ADDONS_URL) || url.eq_ignore_ascii_case("app://addons/") {
             return "http://app.localhost/addons".to_string();
         }
-        if url.eq_ignore_ascii_case(APP_SETTINGS_URL) || url.eq_ignore_ascii_case("app://settings/")
-        {
+        if is_settings_url(url) {
             return "http://app.localhost/settings".to_string();
+        }
+        if is_downloads_url(url) {
+            return "http://app.localhost/downloads".to_string();
         }
         if url.to_ascii_lowercase().starts_with("app://blocked") {
             let suffix = &url["app://blocked".len()..];
@@ -6827,6 +7124,66 @@ fn addons_shield_rect_physical(size: PhysicalSize<u32>, scale: f64) -> Rect {
     PhysRect {
         x,
         y: bar_h + (2.0 * s).round() as i32,
+        width: panel_w.max(1) as u32,
+        height: panel_h.max(1) as u32,
+    }
+    .to_wry_rect()
+}
+
+fn downloads_panel_rect_physical(
+    size: PhysicalSize<u32>,
+    scale: f64,
+    anchor: Option<(f64, f64)>,
+    desired_height_logical: f64,
+    layout_mode: UiLayoutMode,
+    bookmarks_extra: f64,
+) -> Rect {
+    let s = if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    };
+    let w = size.width as i32;
+    let h = size.height as i32;
+    let margin = (10.0 * s).round() as i32;
+    let panel_w = ((360.0 * s).round() as i32).min((w - margin * 2).max(220));
+    let base_bar_h = match layout_mode {
+        UiLayoutMode::TopBar => crate::settings::TOP_BAR_HEIGHT + bookmarks_extra,
+        UiLayoutMode::CompactTop => crate::settings::COMPACT_TOP_HEIGHT + bookmarks_extra,
+        UiLayoutMode::SidebarLeft => 0.0,
+    };
+    let default_y = ((base_bar_h + 2.0) * s).round() as i32;
+    let (raw_x, raw_y) = match anchor {
+        Some((anchor_right, anchor_bottom)) => {
+            if matches!(layout_mode, UiLayoutMode::SidebarLeft) {
+                let x = ((anchor_right + 8.0) * s).round() as i32;
+                let y = (anchor_bottom * s).round() as i32
+                    - (desired_height_logical * s).round() as i32;
+                (x, y)
+            } else {
+                let x = (anchor_right * s).round() as i32 - panel_w;
+                let y = (anchor_bottom * s).round() as i32 + (4.0 * s).round() as i32;
+                (x, y)
+            }
+        }
+        None => {
+            if matches!(layout_mode, UiLayoutMode::SidebarLeft) {
+                (
+                    (248.0 * s).round() as i32,
+                    (h - (desired_height_logical * s).round() as i32 - margin).max(margin),
+                )
+            } else {
+                (w - panel_w - (112.0 * s).round() as i32, default_y)
+            }
+        }
+    };
+    let clamped_y = raw_y.max(margin).min((h - margin - 140).max(margin));
+    let max_h = (h - clamped_y - margin).max(140);
+    let panel_h = ((desired_height_logical.clamp(148.0, 420.0) * s).round() as i32).min(max_h);
+    let x = raw_x.max(margin).min((w - panel_w - margin).max(margin));
+    PhysRect {
+        x,
+        y: clamped_y,
         width: panel_w.max(1) as u32,
         height: panel_h.max(1) as u32,
     }
@@ -7623,6 +7980,9 @@ fn short_domain_for_pane(url: &str) -> String {
     if lower.starts_with(APP_SETTINGS_URL) || lower.starts_with("http://app.localhost/settings") {
         return "Ajustes".to_string();
     }
+    if lower.starts_with(APP_DOWNLOADS_URL) || lower.starts_with("http://app.localhost/downloads") {
+        return "Downloads".to_string();
+    }
     let domain = adblock_engine::extract_domain(url);
     if !domain.is_empty() {
         return domain.strip_prefix("www.").unwrap_or(&domain).to_string();
@@ -7649,7 +8009,7 @@ fn try_suspend_webview(webview: &WebView) {
 fn try_suspend_webview(_webview: &WebView) {}
 
 #[cfg(target_os = "windows")]
-fn resume_webview(webview: &WebView) {
+pub fn resume_webview(webview: &WebView) {
     use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_3;
     use windows_core::Interface;
     use wry::WebViewExtWindows;
@@ -7662,7 +8022,65 @@ fn resume_webview(webview: &WebView) {
 }
 
 #[cfg(not(target_os = "windows"))]
-fn resume_webview(_webview: &WebView) {}
+pub fn resume_webview(_webview: &WebView) {}
+
+#[cfg(target_os = "windows")]
+fn attach_download_progress_handler(webview: &WebView, proxy: EventLoopProxy<AppEvent>) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_4;
+    use webview2_com::{BytesReceivedChangedEventHandler, DownloadStartingEventHandler};
+    use windows_core::{Interface, PWSTR};
+    use wry::WebViewExtWindows;
+
+    let Ok(core4) = webview.webview().cast::<ICoreWebView2_4>() else {
+        return;
+    };
+    unsafe {
+        let handler = DownloadStartingEventHandler::create(Box::new(move |_, args| {
+            let Some(args) = args else {
+                return Ok(());
+            };
+            let Ok(op) = args.DownloadOperation() else {
+                return Ok(());
+            };
+            let mut uri_ptr = PWSTR::null();
+            if op.Uri(&mut uri_ptr).is_err() {
+                return Ok(());
+            }
+            let url = uri_ptr.to_string().unwrap_or_default();
+            let progress_proxy = proxy.clone();
+            let progress_url = url.clone();
+            let bytes_handler =
+                BytesReceivedChangedEventHandler::create(Box::new(move |sender, _| {
+                    let Some(download_op) = sender else {
+                        return Ok(());
+                    };
+                    let mut received = 0_i64;
+                    let mut total = 0_i64;
+                    let _ = download_op.BytesReceived(&mut received);
+                    let total_opt =
+                        if download_op.TotalBytesToReceive(&mut total).is_ok() && total > 0 {
+                            Some(total as u64)
+                        } else {
+                            None
+                        };
+                    let _ = progress_proxy.send_event(AppEvent::DownloadProgress {
+                        url: progress_url.clone(),
+                        received_bytes: received.max(0) as u64,
+                        total_bytes: total_opt,
+                    });
+                    Ok(())
+                }));
+            let mut token = 0_i64;
+            let _ = op.add_BytesReceivedChanged(&bytes_handler, &mut token);
+            Ok(())
+        }));
+        let mut token = 0_i64;
+        let _ = core4.add_DownloadStarting(&handler, &mut token);
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn attach_download_progress_handler(_webview: &WebView, _proxy: EventLoopProxy<AppEvent>) {}
 
 #[cfg(target_os = "windows")]
 fn win32_clear_webview_region(webview: &WebView) {

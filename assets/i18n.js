@@ -233,7 +233,25 @@ const NAVITO_I18N = {
     "add.active": "Active",
     "add.paused_site": "Paused on this site",
     "add.paused_global": "Global blocking paused",
-    "add.empty": "No scripts, styles, or extensions installed yet. Browse the compatible stores above."
+    "add.empty": "No scripts, styles, or extensions installed yet. Browse the compatible stores above.",
+
+    "dl.recent_title": "Recent downloads",
+    "dl.full_history": "Full download history",
+    "dl.empty_title": "No recent downloads",
+    "dl.empty_sub": "Files you download will appear here.",
+    "dl.in_progress": "Downloading...",
+    "dl.completed": "Completed",
+    "dl.failed": "Failed",
+    "dl.open": "Open file",
+    "dl.show_folder": "Show in folder / Arke",
+    "dl.page_title": "Downloads — NavIto",
+    "dl.heading": "Downloads",
+    "dl.subtitle": "Manage recent and completed downloads saved on your computer.",
+    "dl.search_ph": "Search downloads...",
+    "dl.clear_history": "Clear list",
+    "dl.open_folder": "Downloads folder",
+    "dl.no_matches": "No matching downloads.",
+    "dl.unknown_size": "—"
   },
   es: {
     "ui.new_tab": "Nueva pestaña",
@@ -467,7 +485,25 @@ const NAVITO_I18N = {
     "add.active": "Activo",
     "add.paused_site": "En pausa en este sitio",
     "add.paused_global": "Bloqueo global en pausa",
-    "add.empty": "No hay scripts, estilos ni extensiones instaladas. Explora las tiendas compatibles arriba."
+    "add.empty": "No hay scripts, estilos ni extensiones instaladas. Explora las tiendas compatibles arriba.",
+
+    "dl.recent_title": "Descargas recientes",
+    "dl.full_history": "Historial completo de descargas",
+    "dl.empty_title": "No hay descargas recientes",
+    "dl.empty_sub": "Los archivos que descargues aparecerán aquí.",
+    "dl.in_progress": "Descargando...",
+    "dl.completed": "Completado",
+    "dl.failed": "Error",
+    "dl.open": "Abrir archivo",
+    "dl.show_folder": "Mostrar en carpeta / Arke",
+    "dl.page_title": "Descargas — NavIto",
+    "dl.heading": "Descargas",
+    "dl.subtitle": "Gestiona tus descargas recientes y completadas guardadas en tu equipo.",
+    "dl.search_ph": "Buscar en descargas...",
+    "dl.clear_history": "Limpiar lista",
+    "dl.open_folder": "Carpeta de descargas",
+    "dl.no_matches": "No hay descargas que coincidan.",
+    "dl.unknown_size": "—"
   }
 };
 

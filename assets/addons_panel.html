@@ -145,6 +145,24 @@
     </div>
   </section>
 
+  <section id="downloads-view" class="glass downloads-card hidden" role="dialog" aria-modal="true" aria-label="Recent downloads">
+    <header class="dl-pop-header">
+      <span class="dl-pop-title" data-i18n="dl.recent_title">Recent downloads</span>
+      <button id="btn-dl-close" class="icon-close" type="button" title="Close (Esc)" aria-label="Close">
+        <svg viewBox="0 0 12 12" width="11" height="11" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
+          <path d="M2.5 2.5l7 7M9.5 2.5l-7 7" />
+        </svg>
+      </button>
+    </header>
+    <div id="dl-pop-list" class="dl-pop-list"></div>
+    <button id="btn-dl-full-history" class="dl-pop-footer" type="button">
+      <span data-i18n="dl.full_history">Full download history</span>
+      <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M6 3.5l4.5 4.5L6 12.5" />
+      </svg>
+    </button>
+  </section>
+
   <script src="/i18n.js"></script>
   <script src="/addons_panel.js"></script>
 </body>

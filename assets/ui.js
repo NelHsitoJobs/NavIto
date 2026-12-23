@@ -39,8 +39,6 @@ const detachIndicator = document.getElementById("detach-indicator");
 const tabContextMenu = document.getElementById("tab-context-menu");
 const btnDownloads = document.getElementById("btn-downloads");
 const downloadsDot = document.getElementById("downloads-dot");
-const downloadsOverlay = document.getElementById("downloads-overlay");
-const downloadsListEl = document.getElementById("downloads-list");
 const permissionOverlay = document.getElementById("permission-overlay");
 const permIconEl = document.getElementById("perm-icon");
 const permTextEl = document.getElementById("perm-text");
@@ -103,7 +101,7 @@ let resourceOpen = false;
 let lastInputWasDeletion = false;
 let activeTabLoading = false;
 let pendingDangerousDownloadId = null;
-let updateBannerShownThisSession = false;
+let dismissedUpdateVersion = null;
 
 const RELOAD_ICON_SVG = `<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M13 8a5 5 0 1 1-1.46-3.54L13 6" /><path d="M13 2.5V6H9.5" /></svg>`;
 const STOP_ICON_SVG = `<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8" /></svg>`;
@@ -124,8 +122,17 @@ let downloadsState = [];
 let activePermission = null;
 let opacityIdx = Math.max(0, OPACITY_MODES.indexOf(localStorage.getItem("rustynav_opacity") || "opacity-translucent"));
 
+function tr(key, vars) {
+  if (typeof window.t === "function") {
+    return window.t(key, vars);
+  }
+  return key;
+}
+
 function sendIpc(payload) {
-  window.ipc.postMessage(JSON.stringify(payload));
+  if (window.ipc && typeof window.ipc.postMessage === "function") {
+    window.ipc.postMessage(JSON.stringify(payload));
+  }
 }
 
 function applyOpacityMode() {
@@ -878,84 +885,30 @@ function closePalette() {
   paletteInput.blur();
 }
 
-function downloadStatusText(status) {
-  switch (status) {
-    case "in_progress":
-      return "Descargando...";
-    case "completed":
-      return "Completado";
-    default:
-      return "Error";
-  }
-}
-
 function renderDownloads() {
   const hasActive = downloadsState.some((item) => item.status === "in_progress");
   downloadsDot.classList.toggle("hidden", !hasActive);
-  downloadsListEl.innerHTML = "";
-
-  if (!downloadsState.length) {
-    const empty = document.createElement("span");
-    empty.className = "palette-empty";
-    empty.textContent = "No hay descargas recientes.";
-    downloadsListEl.appendChild(empty);
-    return;
-  }
-
-  for (const item of downloadsState) {
-    const chip = document.createElement("div");
-    chip.className = "dl-chip";
-
-    const meta = document.createElement("div");
-    meta.className = "dl-meta";
-
-    const name = document.createElement("span");
-    name.className = "dl-name";
-    name.textContent = item.name || "archivo";
-
-    const status = document.createElement("span");
-    status.className = "dl-status " + item.status;
-    status.textContent = downloadStatusText(item.status);
-
-    meta.appendChild(name);
-    meta.appendChild(status);
-    chip.appendChild(meta);
-
-    if (item.status === "completed") {
-      const openBtn = document.createElement("button");
-      openBtn.type = "button";
-      openBtn.className = "dl-action";
-      openBtn.textContent = "Abrir";
-      openBtn.addEventListener("click", () => sendIpc({ type: "OpenDownloadedFile", id: item.id }));
-
-      const folderBtn = document.createElement("button");
-      folderBtn.type = "button";
-      folderBtn.className = "dl-action";
-      folderBtn.textContent = "Carpeta";
-      folderBtn.addEventListener("click", () => sendIpc({ type: "ShowDownloadInFolder", id: item.id }));
-
-      chip.appendChild(openBtn);
-      chip.appendChild(folderBtn);
-    }
-
-    downloadsListEl.appendChild(chip);
-  }
 }
 
 function openDownloads() {
   closePalette();
   closeFind();
   closeTiling();
-  downloadsOpen = true;
-  downloadsOverlay.classList.remove("hidden");
-  btnDownloads.classList.add("active");
-  renderDownloads();
+  const rect = btnDownloads.getBoundingClientRect();
+  sendIpc({
+    type: "ToggleDownloadsPanel",
+    anchor_x: rect.left,
+    anchor_right: rect.right,
+    anchor_bottom: rect.bottom
+  });
 }
 
 function closeDownloads() {
   downloadsOpen = false;
-  downloadsOverlay.classList.add("hidden");
   btnDownloads.classList.remove("active");
+  if (currentPanelMode === "downloads") {
+    sendIpc({ type: "CloseAddonsPanel" });
+  }
 }
 
 function pulseDownloadsIcon() {
@@ -1147,8 +1100,13 @@ window.__rustyNavReceive = (event) => {
     }
   } else if (event.type === "PanelMode") {
     currentPanelMode = event.mode || "closed";
+    downloadsOpen = currentPanelMode === "downloads";
     btnAddons.classList.toggle("active", event.mode === "hub");
     btnShield.classList.toggle("open", event.mode === "shield");
+    btnDownloads.classList.toggle("active", downloadsOpen);
+  } else if (event.type === "DownloadsList") {
+    downloadsState = Array.isArray(event.items) ? event.items : [];
+    renderDownloads();
   } else if (event.type === "DownloadUpdated") {
     const dl = event.download;
     if (dl && typeof dl.id === "number") {
@@ -1232,8 +1190,8 @@ window.__rustyNavReceive = (event) => {
   } else if (event.type === "SessionRestoreAvailable") {
     const count = Number(event.tab_count || 0);
     sessionRestoreText.textContent = count === 1
-      ? window.t("ui.restore_one")
-      : window.t("ui.restore_many", { count });
+      ? tr("ui.restore_one")
+      : tr("ui.restore_many", { count });
     sessionRestoreOverlay.classList.remove("hidden");
   } else if (event.type === "UpdateStatus") {
     const ready = event.state === "ready";
@@ -1243,25 +1201,25 @@ window.__rustyNavReceive = (event) => {
       updateOverlay.classList.remove("error");
       btnUpdateNow.classList.remove("hidden");
       btnUpdateNow.disabled = false;
-      btnUpdateNow.textContent = window.t("ui.update_now");
-      btnUpdateLater.textContent = window.t("ui.update_later");
+      btnUpdateNow.textContent = tr("ui.update_now");
+      btnUpdateLater.textContent = tr("ui.update_later");
       const rawVer = event.latest_version ? String(event.latest_version).trim() : "";
       const verLabel = rawVer ? (/^v/i.test(rawVer) ? rawVer : "v" + rawVer) : "";
+      updateOverlay.dataset.version = rawVer || "latest";
       btnUpdatePill.title = verLabel
-        ? window.t("ui.update_pill_title") + " (" + verLabel + ")"
-        : window.t("ui.update_pill_title");
-      if (!updateBannerShownThisSession) {
-        updateBannerShownThisSession = true;
+        ? tr("ui.update_pill_title") + " (" + verLabel + ")"
+        : tr("ui.update_pill_title");
+      if (dismissedUpdateVersion !== (rawVer || "latest")) {
         updateBannerText.textContent = verLabel
-          ? window.t("ui.update_ready_ver", { ver: verLabel })
-          : window.t("ui.update_ready");
+          ? tr("ui.update_ready_ver", { ver: verLabel })
+          : tr("ui.update_ready");
         updateOverlay.classList.remove("hidden");
       }
     } else if (isError) {
       updateOverlay.classList.add("error");
       btnUpdateNow.classList.add("hidden");
-      btnUpdateLater.textContent = window.t("ui.close");
-      updateBannerText.textContent = window.t("ui.update_error", { err: event.error });
+      btnUpdateLater.textContent = tr("ui.close");
+      updateBannerText.textContent = tr("ui.update_error", { err: event.error });
       updateOverlay.classList.remove("hidden");
     } else {
       updateOverlay.classList.remove("error");
@@ -1315,11 +1273,14 @@ document.getElementById("btn-restore-session").addEventListener("click", () => {
   sendIpc({ type: "RestorePreviousSession" });
 });
 btnUpdateLater.addEventListener("click", () => {
+  if (!updateOverlay.classList.contains("error") && updateOverlay.dataset.version) {
+    dismissedUpdateVersion = updateOverlay.dataset.version;
+  }
   updateOverlay.classList.add("hidden");
 });
 btnUpdateNow.addEventListener("click", () => {
   btnUpdateNow.disabled = true;
-  btnUpdateNow.textContent = window.t("ui.restarting");
+  btnUpdateNow.textContent = tr("ui.restarting");
   sendIpc({ type: "ApplyUpdateAndRestart" });
 });
 document.getElementById("btn-dl-warn-cancel").addEventListener("click", () => {
@@ -1388,13 +1349,12 @@ document.getElementById("ctx-close-tab").addEventListener("click", () => {
   closeTabContextMenu();
 });
 btnDownloads.addEventListener("click", () => {
-  if (downloadsOpen) {
+  if (downloadsOpen || currentPanelMode === "downloads") {
     closeDownloads();
   } else {
     openDownloads();
   }
 });
-document.getElementById("btn-downloads-close").addEventListener("click", closeDownloads);
 document.getElementById("btn-perm-allow").addEventListener("click", () => respondPermission(true));
 document.getElementById("btn-perm-deny").addEventListener("click", () => respondPermission(false));
 document.getElementById("btn-find-prev").addEventListener("click", () => {
@@ -1550,9 +1510,6 @@ document.addEventListener("mousedown", (event) => {
   if (tilingOpen && !tilingOverlay.contains(event.target) && !btnTiling.contains(event.target)) {
     closeTiling();
   }
-  if (downloadsOpen && !downloadsOverlay.contains(event.target) && !btnDownloads.contains(event.target)) {
-    closeDownloads();
-  }
   if (findOpen && !findBar.contains(event.target)) {
     closeFind();
   }
@@ -1563,7 +1520,8 @@ document.addEventListener("mousedown", (event) => {
     currentPanelMode !== "closed" &&
     currentPanelMode !== "prompt" &&
     !btnAddons.contains(event.target) &&
-    !btnShield.contains(event.target)
+    !btnShield.contains(event.target) &&
+    !btnDownloads.contains(event.target)
   ) {
     sendIpc({ type: "CloseAddonsPanel" });
   }
@@ -1652,3 +1610,4 @@ document.addEventListener("keydown", (event) => {
 
 applyOpacityMode();
 sendIpc({ type: "GetSettings" });
+sendIpc({ type: "UiReady", surface: "chrome" });

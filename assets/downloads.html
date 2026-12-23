@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title data-i18n="dl.page_title">Downloads — NavIto</title>
+  <link rel="stylesheet" href="/downloads.css" />
+</head>
+<body>
+  <main class="page">
+    <header class="page-head">
+      <div>
+        <h1 data-i18n="dl.heading">Downloads</h1>
+        <p data-i18n="dl.subtitle">Manage recent and completed downloads saved on your computer.</p>
+      </div>
+      <div class="head-actions">
+        <button id="btn-open-folder" class="btn secondary" type="button" data-i18n="dl.open_folder">Downloads folder</button>
+        <button id="btn-clear-list" class="btn danger" type="button" data-i18n="dl.clear_history">Clear list</button>
+      </div>
+    </header>
+
+    <div class="search-bar">
+      <svg viewBox="0 0 18 18" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
+        <circle cx="8" cy="8" r="5" />
+        <path d="M12 12l3.5 3.5" />
+      </svg>
+      <input id="dl-search" type="text" autocomplete="off" spellcheck="false" placeholder="Search downloads..." data-i18n-placeholder="dl.search_ph" />
+    </div>
+
+    <section id="dl-list" class="dl-list"></section>
+  </main>
+  <script src="/i18n.js"></script>
+  <script src="/downloads.js"></script>
+</body>
+</html>

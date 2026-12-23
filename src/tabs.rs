@@ -8,7 +8,7 @@ use wry::{Rect, WebView};
 
 use crate::browser::{
     apply_tab_surface, apply_webview_bounds_sync, canonical_url, is_transparent_url,
-    sync_webview_position,
+    resume_webview, sync_webview_position,
 };
 use crate::ipc::{DockZone, TabId, TabInfo, TabResourceInfo, TabResourceStatus};
 use crate::settings::PhysRect;
@@ -942,6 +942,7 @@ impl TabManager {
                 },
             );
             let _ = wv.set_visible(true);
+            resume_webview(wv);
             apply_tab_surface(wv, tab.is_transparent);
             sync_webview_position(wv);
             if tab.url != "app://newtab" {
@@ -961,6 +962,8 @@ impl TabManager {
             "Nueva pestaña".to_string()
         } else if canonical == "app://settings" {
             "Configuración".to_string()
+        } else if canonical == "app://downloads" {
+            "Downloads".to_string()
         } else {
             canonical.clone()
         };
@@ -1465,6 +1468,8 @@ impl TabManager {
             tab.title = "Nueva pestaña".to_string();
         } else if normalized == "app://settings" {
             tab.title = "Configuración".to_string();
+        } else if normalized == "app://downloads" {
+            tab.title = "Downloads".to_string();
         }
         Some((normalized, tab.title.clone(), transparent))
     }
@@ -1554,6 +1559,7 @@ impl TabManager {
                 },
             );
             let _ = webview.set_visible(true);
+            resume_webview(&webview);
             apply_tab_surface(&webview, tab.is_transparent);
             sync_webview_position(&webview);
             let _ = webview.focus();

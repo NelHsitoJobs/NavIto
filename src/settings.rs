@@ -21,13 +21,23 @@ impl SettingsManager {
     // --- Carga y persistencia ---
 
     pub fn load(storage: &Storage) -> Self {
+        storage.migrate_settings_schema();
         let current = storage
             .get_setting(SETTING_BROWSER_CONFIG)
             .ok()
             .flatten()
-            .and_then(|json| serde_json::from_str::<BrowserSettings>(&json).ok())
+            .map(|json| parse_settings_json_tolerant(&json))
             .map(sanitize_settings)
             .unwrap_or_default();
+
+        storage.sync_settings_columns(
+            SETTING_BROWSER_CONFIG,
+            &current.language,
+            current.onboarding_completed,
+            current.transparent_mode,
+            &current.theme_accent,
+            &current.startup_mode,
+        );
 
         Self { current }
     }
@@ -41,6 +51,14 @@ impl SettingsManager {
         if let Ok(json) = serde_json::to_string(&sanitized) {
             let _ = storage.set_setting(SETTING_BROWSER_CONFIG, &json);
         }
+        storage.sync_settings_columns(
+            SETTING_BROWSER_CONFIG,
+            &sanitized.language,
+            sanitized.onboarding_completed,
+            sanitized.transparent_mode,
+            &sanitized.theme_accent,
+            &sanitized.startup_mode,
+        );
         self.current = sanitized.clone();
         sanitized
     }
@@ -258,6 +276,25 @@ pub fn compute_window_rects_physical(
     }
 }
 
+pub fn parse_settings_json_tolerant(raw: &str) -> BrowserSettings {
+    if let Ok(parsed) = serde_json::from_str::<BrowserSettings>(raw) {
+        return parsed;
+    }
+    let mut base =
+        serde_json::to_value(BrowserSettings::default()).unwrap_or_else(|_| serde_json::json!({}));
+    if let (Some(base_obj), Ok(serde_json::Value::Object(incoming))) = (
+        base.as_object_mut(),
+        serde_json::from_str::<serde_json::Value>(raw),
+    ) {
+        for (key, value) in incoming {
+            if !value.is_null() {
+                base_obj.insert(key, value);
+            }
+        }
+    }
+    serde_json::from_value::<BrowserSettings>(base).unwrap_or_default()
+}
+
 pub fn sanitize_settings(mut settings: BrowserSettings) -> BrowserSettings {
     if !settings.glass_opacity.is_finite() {
         settings.glass_opacity = 0.30;
@@ -332,6 +369,38 @@ mod tests {
         assert!(clean.transparent_mode);
         assert_eq!(clean.theme_accent, "#6c5ce7");
         assert_eq!(clean.startup_mode, "newtab");
+    }
+
+    #[test]
+    fn migrates_legacy_sqlite_table_and_null_json_fields_safely() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+             INSERT INTO settings (key, value) VALUES (
+               'browser_settings',
+               '{\"layout_mode\":\"compact_top\",\"accent_color\":\"#34d399\",\"surface_color\":\"#0d1a16\",\"glass_opacity\":0.4,\"glass_blur_px\":12,\"newtab_bg_type\":\"acrylic\",\"newtab_bg_value\":\"\",\"language\":null,\"onboarding_completed\":null}'
+             );",
+        )
+        .unwrap();
+        drop(conn);
+
+        let storage = Storage::open_in_memory().unwrap();
+        storage.migrate_settings_schema();
+        storage.migrate_settings_schema();
+        storage
+            .set_setting(
+                SETTING_BROWSER_CONFIG,
+                r##"{"layout_mode":"compact_top","accent_color":"#34d399","language":null,"onboarding_completed":null}"##,
+            )
+            .unwrap();
+        let manager = SettingsManager::load(&storage);
+        assert_eq!(manager.get().layout_mode, UiLayoutMode::CompactTop);
+        assert_eq!(manager.get().accent_color, "#34d399");
+        assert_eq!(manager.get().language, "en");
+        assert!(!manager.get().onboarding_completed);
+        assert!(manager.get().transparent_mode);
+        assert_eq!(manager.get().theme_accent, "#6c5ce7");
+        assert_eq!(manager.get().startup_mode, "newtab");
     }
 
     #[test]

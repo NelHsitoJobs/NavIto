@@ -262,6 +262,8 @@ pub fn is_privileged_command(command: &UiCommand) -> bool {
             | UiCommand::OpenDownloadedFile { .. }
             | UiCommand::ConfirmOpenDownloadedFile { .. }
             | UiCommand::ShowDownloadInFolder { .. }
+            | UiCommand::ClearDownloads
+            | UiCommand::OpenDownloadsFolder
             | UiCommand::ClearBrowsingData { .. }
             | UiCommand::ClearHistory { .. }
             | UiCommand::DeleteHistoryItem { .. }
@@ -305,12 +307,16 @@ pub fn is_privileged_tab_url(url: &str) -> bool {
             | "app://newtab/"
             | "app://unsafe-warning"
             | "app://unsafe-warning/"
+            | "app://downloads"
+            | "app://downloads/"
             | "http://app.localhost/settings"
             | "http://app.localhost/settings/"
             | "http://app.localhost/newtab"
             | "http://app.localhost/newtab/"
             | "http://app.localhost/unsafe-warning"
             | "http://app.localhost/unsafe-warning/"
+            | "http://app.localhost/downloads"
+            | "http://app.localhost/downloads/"
     )
 }
 
