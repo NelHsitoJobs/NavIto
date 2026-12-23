@@ -130,6 +130,28 @@ mod platform {
         value.encode_utf16().chain(std::iter::once(0)).collect()
     }
 
+    pub fn is_instance_running() -> bool {
+        let pipe = to_wide(PIPE_NAME);
+        let handle = unsafe {
+            CreateFileW(
+                pipe.as_ptr(),
+                0,
+                0,
+                ptr::null_mut(),
+                OPEN_EXISTING,
+                0,
+                ptr::null_mut(),
+            )
+        };
+        if handle.is_null() || handle == INVALID_HANDLE_VALUE {
+            return false;
+        }
+        unsafe {
+            let _ = CloseHandle(handle);
+        }
+        true
+    }
+
     pub fn try_forward(url: Option<&str>) -> bool {
         let pipe = to_wide(PIPE_NAME);
         let handle = unsafe {
@@ -223,6 +245,10 @@ mod platform {
 
     use super::*;
 
+    pub fn is_instance_running() -> bool {
+        UnixStream::connect(SOCKET_PATH).is_ok()
+    }
+
     pub fn try_forward(url: Option<&str>) -> bool {
         let Ok(mut stream) = UnixStream::connect(SOCKET_PATH) else {
             return false;
@@ -247,6 +273,13 @@ mod platform {
                 }
             }
         });
+    }
+}
+
+pub fn wait_for_previous_instance_exit(timeout: std::time::Duration) {
+    let deadline = std::time::Instant::now() + timeout;
+    while platform::is_instance_running() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(120));
     }
 }
 

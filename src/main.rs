@@ -50,11 +50,20 @@ fn main() {
 
     updater::cleanup_old_binary();
 
+    let post_update_wait = std::env::args()
+        .skip(1)
+        .any(|arg| arg == updater::POST_UPDATE_WAIT_ARG);
+    if post_update_wait {
+        single_instance::wait_for_previous_instance_exit(std::time::Duration::from_secs(5));
+    }
+
     let launch_url = single_instance::extract_launch_url_from_args();
-    if matches!(
-        single_instance::check_or_forward(launch_url.as_deref()),
-        single_instance::SingleInstanceOutcome::Forwarded
-    ) {
+    if !post_update_wait
+        && matches!(
+            single_instance::check_or_forward(launch_url.as_deref()),
+            single_instance::SingleInstanceOutcome::Forwarded
+        )
+    {
         return;
     }
 

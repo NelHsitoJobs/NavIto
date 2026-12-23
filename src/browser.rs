@@ -1842,7 +1842,7 @@ impl BrowserApp {
             } => {
                 if let Some(path) = staged_path {
                     self.staged_update_path = Some(path);
-                } else if matches!(state.as_str(), "checking" | "up_to_date" | "error") {
+                } else if matches!(state.as_str(), "checking" | "up_to_date") {
                     self.staged_update_path = None;
                 }
                 let event = HostEvent::UpdateStatus {
@@ -1853,7 +1853,7 @@ impl BrowserApp {
                     error,
                 };
                 self.last_update_event = event.clone();
-                self.send_to_active_and_chrome(&event);
+                self.emit_update_status(&event);
                 FlowAction::Continue
             }
         }
@@ -2636,21 +2636,32 @@ impl BrowserApp {
                 updater::spawn_update_check(self.proxy.clone(), true);
             }
             UiCommand::ApplyUpdateAndRestart => {
-                let Some(staged) = self.staged_update_path.clone() else {
+                let staged = self
+                    .staged_update_path
+                    .clone()
+                    .or_else(updater::find_staged_update);
+                let Some(staged) = staged else {
                     let event = HostEvent::UpdateStatus {
                         state: "error".to_string(),
                         current_version: updater::CURRENT_VERSION.to_string(),
                         latest_version: None,
                         release_notes: None,
-                        error: Some("No hay ninguna actualización lista para aplicar".to_string()),
+                        error: Some(
+                            "No se encontró ninguna actualización descargada en ~/.navito/updates/"
+                                .to_string(),
+                        ),
                     };
                     self.last_update_event = event.clone();
-                    self.send_to_active_and_chrome(&event);
+                    self.emit_update_status(&event);
                     return FlowAction::Continue;
                 };
+                self.staged_update_path = Some(staged.clone());
                 self.save_session();
                 match updater::apply_staged_update_and_restart(&staged) {
-                    Ok(true) => return FlowAction::Exit,
+                    Ok(true) => {
+                        self.mark_clean_exit();
+                        std::process::exit(0);
+                    }
                     Ok(false) => {}
                     Err(err) => {
                         let event = HostEvent::UpdateStatus {
@@ -2661,7 +2672,7 @@ impl BrowserApp {
                             error: Some(err),
                         };
                         self.last_update_event = event.clone();
-                        self.send_to_active_and_chrome(&event);
+                        self.emit_update_status(&event);
                     }
                 }
             }
@@ -3361,6 +3372,26 @@ impl BrowserApp {
             && let Some(wv) = active.webview.as_ref()
         {
             let _ = wv.evaluate_script(&script);
+        }
+    }
+
+    fn emit_update_status(&self, event: &HostEvent) {
+        self.send_to_chrome(event);
+        let Ok(script) = event.to_script() else {
+            return;
+        };
+        for tab in self.tabs.all_tabs() {
+            let is_active = self.tabs.active_id() == Some(tab.id);
+            let is_settings = tab.url.starts_with(APP_SETTINGS_URL)
+                || tab.url.starts_with("http://app.localhost/settings");
+            if (is_active || is_settings)
+                && let Some(wv) = tab.webview.as_ref()
+            {
+                let _ = wv.evaluate_script(&script);
+            }
+        }
+        for detached in self.detached_windows.values() {
+            send_event_to_webview(&detached.chrome_ui, event);
         }
     }
 

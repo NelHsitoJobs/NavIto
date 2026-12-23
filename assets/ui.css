@@ -88,6 +88,8 @@ body {
   white-space: nowrap;
   flex-shrink: 0;
   cursor: pointer;
+  pointer-events: auto;
+  -webkit-app-region: no-drag;
   transition: background 140ms ease, transform 120ms ease;
 }
 
@@ -1300,6 +1302,8 @@ body.layout-compact.with-bookmarks .chrome-shell {
   backdrop-filter: blur(16px);
   -webkit-backdrop-filter: blur(16px);
   border-top: 1px solid rgba(138, 180, 248, 0.45);
+  pointer-events: auto;
+  -webkit-app-region: no-drag;
 }
 
 .restore-icon {
@@ -1327,6 +1331,21 @@ body.layout-compact.with-bookmarks .chrome-shell {
   backdrop-filter: blur(16px);
   -webkit-backdrop-filter: blur(16px);
   border-top: 1px solid rgba(52, 211, 153, 0.45);
+  pointer-events: auto;
+  -webkit-app-region: no-drag;
+}
+
+.update-overlay.error {
+  background: rgba(34, 18, 22, 0.96);
+  border-top-color: rgba(248, 113, 113, 0.55);
+}
+
+.update-overlay.error .update-icon {
+  color: #f87171;
+}
+
+.update-overlay.error .update-text {
+  color: #fee2e2;
 }
 
 .update-info {
@@ -1358,12 +1377,21 @@ body.layout-compact.with-bookmarks .chrome-shell {
   align-items: center;
   gap: 8px;
   flex-shrink: 0;
+  pointer-events: auto;
+  -webkit-app-region: no-drag;
+}
+
+.update-actions button {
+  pointer-events: auto;
+  -webkit-app-region: no-drag;
 }
 
 .perm-btn.update-primary {
   background: #10b981;
   color: #052e22;
   border-color: transparent;
+  pointer-events: auto;
+  -webkit-app-region: no-drag;
 }
 
 .perm-btn.update-primary:hover {

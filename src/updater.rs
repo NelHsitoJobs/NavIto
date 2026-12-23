@@ -17,6 +17,7 @@ use crate::ipc::AppEvent;
 pub const GITHUB_LATEST_RELEASE_URL: &str =
     "https://api.github.com/repos/NelHsitoJobs/NavIto/releases/latest";
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const POST_UPDATE_WAIT_ARG: &str = "--post-update-wait";
 const USER_AGENT: &str = "NavIto-Updater";
 const MAX_ASSET_BYTES: u64 = 150 * 1024 * 1024;
 const OLD_BINARY_NAME_WIN: &str = "navito.old.exe";
@@ -418,6 +419,67 @@ fn run_update_check(proxy: &EventLoopProxy<AppEvent>, auto_download: bool) {
 
 // --- Aplicación de actualización y reinicio ---
 
+pub fn find_staged_update() -> Option<PathBuf> {
+    let mut roots = Vec::new();
+    if let Some(root) = navito_root() {
+        roots.push(root.join("updates"));
+    }
+    roots.push(std::env::temp_dir().join("navito_updates"));
+
+    let mut candidates: Vec<(Option<(u64, u64, u64)>, u8, std::time::SystemTime, PathBuf)> =
+        Vec::new();
+    for root in roots {
+        collect_staged_candidates(&root, &mut candidates, 0);
+    }
+    candidates.sort_by(|a, b| {
+        b.0.cmp(&a.0)
+            .then_with(|| b.1.cmp(&a.1))
+            .then_with(|| b.2.cmp(&a.2))
+    });
+    candidates.into_iter().next().map(|(_, _, _, path)| path)
+}
+
+fn collect_staged_candidates(
+    dir: &Path,
+    out: &mut Vec<(Option<(u64, u64, u64)>, u8, std::time::SystemTime, PathBuf)>,
+    depth: u8,
+) {
+    if depth > 2 {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            collect_staged_candidates(&path, out, depth + 1);
+            continue;
+        }
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let priority = match ext.as_str() {
+            "zip" => 3,
+            "exe" => 2,
+            "msi" => 1,
+            _ => continue,
+        };
+        let ver = path
+            .parent()
+            .and_then(|p| p.file_name())
+            .and_then(|n| n.to_str())
+            .and_then(parse_semver);
+        let modified = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+        out.push((ver, priority, modified, path));
+    }
+}
+
 fn is_dir_writable(dir: &Path) -> bool {
     let probe = dir.join(".navito_write_probe");
     match File::create(&probe) {
@@ -431,7 +493,10 @@ fn is_dir_writable(dir: &Path) -> bool {
 
 pub fn apply_staged_update_and_restart(staged_path: &Path) -> Result<bool, String> {
     if !staged_path.exists() {
-        return Err("No se encontró el archivo de actualización descargado".to_string());
+        return Err(format!(
+            "No se encontró el archivo de actualización: {}",
+            staged_path.display()
+        ));
     }
     let ext = staged_path
         .extension()
@@ -447,13 +512,7 @@ pub fn apply_staged_update_and_restart(staged_path: &Path) -> Result<bool, Strin
             let exe_dir = current_exe
                 .parent()
                 .ok_or_else(|| "No se pudo resolver directorio del ejecutable".to_string())?;
-            if is_dir_writable(exe_dir) {
-                return apply_zip_inplace(staged_path, &current_exe, exe_dir);
-            }
-            return Err(
-                "El directorio de instalación requiere elevación; usa el instalador .exe/.msi"
-                    .to_string(),
-            );
+            return apply_zip_inplace(staged_path, &current_exe, exe_dir);
         }
         if ext == "exe" {
             return launch_windows_installer_exe(staged_path);
@@ -474,6 +533,7 @@ pub fn apply_staged_update_and_restart(staged_path: &Path) -> Result<bool, Strin
             if is_dir_writable(exe_dir) {
                 return apply_zip_inplace(staged_path, &current_exe, exe_dir);
             }
+            return Err("Permisos insuficientes para reemplazar el binario actual".to_string());
         }
     }
 
@@ -483,37 +543,60 @@ pub fn apply_staged_update_and_restart(staged_path: &Path) -> Result<bool, Strin
     ))
 }
 
-fn apply_zip_inplace(zip_path: &Path, current_exe: &Path, exe_dir: &Path) -> Result<bool, String> {
+fn extract_binary_from_zip(zip_path: &Path, dest_path: &Path) -> Result<(), String> {
     let file = File::open(zip_path).map_err(|err| format!("No se pudo abrir ZIP: {err}"))?;
     let mut archive = zip::ZipArchive::new(file).map_err(|err| format!("ZIP inválido: {err}"))?;
+
+    for i in 0..archive.len() {
+        let mut entry = archive
+            .by_index(i)
+            .map_err(|err| format!("Error leyendo entrada ZIP: {err}"))?;
+        if entry.is_dir() {
+            continue;
+        }
+        let lower_name = Path::new(entry.name())
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let is_match = if cfg!(target_os = "windows") {
+            lower_name.ends_with(".exe")
+        } else {
+            lower_name == "navito"
+        };
+        if is_match {
+            if let Some(parent) = dest_path.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            let mut out = File::create(dest_path)
+                .map_err(|err| format!("No se pudo escribir binario nuevo: {err}"))?;
+            io::copy(&mut entry, &mut out)
+                .map_err(|err| format!("Error extrayendo binario: {err}"))?;
+            return Ok(());
+        }
+    }
+
+    let expected = if cfg!(target_os = "windows") {
+        "un archivo .exe"
+    } else {
+        "el binario navito"
+    };
+    Err(format!("El ZIP no contiene {expected}"))
+}
+
+fn apply_zip_inplace(zip_path: &Path, current_exe: &Path, exe_dir: &Path) -> Result<bool, String> {
+    #[cfg(target_os = "windows")]
+    if !is_dir_writable(exe_dir) {
+        return apply_zip_elevated_windows(zip_path, current_exe, exe_dir);
+    }
 
     let target_name = if cfg!(target_os = "windows") {
         "navito.exe"
     } else {
         "navito"
     };
-    let mut extracted_path = None;
-    for i in 0..archive.len() {
-        let mut entry = archive
-            .by_index(i)
-            .map_err(|err| format!("Error leyendo entrada ZIP: {err}"))?;
-        let entry_name = Path::new(entry.name())
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or_default()
-            .to_ascii_lowercase();
-        if entry_name == target_name {
-            let new_exe = exe_dir.join(format!("{target_name}.new"));
-            let mut out = File::create(&new_exe)
-                .map_err(|err| format!("No se pudo escribir binario nuevo: {err}"))?;
-            io::copy(&mut entry, &mut out)
-                .map_err(|err| format!("Error extrayendo binario: {err}"))?;
-            extracted_path = Some(new_exe);
-            break;
-        }
-    }
-
-    let new_exe = extracted_path.ok_or_else(|| format!("El ZIP no contiene {target_name}"))?;
+    let new_exe = exe_dir.join(format!("{target_name}.new"));
+    extract_binary_from_zip(zip_path, &new_exe)?;
 
     let old_exe = exe_dir.join(if cfg!(target_os = "windows") {
         OLD_BINARY_NAME_WIN
@@ -524,17 +607,131 @@ fn apply_zip_inplace(zip_path: &Path, current_exe: &Path, exe_dir: &Path) -> Res
         let _ = fs::remove_file(&old_exe);
     }
 
-    fs::rename(current_exe, &old_exe)
-        .map_err(|err| format!("No se pudo respaldar ejecutable actual: {err}"))?;
+    if let Err(err) = fs::rename(current_exe, &old_exe) {
+        let _ = fs::remove_file(&new_exe);
+        #[cfg(target_os = "windows")]
+        if err.kind() == io::ErrorKind::PermissionDenied {
+            return apply_zip_elevated_windows(zip_path, current_exe, exe_dir);
+        }
+        return Err(format!("No se pudo respaldar ejecutable actual: {err}"));
+    }
     if let Err(err) = fs::rename(&new_exe, current_exe) {
         let _ = fs::rename(&old_exe, current_exe);
+        let _ = fs::remove_file(&new_exe);
         return Err(format!("No se pudo activar el nuevo binario: {err}"));
     }
 
     let _ = fs::remove_file(zip_path);
-    Command::new(current_exe)
+    spawn_delayed_relaunch(current_exe)?;
+    Ok(true)
+}
+
+#[cfg(target_os = "windows")]
+fn spawn_delayed_relaunch(exe_path: &Path) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let escaped = exe_path.display().to_string();
+    let cmd_arg = format!(
+        "/C \"ping 127.0.0.1 -n 3 > nul && start \"\" \"{escaped}\" {POST_UPDATE_WAIT_ARG}\""
+    );
+    Command::new("cmd")
+        .raw_arg(cmd_arg)
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .map_err(|err| format!("No se pudo programar el reinicio de NavIto: {err}"))?;
+    Ok(())
+}
+
+#[cfg(not(target_os = "windows"))]
+fn spawn_delayed_relaunch(exe_path: &Path) -> Result<(), String> {
+    Command::new(exe_path)
+        .arg(POST_UPDATE_WAIT_ARG)
         .spawn()
         .map_err(|err| format!("No se pudo reiniciar NavIto: {err}"))?;
+    Ok(())
+}
+
+#[cfg(target_os = "windows")]
+fn shell_execute_runas(file: &str, params: &str) -> Result<(), String> {
+    use std::ffi::c_void;
+    use std::ptr;
+
+    unsafe extern "system" {
+        fn ShellExecuteW(
+            hwnd: *mut c_void,
+            lp_operation: *const u16,
+            lp_file: *const u16,
+            lp_parameters: *const u16,
+            lp_directory: *const u16,
+            n_show_cmd: i32,
+        ) -> isize;
+    }
+
+    fn to_wide(value: &str) -> Vec<u16> {
+        value.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    const SW_HIDE: i32 = 0;
+    let verb = to_wide("runas");
+    let wide_file = to_wide(file);
+    let wide_params = to_wide(params);
+    let res = unsafe {
+        ShellExecuteW(
+            ptr::null_mut(),
+            verb.as_ptr(),
+            wide_file.as_ptr(),
+            wide_params.as_ptr(),
+            ptr::null(),
+            SW_HIDE,
+        )
+    };
+    if res > 32 {
+        Ok(())
+    } else {
+        Err(format!(
+            "No se concedieron permisos de administrador para actualizar (código {res})"
+        ))
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn apply_zip_elevated_windows(
+    zip_path: &Path,
+    current_exe: &Path,
+    exe_dir: &Path,
+) -> Result<bool, String> {
+    let stage_dir = zip_path
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(std::env::temp_dir);
+    let staged_new_exe = stage_dir.join("navito.exe.new");
+    extract_binary_from_zip(zip_path, &staged_new_exe)?;
+
+    let old_exe = exe_dir.join(OLD_BINARY_NAME_WIN);
+    let esc = |p: &Path| p.display().to_string().replace('\'', "''");
+    let pid = std::process::id();
+    let script = format!(
+        "Wait-Process -Id {pid} -Timeout 10 -ErrorAction SilentlyContinue; \
+         Start-Sleep -Milliseconds 300; \
+         Remove-Item -LiteralPath '{}' -Force -ErrorAction SilentlyContinue; \
+         Move-Item -LiteralPath '{}' -Destination '{}' -Force; \
+         Move-Item -LiteralPath '{}' -Destination '{}' -Force; \
+         Remove-Item -LiteralPath '{}' -Force -ErrorAction SilentlyContinue; \
+         Start-Process -FilePath '{}' -ArgumentList '{POST_UPDATE_WAIT_ARG}'",
+        esc(&old_exe),
+        esc(current_exe),
+        esc(&old_exe),
+        esc(&staged_new_exe),
+        esc(current_exe),
+        esc(zip_path),
+        esc(current_exe),
+    );
+    let params = format!(
+        "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -Command \"{}\"",
+        script.replace('"', "\\\"")
+    );
+    shell_execute_runas("powershell.exe", &params)?;
     Ok(true)
 }
 
@@ -544,28 +741,14 @@ fn launch_windows_installer_exe(path: &Path) -> Result<bool, String> {
     if spawned.is_ok() {
         return Ok(true);
     }
-    let script = format!(
-        "Start-Process -FilePath '{}' -ArgumentList '/S' -Verb RunAs",
-        path.display().to_string().replace('\'', "''")
-    );
-    Command::new("powershell")
-        .args(["-NoProfile", "-Command", &script])
-        .spawn()
-        .map_err(|err| format!("No se pudo lanzar el instalador: {err}"))?;
+    shell_execute_runas(&path.display().to_string(), "/S")?;
     Ok(true)
 }
 
 #[cfg(target_os = "windows")]
 fn launch_windows_installer_msi(path: &Path) -> Result<bool, String> {
     let arg = format!("/i \"{}\" /passive", path.display());
-    let script = format!(
-        "Start-Process -FilePath 'msiexec.exe' -ArgumentList '{}' -Verb RunAs",
-        arg.replace('\'', "''")
-    );
-    Command::new("powershell")
-        .args(["-NoProfile", "-Command", &script])
-        .spawn()
-        .map_err(|err| format!("No se pudo lanzar el instalador MSI: {err}"))?;
+    shell_execute_runas("msiexec.exe", &arg)?;
     Ok(true)
 }
 
@@ -618,5 +801,27 @@ bad_line_ignored
             .is_err()
         );
         let _ = fs::remove_file(&temp_file);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn extracts_first_nested_exe_case_insensitively() {
+        use std::io::Write;
+
+        let zip_path = std::env::temp_dir().join("navito_test_nested_exe.zip");
+        let out_path = std::env::temp_dir().join("navito_test_extracted.exe");
+        {
+            let file = File::create(&zip_path).unwrap();
+            let mut zip = zip::ZipWriter::new(file);
+            let opts = zip::write::SimpleFileOptions::default();
+            zip.add_directory("bin/", opts).unwrap();
+            zip.start_file("bin/NavIto-Portable.EXE", opts).unwrap();
+            zip.write_all(b"MZ-test").unwrap();
+            zip.finish().unwrap();
+        }
+        extract_binary_from_zip(&zip_path, &out_path).unwrap();
+        assert_eq!(fs::read(&out_path).unwrap(), b"MZ-test");
+        let _ = fs::remove_file(&zip_path);
+        let _ = fs::remove_file(&out_path);
     }
 }

@@ -21,6 +21,8 @@ const sessionRestoreOverlay = document.getElementById("session-restore-overlay")
 const sessionRestoreText = document.getElementById("session-restore-text");
 const updateOverlay = document.getElementById("update-overlay");
 const updateBannerText = document.getElementById("update-banner-text");
+const btnUpdateLater = document.getElementById("btn-update-later");
+const btnUpdateNow = document.getElementById("btn-update-now");
 const dlWarningOverlay = document.getElementById("dl-warning-overlay");
 const dlWarningText = document.getElementById("dl-warning-text");
 const btnStar = document.getElementById("btn-star");
@@ -1232,8 +1234,14 @@ window.__rustyNavReceive = (event) => {
     sessionRestoreOverlay.classList.remove("hidden");
   } else if (event.type === "UpdateStatus") {
     const ready = event.state === "ready";
+    const isError = event.state === "error" && Boolean(event.error);
     btnUpdatePill.classList.toggle("hidden", !ready);
     if (ready) {
+      updateOverlay.classList.remove("error");
+      btnUpdateNow.classList.remove("hidden");
+      btnUpdateNow.disabled = false;
+      btnUpdateNow.textContent = "Reiniciar y actualizar";
+      btnUpdateLater.textContent = "Más tarde";
       const rawVer = event.latest_version ? String(event.latest_version).trim() : "";
       const verLabel = rawVer ? (/^v/i.test(rawVer) ? rawVer : "v" + rawVer) : "";
       btnUpdatePill.title = verLabel
@@ -1246,7 +1254,14 @@ window.__rustyNavReceive = (event) => {
           : "Nueva actualización disponible — Se recomienda actualizar para mantener las mejoras de seguridad y rendimiento.";
         updateOverlay.classList.remove("hidden");
       }
+    } else if (isError) {
+      updateOverlay.classList.add("error");
+      btnUpdateNow.classList.add("hidden");
+      btnUpdateLater.textContent = "Cerrar";
+      updateBannerText.textContent = "Error al actualizar: " + event.error;
+      updateOverlay.classList.remove("hidden");
     } else {
+      updateOverlay.classList.remove("error");
       updateOverlay.classList.add("hidden");
     }
   } else if (event.type === "FocusOmnibox") {
@@ -1296,11 +1311,12 @@ document.getElementById("btn-restore-session").addEventListener("click", () => {
   sessionRestoreOverlay.classList.add("hidden");
   sendIpc({ type: "RestorePreviousSession" });
 });
-document.getElementById("btn-update-later").addEventListener("click", () => {
+btnUpdateLater.addEventListener("click", () => {
   updateOverlay.classList.add("hidden");
 });
-document.getElementById("btn-update-now").addEventListener("click", () => {
-  updateOverlay.classList.add("hidden");
+btnUpdateNow.addEventListener("click", () => {
+  btnUpdateNow.disabled = true;
+  btnUpdateNow.textContent = "Reiniciando...";
   sendIpc({ type: "ApplyUpdateAndRestart" });
 });
 document.getElementById("btn-dl-warn-cancel").addEventListener("click", () => {
