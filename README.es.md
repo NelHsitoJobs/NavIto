@@ -11,6 +11,7 @@
   </p>
 
   <p>
+    <img src="https://img.shields.io/badge/Estado-Alfa%20%28v0.1.0%29-yellow" alt="Estado: Alfa" />
     <img src="https://img.shields.io/badge/Rust-2024%20Edition-orange?logo=rust" alt="Rust" />
     <img src="https://img.shields.io/badge/Plataforma-Windows%2011%20%7C%20Linux-blue" alt="Plataforma" />
     <img src="https://img.shields.io/badge/Licencia-MIT-green" alt="Licencia" />
@@ -25,6 +26,12 @@
 ## Descripción
 
 **NavIto** es un navegador web de escritorio desarrollado en **Rust** (`tao` + `wry`) con una interfaz propia en HTML/CSS/JS vanilla sin frameworks pesados. Combina rendimiento nativo, diseño sin bordes con transparencias, mosaico dinámico de pestañas estilo Hyprland (BSP) y una capa de seguridad endurecida para navegación diaria y servidores locales autohospedados.
+
+## Estado del Proyecto
+
+> **Alfa Temprana (`v0.1.0`) — En Desarrollo y Pruebas Activas**
+>
+> NavIto es un navegador experimental en etapa temprana que todavía se encuentra en fase de pruebas. Las funciones principales compilan y pasan las pruebas unitarias automatizadas, con pruebas principales realizadas en **Windows 11**. Varios flujos —como casos borde del mosaico multimonitor, aceleración por hardware, carga de extensiones `.crx` y el soporte en **Linux (WebKitGTK)**— aún no han sido probados de forma exhaustiva. Es esperable encontrar fallos menores o cambios importantes mientras continúa el desarrollo.
 
 ## Características Principales
 
