@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="es">
+<html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -10,27 +10,27 @@
   <header id="chrome-shell" class="chrome-shell opacity-translucent">
     <div id="tab-bar" class="tab-bar">
       <div id="tabs" class="tabs"></div>
-      <button id="btn-new-tab" class="icon-btn new-tab-btn" type="button" title="Nueva pestaña (Ctrl+T)" aria-label="Nueva pestaña">
+      <button id="btn-new-tab" class="icon-btn new-tab-btn" type="button" title="New Tab (Ctrl+T)" aria-label="New Tab" data-i18n-title="ui.new_tab_title">
         <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
           <path d="M8 3v10M3 8h10" />
         </svg>
       </button>
       <div id="drag-spacer" class="drag-spacer"></div>
-      <span id="incognito-badge" class="incognito-badge hidden">Incógnito</span>
-      <button id="btn-mcp-pill" class="mcp-pill hidden" type="button" title="Servidor MCP local activo — clic para apagar" aria-label="Apagar servidor MCP local">MCP Activo</button>
-      <button id="btn-update-pill" class="update-pill hidden" type="button" title="Reiniciar para actualizar" aria-label="Reiniciar para actualizar">Actualizar</button>
+      <span id="incognito-badge" class="incognito-badge hidden" data-i18n="ui.incognito">Incognito</span>
+      <button id="btn-mcp-pill" class="mcp-pill hidden" type="button" title="Local MCP server active — click to disable" aria-label="Local MCP server active" data-i18n="ui.mcp_active" data-i18n-title="ui.mcp_active_title">MCP Active</button>
+      <button id="btn-update-pill" class="update-pill hidden" type="button" title="Restart to update" aria-label="Restart to update" data-i18n="ui.update_pill" data-i18n-title="ui.update_pill_title">Update</button>
       <div class="window-controls">
-        <button id="btn-min" class="win-btn" type="button" title="Minimizar" aria-label="Minimizar">
+        <button id="btn-min" class="win-btn" type="button" title="Minimize" aria-label="Minimize" data-i18n-title="ui.min">
           <svg viewBox="0 0 12 12" width="11" height="11" stroke="currentColor" stroke-width="1.3">
             <path d="M2 6h8" />
           </svg>
         </button>
-        <button id="btn-max" class="win-btn" type="button" title="Maximizar o restaurar" aria-label="Maximizar">
+        <button id="btn-max" class="win-btn" type="button" title="Maximize or restore" aria-label="Maximize" data-i18n-title="ui.max">
           <svg viewBox="0 0 12 12" width="10" height="10" fill="none" stroke="currentColor" stroke-width="1.2">
             <rect x="2" y="2" width="8" height="8" rx="1" />
           </svg>
         </button>
-        <button id="btn-close" class="win-btn close-btn" type="button" title="Cerrar" aria-label="Cerrar">
+        <button id="btn-close" class="win-btn close-btn" type="button" title="Close" aria-label="Close" data-i18n-title="ui.close">
           <svg viewBox="0 0 12 12" width="11" height="11" stroke="currentColor" stroke-width="1.4" stroke-linecap="round">
             <path d="M2.5 2.5l7 7M9.5 2.5l-7 7" />
           </svg>
@@ -40,17 +40,17 @@
 
     <div class="toolbar">
       <div class="nav-controls">
-        <button id="btn-back" class="icon-btn" type="button" title="Atrás" aria-label="Atrás">
+        <button id="btn-back" class="icon-btn" type="button" title="Back" aria-label="Back" data-i18n-title="ui.back">
           <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
             <path d="M10 3L5 8l5 5M5.5 8H13" />
           </svg>
         </button>
-        <button id="btn-forward" class="icon-btn" type="button" title="Adelante" aria-label="Adelante">
+        <button id="btn-forward" class="icon-btn" type="button" title="Forward" aria-label="Forward" data-i18n-title="ui.forward">
           <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
             <path d="M6 3l5 5-5 5M10.5 8H3" />
           </svg>
         </button>
-        <button id="btn-reload" class="icon-btn" type="button" title="Recargar (F5 / Ctrl+R)" aria-label="Recargar">
+        <button id="btn-reload" class="icon-btn" type="button" title="Reload (F5 / Ctrl+R)" aria-label="Reload" data-i18n-title="ui.reload">
           <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
             <path d="M13 8a5 5 0 1 1-1.46-3.54L13 6" />
             <path d="M13 2.5V6H9.5" />
@@ -60,7 +60,7 @@
 
       <div class="omnibox-wrap">
         <form id="omnibox-form" class="omnibox-form">
-          <span id="site-indicator" class="site-indicator" title="Página segura o interna">
+          <span id="site-indicator" class="site-indicator" title="Secure or internal page">
             <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
               <circle cx="8" cy="8" r="5.5" />
               <path d="M8 5.2v2.8M8 10.6h.01" />
@@ -73,54 +73,55 @@
             type="text"
             autocomplete="off"
             spellcheck="false"
-            placeholder="Buscar en Google, escribir URL o bang (!g, !yt, !gh, !w, !tg, !ddg)"
+            placeholder="Search Google, type a URL, or bang (!g, !yt, !gh, !w, !tg, !ddg)"
+            data-i18n-placeholder="ui.omnibox_ph"
           />
-          <button id="btn-zoom-pill" class="zoom-pill hidden" type="button" title="Restablecer zoom (Ctrl+0)">100%</button>
-          <button id="btn-star" class="star-btn" type="button" title="Añadir o quitar de marcadores" aria-label="Marcador">
+          <button id="btn-zoom-pill" class="zoom-pill hidden" type="button" title="Reset zoom (Ctrl+0)" data-i18n-title="ui.zoom_reset">100%</button>
+          <button id="btn-star" class="star-btn" type="button" title="Add or remove bookmark" aria-label="Bookmark" data-i18n-title="ui.bookmark">
             <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linejoin="round">
               <path d="M8 2.2l1.75 3.6 4 .58-2.9 2.82.68 3.98L8 11.3l-3.53 1.88.68-3.98-2.9-2.82 4-.58z" />
             </svg>
           </button>
-          <button id="btn-shield" class="shield-btn active" type="button" title="Escudo bloqueador" aria-label="Escudo bloqueador">
+          <button id="btn-shield" class="shield-btn active" type="button" title="Adblock shield" aria-label="Adblock shield" data-i18n-title="ui.shield">
             <svg viewBox="0 0 18 18" width="14" height="14" fill="currentColor" fill-opacity="0.22" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round">
               <path d="M9 1.8L3.2 4.1v4.4c0 3.7 2.4 6.8 5.8 7.8 3.4-1 5.8-4.1 5.8-7.8V4.1L9 1.8z" />
             </svg>
             <span id="shield-badge" class="shield-badge hidden">0</span>
           </button>
-          <button id="btn-palette" class="kbd-trigger" type="button" title="Paleta de comandos (Ctrl+K)">Ctrl+K</button>
+          <button id="btn-palette" class="kbd-trigger" type="button" title="Command palette (Ctrl+K)" data-i18n-title="ui.palette_title">Ctrl+K</button>
         </form>
       </div>
 
       <div class="right-controls">
-        <button id="btn-pin" class="icon-btn pin-btn" type="button" title="Fijar siempre visible (Ctrl+Shift+P)" aria-label="Fijar siempre visible">
+        <button id="btn-pin" class="icon-btn pin-btn" type="button" title="Always on top (Ctrl+Shift+P)" aria-label="Always on top" data-i18n-title="ui.pin">
           <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
             <path d="M9.5 2.5l4 4-1.8 1.2-2.2 2.2.3 2.1-1.3 1.3-2.6-2.6L2.5 14l3.3-3.4-2.6-2.6 1.3-1.3 2.1.3 2.2-2.2z" />
           </svg>
         </button>
-        <button id="btn-tiling" class="icon-btn tiling-btn" type="button" title="Mosaico (Tiling)" aria-label="Mosaico">
+        <button id="btn-tiling" class="icon-btn tiling-btn" type="button" title="Tiling" aria-label="Tiling" data-i18n-title="ui.tiling">
           <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round">
             <rect x="2" y="2.5" width="12" height="11" rx="1.6" />
             <path d="M8 2.5v11M8 8h6" />
           </svg>
         </button>
-        <button id="btn-downloads" class="icon-btn downloads-btn" type="button" title="Descargas" aria-label="Descargas">
+        <button id="btn-downloads" class="icon-btn downloads-btn" type="button" title="Downloads" aria-label="Downloads" data-i18n-title="ui.downloads">
           <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
             <path d="M8 2.5v7.5M5 7.5L8 10.5l3-3M3 13h10" />
           </svg>
           <span id="downloads-dot" class="downloads-dot hidden"></span>
         </button>
-        <button id="btn-addons" class="icon-btn addons-btn" type="button" title="Tiendas y addons" aria-label="Tiendas y addons">
+        <button id="btn-addons" class="icon-btn addons-btn" type="button" title="Stores and addons" aria-label="Stores and addons" data-i18n-title="ui.addons">
           <svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
             <path d="M11.5 3.5a2 2 0 1 1 2 2H16a1 1 0 0 1 1 1v3a2 2 0 1 0 0 4v2.5a1 1 0 0 1-1 1h-3a2 2 0 1 0-4 0H6a1 1 0 0 1-1-1v-2.5a2 2 0 1 1 0-4V6.5a1 1 0 0 1 1-1h2.5a2 2 0 0 1 3-2z" />
           </svg>
         </button>
-        <button id="btn-opacity" class="icon-btn opacity-btn" type="button" title="Cambiar opacidad de la barra" aria-label="Cambiar opacidad">
+        <button id="btn-opacity" class="icon-btn opacity-btn" type="button" title="Cycle toolbar opacity" aria-label="Cycle toolbar opacity" data-i18n-title="ui.opacity">
           <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
             <path d="M8 2.2C6 5.2 4 7.4 4 9.7a4 4 0 0 0 8 0c0-2.3-2-4.5-4-7.5z" />
             <path d="M8 13.7V2.2" opacity="0.45" />
           </svg>
         </button>
-        <button id="btn-settings" class="icon-btn settings-btn" type="button" title="Configuración" aria-label="Configuración">
+        <button id="btn-settings" class="icon-btn settings-btn" type="button" title="Settings" aria-label="Settings" data-i18n-title="ui.settings">
           <svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
             <circle cx="10" cy="10" r="2.6" />
             <path d="M10 2.6v1.9M10 15.5v1.9M2.6 10h1.9M15.5 10h1.9M4.7 4.7l1.4 1.4M13.9 13.9l1.4 1.4M15.3 4.7l-1.4 1.4M6.1 13.9l-1.4 1.4" />
@@ -129,9 +130,9 @@
       </div>
     </div>
 
-    <div id="bookmarks-bar" class="bookmarks-bar hidden" aria-label="Barra de marcadores"></div>
+    <div id="bookmarks-bar" class="bookmarks-bar hidden" aria-label="Bookmarks bar"></div>
 
-    <div id="palette-overlay" class="palette-overlay hidden" role="dialog" aria-label="Paleta de comandos">
+    <div id="palette-overlay" class="palette-overlay hidden" role="dialog" aria-label="Command palette">
       <div class="palette-top">
         <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
           <circle cx="7" cy="7" r="4.5" />
@@ -143,7 +144,8 @@
           type="text"
           autocomplete="off"
           spellcheck="false"
-          placeholder="Pestañas abiertas, historial, marcadores, bangs o cálculo (ej: (12+8)*3)"
+          placeholder="Open tabs, history, bookmarks, bangs or math (e.g. (12+8)*3)"
+          data-i18n-placeholder="ui.palette_ph"
         />
         <span id="palette-status" class="palette-status hidden"></span>
         <button id="btn-palette-close" class="kbd-trigger" type="button">Esc</button>
@@ -151,88 +153,88 @@
       <div id="palette-results" class="palette-results"></div>
     </div>
 
-    <div id="tiling-overlay" class="tiling-overlay hidden" role="dialog" aria-label="Mosaico">
+    <div id="tiling-overlay" class="tiling-overlay hidden" role="dialog" aria-label="Tiling">
       <div class="tiling-head">
-        <span class="overlay-title">Mosaico (Tiling)</span>
+        <span class="overlay-title" data-i18n="ui.tiling_title">Tiling</span>
         <button id="btn-tiling-close" class="kbd-trigger" type="button">Esc</button>
       </div>
       <div class="tiling-actions">
-        <button id="btn-tile-vertical" class="tile-action-btn" type="button" title="Dividir arriba y abajo">
+        <button id="btn-tile-vertical" class="tile-action-btn" type="button">
           <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round">
             <rect x="2" y="2.5" width="12" height="11" rx="1.5" />
             <path d="M2 8h12" />
           </svg>
-          <span>Dividir Vertical</span>
+          <span data-i18n="ui.tile_vertical">Split Vertical</span>
         </button>
-        <button id="btn-tile-horizontal" class="tile-action-btn" type="button" title="Dividir izquierda y derecha">
+        <button id="btn-tile-horizontal" class="tile-action-btn" type="button">
           <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round">
             <rect x="2" y="2.5" width="12" height="11" rx="1.5" />
             <path d="M8 2.5v11" />
           </svg>
-          <span>Dividir Horizontal</span>
+          <span data-i18n="ui.tile_horizontal">Split Horizontal</span>
         </button>
-        <button id="btn-tile-grid" class="tile-action-btn" type="button" title="Cuadrícula 2x2">
+        <button id="btn-tile-grid" class="tile-action-btn" type="button">
           <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round">
             <rect x="2" y="2.5" width="12" height="11" rx="1.5" />
             <path d="M8 2.5v11M2 8h12" />
           </svg>
-          <span>Cuadrícula 2x2</span>
+          <span data-i18n="ui.tile_grid">Grid 2x2</span>
         </button>
-        <button id="btn-tile-single" class="tile-action-btn" type="button" title="Volver a vista única">
+        <button id="btn-tile-single" class="tile-action-btn" type="button">
           <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round">
             <rect x="2" y="2.5" width="12" height="11" rx="1.5" />
           </svg>
-          <span>Vista única</span>
+          <span data-i18n="ui.tile_single">Single View</span>
         </button>
         <div id="tiling-splits" class="tiling-splits hidden"></div>
       </div>
     </div>
 
-    <div id="dock-overlay" class="dock-overlay hidden" aria-label="Zonas de acoplamiento">
-      <span class="dock-label">Acoplar:</span>
-      <button class="dock-zone" type="button" data-zone="left">Izquierda</button>
-      <button class="dock-zone" type="button" data-zone="right">Derecha</button>
-      <button class="dock-zone" type="button" data-zone="top">Arriba</button>
-      <button class="dock-zone" type="button" data-zone="bottom">Abajo</button>
+    <div id="dock-overlay" class="dock-overlay hidden" aria-label="Dock zones">
+      <span class="dock-label" data-i18n="ui.dock_label">Dock:</span>
+      <button class="dock-zone" type="button" data-zone="left" data-i18n="ui.dock_left">Left</button>
+      <button class="dock-zone" type="button" data-zone="right" data-i18n="ui.dock_right">Right</button>
+      <button class="dock-zone" type="button" data-zone="top" data-i18n="ui.dock_top">Top</button>
+      <button class="dock-zone" type="button" data-zone="bottom" data-i18n="ui.dock_bottom">Bottom</button>
     </div>
 
-    <div id="detach-indicator" class="detach-indicator hidden">Soltar para separar en nueva ventana</div>
+    <div id="detach-indicator" class="detach-indicator hidden" data-i18n="ui.detach_hint">Release to detach into a new window</div>
 
-    <div id="tab-context-menu" class="tab-context-menu hidden" role="menu" aria-label="Acciones de pestaña">
-      <button id="ctx-pin-tab" class="ctx-item" type="button" role="menuitem">Fijar pestaña</button>
-      <button id="ctx-move-window" class="ctx-item" type="button" role="menuitem">Mover a nueva ventana</button>
-      <button id="ctx-split-right" class="ctx-item" type="button" role="menuitem">Dividir a la derecha</button>
-      <button id="ctx-close-tab" class="ctx-item danger" type="button" role="menuitem">Cerrar pestaña</button>
+    <div id="tab-context-menu" class="tab-context-menu hidden" role="menu" aria-label="Tab actions">
+      <button id="ctx-pin-tab" class="ctx-item" type="button" role="menuitem" data-i18n="ui.ctx_pin">Pin tab</button>
+      <button id="ctx-move-window" class="ctx-item" type="button" role="menuitem" data-i18n="ui.ctx_move_window">Move to new window</button>
+      <button id="ctx-split-right" class="ctx-item" type="button" role="menuitem" data-i18n="ui.ctx_split_right">Split right</button>
+      <button id="ctx-close-tab" class="ctx-item danger" type="button" role="menuitem" data-i18n="ui.ctx_close">Close tab</button>
     </div>
 
-    <div id="resource-overlay" class="resource-overlay hidden" role="dialog" aria-label="Monitor de recursos">
+    <div id="resource-overlay" class="resource-overlay hidden" role="dialog" aria-label="Resource Monitor">
       <div class="resource-head">
-        <span id="resource-summary" class="overlay-title">Monitor de recursos</span>
+        <span id="resource-summary" class="overlay-title" data-i18n="ui.resource_title">Resource Monitor</span>
         <div class="resource-head-actions">
-          <button id="btn-hibernate-all" class="dl-action" type="button">Liberar RAM ahora</button>
+          <button id="btn-hibernate-all" class="dl-action" type="button" data-i18n="ui.free_ram">Free RAM now</button>
           <button id="btn-resource-close" class="kbd-trigger" type="button">Esc</button>
         </div>
       </div>
       <div id="resource-list" class="resource-list"></div>
     </div>
 
-    <div id="dl-warning-overlay" class="close-confirm-overlay hidden" role="dialog" aria-label="Advertencia de descarga">
-      <span id="dl-warning-text" class="close-confirm-text">Archivo potencialmente peligroso</span>
+    <div id="dl-warning-overlay" class="close-confirm-overlay hidden" role="dialog" aria-label="Download warning">
+      <span id="dl-warning-text" class="close-confirm-text">Potentially dangerous file</span>
       <div class="close-confirm-actions">
-        <button id="btn-dl-warn-cancel" class="perm-btn deny" type="button">Cancelar</button>
-        <button id="btn-dl-warn-open" class="perm-btn danger-confirm" type="button">Abrir igualmente</button>
+        <button id="btn-dl-warn-cancel" class="perm-btn deny" type="button" data-i18n="ui.cancel">Cancel</button>
+        <button id="btn-dl-warn-open" class="perm-btn danger-confirm" type="button" data-i18n="ui.open_anyway">Open anyway</button>
       </div>
     </div>
 
-    <div id="downloads-overlay" class="downloads-overlay hidden" role="dialog" aria-label="Descargas">
+    <div id="downloads-overlay" class="downloads-overlay hidden" role="dialog" aria-label="Downloads">
       <div class="downloads-head">
-        <span class="overlay-title">Descargas</span>
+        <span class="overlay-title" data-i18n="ui.downloads">Downloads</span>
         <button id="btn-downloads-close" class="kbd-trigger" type="button">Esc</button>
       </div>
       <div id="downloads-list" class="downloads-list"></div>
     </div>
 
-    <div id="permission-overlay" class="permission-overlay hidden" role="dialog" aria-label="Solicitud de permiso">
+    <div id="permission-overlay" class="permission-overlay hidden" role="dialog" aria-label="Permission request">
       <div class="permission-info">
         <span id="perm-icon" class="perm-icon"></span>
         <span id="perm-text" class="perm-text"></span>
@@ -240,14 +242,14 @@
       <div class="permission-actions">
         <label class="perm-remember">
           <input id="perm-remember" type="checkbox" checked />
-          <span>Recordar para este sitio</span>
+          <span data-i18n="ui.perm_remember">Remember for this site</span>
         </label>
-        <button id="btn-perm-deny" class="perm-btn deny" type="button">Bloquear</button>
-        <button id="btn-perm-allow" class="perm-btn allow" type="button">Permitir</button>
+        <button id="btn-perm-deny" class="perm-btn deny" type="button" data-i18n="ui.perm_deny">Block</button>
+        <button id="btn-perm-allow" class="perm-btn allow" type="button" data-i18n="ui.perm_allow">Allow</button>
       </div>
     </div>
 
-    <div id="session-restore-overlay" class="session-restore-overlay hidden" role="dialog" aria-label="Restaurar sesión anterior">
+    <div id="session-restore-overlay" class="session-restore-overlay hidden" role="dialog" aria-label="Restore previous session">
       <div class="update-info">
         <span class="restore-icon" aria-hidden="true">
           <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
@@ -258,12 +260,12 @@
         <span id="session-restore-text" class="update-text"></span>
       </div>
       <div class="update-actions">
-        <button id="btn-dismiss-restore" class="perm-btn deny" type="button">Descartar</button>
-        <button id="btn-restore-session" class="perm-btn allow" type="button">Restaurar pestañas</button>
+        <button id="btn-dismiss-restore" class="perm-btn deny" type="button" data-i18n="ui.dismiss">Dismiss</button>
+        <button id="btn-restore-session" class="perm-btn allow" type="button" data-i18n="ui.restore_tabs">Restore tabs</button>
       </div>
     </div>
 
-    <div id="update-overlay" class="update-overlay hidden" role="dialog" aria-label="Actualización disponible">
+    <div id="update-overlay" class="update-overlay hidden" role="dialog" aria-label="Update available">
       <div class="update-info">
         <span class="update-icon" aria-hidden="true">
           <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
@@ -273,30 +275,31 @@
         <span id="update-banner-text" class="update-text"></span>
       </div>
       <div class="update-actions">
-        <button id="btn-update-later" class="perm-btn deny" type="button">Más tarde</button>
-        <button id="btn-update-now" class="perm-btn update-primary" type="button">Reiniciar y actualizar</button>
+        <button id="btn-update-later" class="perm-btn deny" type="button" data-i18n="ui.update_later">Later</button>
+        <button id="btn-update-now" class="perm-btn update-primary" type="button" data-i18n="ui.update_now">Restart and update</button>
       </div>
     </div>
 
-    <div id="find-bar" class="find-bar hidden" role="dialog" aria-label="Buscar en página">
-      <input id="find-input" class="find-input" type="text" autocomplete="off" spellcheck="false" placeholder="Buscar en página..." />
-      <button id="btn-find-prev" class="find-btn" type="button" title="Anterior (Shift+Enter)" aria-label="Anterior">
+    <div id="find-bar" class="find-bar hidden" role="dialog" aria-label="Find in page">
+      <input id="find-input" class="find-input" type="text" autocomplete="off" spellcheck="false" placeholder="Find in page..." data-i18n-placeholder="ui.find_ph" />
+      <button id="btn-find-prev" class="find-btn" type="button" title="Previous (Shift+Enter)" aria-label="Previous" data-i18n-title="ui.find_prev">
         <svg viewBox="0 0 12 12" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
           <path d="M2.5 7.5L6 4l3.5 3.5" />
         </svg>
       </button>
-      <button id="btn-find-next" class="find-btn" type="button" title="Siguiente (Enter)" aria-label="Siguiente">
+      <button id="btn-find-next" class="find-btn" type="button" title="Next (Enter)" aria-label="Next" data-i18n-title="ui.find_next">
         <svg viewBox="0 0 12 12" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
           <path d="M2.5 4.5L6 8l3.5-3.5" />
         </svg>
       </button>
-      <button id="btn-find-close" class="find-btn" type="button" title="Cerrar (Esc)" aria-label="Cerrar">
+      <button id="btn-find-close" class="find-btn" type="button" title="Close (Esc)" aria-label="Close" data-i18n-title="ui.close">
         <svg viewBox="0 0 12 12" width="10" height="10" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
           <path d="M2.5 2.5l7 7M9.5 2.5l-7 7" />
         </svg>
       </button>
     </div>
   </header>
+  <script src="/i18n.js"></script>
   <script src="/ui.js"></script>
 </body>
 </html>

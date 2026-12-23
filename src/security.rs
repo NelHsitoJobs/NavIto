@@ -289,6 +289,8 @@ pub fn is_privileged_command(command: &UiCommand) -> bool {
             | UiCommand::ApplyUpdateAndRestart
             | UiCommand::RestorePreviousSession
             | UiCommand::DismissSessionRestore
+            | UiCommand::CompleteOnboarding { .. }
+            | UiCommand::OpenDefaultBrowserSettings
     )
 }
 
@@ -342,6 +344,7 @@ pub fn is_command_allowed_from_origin(
                     | UiCommand::SetGmValue { .. }
                     | UiCommand::SplitTab { .. }
                     | UiCommand::ExitSplit
+                    | UiCommand::UntileTab { .. }
                     | UiCommand::SetSplitRatio { .. }
                     | UiCommand::TileAttachTab { .. }
                     | UiCommand::TileGrid2x2

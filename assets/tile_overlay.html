@@ -5,10 +5,14 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Tile Overlay</title>
   <style>
-    /* --- Capa transparente de vista previa de mosaico --- */
+    /* --- Capa transparente de mosaico y micro-cabeceras --- */
 
     :root {
       --accent: #8ab4f8;
+    }
+
+    * {
+      box-sizing: border-box;
     }
 
     html,
@@ -19,9 +23,97 @@
       padding: 0;
       overflow: hidden;
       background: transparent !important;
-      pointer-events: none;
       user-select: none;
       font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    }
+
+    #panes-layer {
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+    }
+
+    .pane-frame {
+      position: absolute;
+      border: 2px solid rgba(255, 255, 255, 0.14);
+      pointer-events: none;
+      background: transparent;
+    }
+
+    .pane-frame.active {
+      border-color: var(--accent);
+      box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent);
+    }
+
+    .pane-header {
+      position: absolute;
+      left: 0;
+      right: 0;
+      top: 0;
+      height: 24px;
+      padding: 0 6px 0 9px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      background: rgba(18, 20, 26, 0.94);
+      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+      pointer-events: auto;
+      -webkit-app-region: no-drag;
+      cursor: pointer;
+    }
+
+    .pane-frame.active .pane-header {
+      background: color-mix(in srgb, var(--accent) 18%, rgba(16, 18, 24, 0.96));
+      border-bottom-color: color-mix(in srgb, var(--accent) 45%, rgba(255, 255, 255, 0.12));
+    }
+
+    .pane-domain {
+      min-width: 0;
+      flex: 1;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      font-size: 11px;
+      font-weight: 600;
+      color: rgba(232, 234, 237, 0.78);
+    }
+
+    .pane-frame.active .pane-domain {
+      color: #f8fafc;
+    }
+
+    .pane-actions {
+      display: flex;
+      align-items: center;
+      gap: 2px;
+      flex-shrink: 0;
+      pointer-events: auto;
+    }
+
+    .pane-btn {
+      width: 18px;
+      height: 18px;
+      padding: 0;
+      border: none;
+      border-radius: 5px;
+      background: transparent;
+      color: rgba(232, 234, 237, 0.74);
+      display: grid;
+      place-items: center;
+      cursor: pointer;
+      pointer-events: auto;
+      transition: background 120ms ease, color 120ms ease;
+    }
+
+    .pane-btn:hover {
+      background: rgba(255, 255, 255, 0.14);
+      color: #ffffff;
+    }
+
+    .pane-btn.close:hover {
+      background: rgba(232, 17, 35, 0.78);
+      color: #ffffff;
     }
 
     #tile-box {
@@ -34,7 +126,6 @@
       display: flex;
       align-items: center;
       justify-content: center;
-      box-sizing: border-box;
       border-radius: 10px;
       border: 2px solid var(--accent);
       background: color-mix(in srgb, var(--accent) 20%, rgba(16, 20, 30, 0.24));
@@ -63,12 +154,95 @@
   </style>
 </head>
 <body>
+  <div id="panes-layer"></div>
   <div id="tile-box">
     <span id="zone-label"></span>
   </div>
   <script>
+    const panesLayer = document.getElementById("panes-layer");
     const tileBox = document.getElementById("tile-box");
     const zoneLabel = document.getElementById("zone-label");
+
+    function sendIpc(payload) {
+      if (window.ipc && typeof window.ipc.postMessage === "function") {
+        window.ipc.postMessage(JSON.stringify(payload));
+      }
+    }
+
+    function createIconButton(title, className, svg, onClick) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "pane-btn" + (className ? " " + className : "");
+      btn.title = title;
+      btn.setAttribute("aria-label", title);
+      btn.innerHTML = svg;
+      btn.addEventListener("mousedown", (event) => event.stopPropagation());
+      btn.addEventListener("click", (event) => {
+        event.stopPropagation();
+        onClick();
+      });
+      return btn;
+    }
+
+    function renderPanes(panes) {
+      panesLayer.innerHTML = "";
+      if (!Array.isArray(panes) || panes.length <= 1) {
+        return;
+      }
+      for (const pane of panes) {
+        const frame = document.createElement("div");
+        frame.className = "pane-frame" + (pane.is_active ? " active" : "");
+        frame.style.left = Math.max(0, pane.x) + "px";
+        frame.style.top = Math.max(0, pane.y) + "px";
+        frame.style.width = Math.max(0, pane.width) + "px";
+        frame.style.height = Math.max(0, pane.height) + "px";
+
+        const header = document.createElement("div");
+        header.className = "pane-header";
+        header.style.height = Math.max(18, pane.header_height || 24) + "px";
+        header.addEventListener("mousedown", () => {
+          sendIpc({ type: "SwitchTab", id: pane.tab_id });
+        });
+
+        const domain = document.createElement("span");
+        domain.className = "pane-domain";
+        domain.title = pane.title || pane.domain || "";
+        domain.textContent = pane.domain || pane.title || "Pestaña";
+
+        const actions = document.createElement("div");
+        actions.className = "pane-actions";
+
+        actions.appendChild(
+          createIconButton(
+            "Sacar del mosaico",
+            "",
+            '<svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="2.5" width="11" height="11" rx="1.5"/><path d="M6 10l4-4M7.2 6H10v2.8"/></svg>',
+            () => sendIpc({ type: "UntileTab", tab_id: pane.tab_id })
+          )
+        );
+        actions.appendChild(
+          createIconButton(
+            "Desacoplar en nueva ventana",
+            "",
+            '<svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M9.5 2.5h4v4M13.5 2.5L8 8"/><path d="M12.5 9.2v3.3a1 1 0 0 1-1 1h-8a1 1 0 0 1-1-1v-8a1 1 0 0 1 1-1h3.3"/></svg>',
+            () => sendIpc({ type: "DetachTab", tab_id: pane.tab_id })
+          )
+        );
+        actions.appendChild(
+          createIconButton(
+            "Cerrar panel",
+            "close",
+            '<svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>',
+            () => sendIpc({ type: "CloseTab", id: pane.tab_id })
+          )
+        );
+
+        header.appendChild(domain);
+        header.appendChild(actions);
+        frame.appendChild(header);
+        panesLayer.appendChild(frame);
+      }
+    }
 
     window.__rustyNavReceive = (msg) => {
       if (!msg || typeof msg !== "object") {
@@ -76,6 +250,10 @@
       }
       if (msg.type === "SettingsUpdated" && msg.settings && msg.settings.accent_color) {
         document.documentElement.style.setProperty("--accent", msg.settings.accent_color);
+        return;
+      }
+      if (msg.type === "TiledPanesLayout") {
+        renderPanes(msg.panes);
         return;
       }
       if (msg.type !== "TilePreview") {

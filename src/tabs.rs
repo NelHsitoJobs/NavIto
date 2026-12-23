@@ -536,6 +536,8 @@ pub struct Tab {
     pub webview: Option<WebView>,
 }
 
+pub const TILE_HEADER_HEIGHT: f64 = 24.0;
+
 pub struct TabManager {
     tabs: HashMap<TabId, Tab>,
     order: Vec<TabId>,
@@ -543,6 +545,7 @@ pub struct TabManager {
     tile_root: Option<TileNode>,
     saved_tile_root: Option<TileNode>,
     tile_gap: f64,
+    dpi_scale: f64,
     closed_tabs: ClosedTabStack,
     next_id: TabId,
     next_split_id: u64,
@@ -565,9 +568,26 @@ impl TabManager {
             tile_root: None,
             saved_tile_root: None,
             tile_gap: 0.0,
+            dpi_scale: 1.0,
             closed_tabs: ClosedTabStack::default(),
             next_id: 1,
             next_split_id: 1,
+        }
+    }
+
+    pub fn set_dpi_scale(&mut self, scale: f64) {
+        self.dpi_scale = if scale.is_finite() && scale > 0.0 {
+            scale
+        } else {
+            1.0
+        };
+    }
+
+    pub fn tile_header_px(&self, pane_count: usize) -> f64 {
+        if pane_count > 1 {
+            (TILE_HEADER_HEIGHT * self.dpi_scale).round()
+        } else {
+            0.0
         }
     }
 
@@ -934,6 +954,63 @@ impl TabManager {
         id
     }
 
+    pub fn insert_lazy_background(&mut self, id: TabId, raw_url: &str) -> TabId {
+        let canonical = canonical_url(raw_url);
+        let is_transparent = is_transparent_url(&canonical);
+        let title = if canonical == "app://newtab" {
+            "Nueva pestaña".to_string()
+        } else if canonical == "app://settings" {
+            "Configuración".to_string()
+        } else {
+            canonical.clone()
+        };
+        let tab = Tab {
+            id,
+            title,
+            url: canonical,
+            is_transparent,
+            pinned: false,
+            hibernated: false,
+            is_playing_audio: false,
+            is_muted: false,
+            zoom_factor: 1.0,
+            webview: None,
+        };
+        self.order.push(id);
+        self.tabs.insert(id, tab);
+        id
+    }
+
+    pub fn untile_tab(&mut self, id: TabId, area: (f64, f64, f64, f64)) -> bool {
+        let Some(root) = self.tile_root.take() else {
+            return false;
+        };
+        if !matches!(root, TileNode::Split { .. }) || !root.contains_tab(id) {
+            self.tile_root = Some(root);
+            return false;
+        }
+        let mut prev_visible = Vec::new();
+        root.visible_tabs(&mut prev_visible);
+        for vis_id in prev_visible {
+            if vis_id != id
+                && let Some(tab) = self.tabs.get(&vis_id)
+                && let Some(wv) = tab.webview.as_ref()
+            {
+                let _ = wv.set_visible(false);
+            }
+        }
+        let remaining = root.remove_leaf(id);
+        self.saved_tile_root = match remaining {
+            Some(node @ TileNode::Split { .. }) => Some(node),
+            _ => None,
+        };
+        self.tile_root = Some(TileNode::leaf(id));
+        self.active_id = Some(id);
+        self.resize_layout(area.0, area.1, area.2, area.3);
+        self.focus_active();
+        true
+    }
+
     pub fn split_active(
         &mut self,
         tab: Tab,
@@ -1230,7 +1307,16 @@ impl TabManager {
         dividers
     }
 
-    pub fn visible_tab_rects(
+    pub fn visible_tab_ids(&self) -> Vec<TabId> {
+        let Some(root) = self.tile_root.as_ref() else {
+            return Vec::new();
+        };
+        let mut ids = Vec::new();
+        root.visible_tabs(&mut ids);
+        ids
+    }
+
+    pub fn raw_visible_pane_rects(
         &self,
         area: crate::settings::PhysRect,
     ) -> Vec<(TabId, crate::settings::PhysRect)> {
@@ -1256,6 +1342,39 @@ impl TabManager {
                         y: r.y.round() as i32,
                         width: r.width.max(0.0).round() as u32,
                         height: r.height.max(0.0).round() as u32,
+                    },
+                )
+            })
+            .collect()
+    }
+
+    pub fn visible_tab_rects(
+        &self,
+        area: crate::settings::PhysRect,
+    ) -> Vec<(TabId, crate::settings::PhysRect)> {
+        let Some(root) = self.tile_root.as_ref() else {
+            return Vec::new();
+        };
+        let mut rects = Vec::new();
+        root.compute_rects(
+            area.x as f64,
+            area.y as f64,
+            area.width as f64,
+            area.height as f64,
+            self.effective_tile_gap(),
+            &mut rects,
+        );
+        let header_px = self.tile_header_px(rects.len());
+        rects
+            .into_iter()
+            .map(|r| {
+                (
+                    r.tab_id,
+                    crate::settings::PhysRect {
+                        x: r.x.round() as i32,
+                        y: (r.y + header_px).round() as i32,
+                        width: r.width.max(0.0).round() as u32,
+                        height: (r.height - header_px).max(0.0).round() as u32,
                     },
                 )
             })
@@ -1301,6 +1420,7 @@ impl TabManager {
         };
         let mut rects = Vec::new();
         root.compute_rects(x, y, width, height, self.effective_tile_gap(), &mut rects);
+        let header_px = self.tile_header_px(rects.len());
 
         let visible_ids: Vec<TabId> = rects.iter().map(|r| r.tab_id).collect();
         for (tab_id, tab) in &self.tabs {
@@ -1318,9 +1438,9 @@ impl TabManager {
                     wv,
                     crate::settings::PhysRect {
                         x: tile.x.round() as i32,
-                        y: tile.y.round() as i32,
+                        y: (tile.y + header_px).round() as i32,
                         width: tile.width.max(0.0).round() as u32,
-                        height: tile.height.max(0.0).round() as u32,
+                        height: (tile.height - header_px).max(0.0).round() as u32,
                     },
                 );
                 let _ = wv.set_visible(true);

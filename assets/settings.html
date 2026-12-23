@@ -1,9 +1,9 @@
 <!DOCTYPE html>
-<html lang="es">
+<html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Ajustes de NavIto</title>
+  <title>NavIto Settings</title>
   <link rel="stylesheet" href="/settings.css" />
 </head>
 <body>
@@ -11,23 +11,23 @@
     <aside class="settings-nav">
       <div class="brand">
         <img class="brand-logo" src="/icon.png" width="24" height="24" alt="NavIto" />
-        <span class="brand-name">Ajustes de NavIto</span>
+        <span class="brand-name" data-i18n="set.title">NavIto Settings</span>
       </div>
 
-      <nav class="nav-list" aria-label="Secciones de configuración">
+      <nav class="nav-list" aria-label="Settings sections">
         <button class="nav-item active" type="button" data-section="appearance">
           <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">
             <rect x="3" y="4" width="18" height="16" rx="3" />
             <path d="M3 9h18M8.5 9v11" />
           </svg>
-          <span>Apariencia y Layout</span>
+          <span data-i18n="set.nav_appearance">Appearance &amp; Layout</span>
         </button>
         <button class="nav-item" type="button" data-section="history">
           <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">
             <circle cx="12" cy="12" r="8.2" />
             <path d="M12 7.2v5l3.2 2" />
           </svg>
-          <span>Historial y Caché</span>
+          <span data-i18n="set.nav_history">History &amp; Cache</span>
         </button>
         <button class="nav-item" type="button" data-section="passwords">
           <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">
@@ -35,19 +35,19 @@
             <path d="M8 10.5V7.8a4 4 0 0 1 8 0v2.7" />
             <circle cx="12" cy="15.2" r="1.1" fill="currentColor" stroke="none" />
           </svg>
-          <span>Contraseñas</span>
+          <span data-i18n="set.nav_passwords">Passwords</span>
         </button>
         <button class="nav-item" type="button" data-section="security">
           <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">
             <path d="M12 3l7.5 3.2v5.4c0 4.8-3.2 8.2-7.5 9.4-4.3-1.2-7.5-4.6-7.5-9.4V6.2L12 3z" />
             <path d="M9.2 12.1l1.9 1.9 3.8-3.8" />
           </svg>
-          <span>Seguridad</span>
+          <span data-i18n="set.nav_security">Security</span>
         </button>
       </nav>
 
       <div class="nav-footer">
-        <span class="version-pill">NavIto v0.1.7</span>
+        <span class="version-pill">NavIto v0.2.0</span>
       </div>
     </aside>
 
@@ -56,14 +56,28 @@
 
       <section id="sec-appearance" class="panel-section">
         <header class="section-header">
-          <h1>Personalización y Layout</h1>
-          <p>Ajusta la disposición de la barra, el tema de cristal y el fondo de Nueva Pestaña.</p>
+          <h1 data-i18n="set.h_appearance">Personalization &amp; Layout</h1>
+          <p data-i18n="set.p_appearance">Adjust toolbar layout, glass theme, language, and New Tab backdrop.</p>
         </header>
 
         <div class="card">
           <div class="card-block">
-            <h2>Layout de navegación</h2>
-            <p class="card-sub">El cambio se aplica al instante en toda la ventana.</p>
+            <h2 data-i18n="set.lang_title">Language / Idioma</h2>
+            <p class="card-sub" data-i18n="set.lang_sub">Changes apply immediately across NavIto without restarting.</p>
+          </div>
+          <div class="card-divider"></div>
+          <div class="row-actions">
+            <select id="language-select" class="compact-select" aria-label="Language">
+              <option value="en" data-i18n="set.lang_en">English (Default)</option>
+              <option value="es" data-i18n="set.lang_es">Español</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-block">
+            <h2 data-i18n="set.layout_title">Navigation layout</h2>
+            <p class="card-sub" data-i18n="set.layout_sub">Changes apply immediately across the window.</p>
           </div>
 
           <div class="layout-grid">
@@ -74,8 +88,8 @@
                 <span class="wf-body"></span>
               </div>
               <div class="layout-meta">
-                <span class="layout-title">Barra Superior</span>
-                <span class="layout-desc">Estilo Chrome · 78px</span>
+                <span class="layout-title" data-i18n="set.layout_top">Top Bar</span>
+                <span class="layout-desc" data-i18n="set.layout_top_desc">Chrome-style · 78px</span>
               </div>
             </button>
 
@@ -85,8 +99,8 @@
                 <span class="wf-body"></span>
               </div>
               <div class="layout-meta">
-                <span class="layout-title">Barra Lateral</span>
-                <span class="layout-desc">Vertical · 240px / 56px</span>
+                <span class="layout-title" data-i18n="set.layout_side">Sidebar</span>
+                <span class="layout-desc" data-i18n="set.layout_side_desc">Vertical · 240px / 56px</span>
               </div>
             </button>
 
@@ -96,8 +110,8 @@
                 <span class="wf-body"></span>
               </div>
               <div class="layout-meta">
-                <span class="layout-title">Barra Compacta</span>
-                <span class="layout-desc">Una sola fila · 44px</span>
+                <span class="layout-title" data-i18n="set.layout_compact">Compact Bar</span>
+                <span class="layout-desc" data-i18n="set.layout_compact_desc">Single row · 44px</span>
               </div>
             </button>
           </div>
@@ -106,8 +120,8 @@
 
           <label id="sidebar-collapse-row" class="switch-row hidden">
             <div class="switch-info">
-              <span class="row-label">Contraer barra lateral</span>
-              <span class="row-hint">Reduce la columna vertical a 56px para ganar espacio</span>
+              <span class="row-label">Collapse sidebar</span>
+              <span class="row-hint">Shrink vertical column to 56px for more space</span>
             </div>
             <input id="sidebar-collapsed" type="checkbox" />
             <span class="switch-track"><span class="switch-thumb"></span></span>
@@ -116,8 +130,8 @@
 
         <div class="card">
           <div class="card-block">
-            <h2>Tema y cristal</h2>
-            <p class="card-sub">Elige un preset o ajusta el color y la translucidez manualmente.</p>
+            <h2 data-i18n="set.theme_title">Theme &amp; Glass</h2>
+            <p class="card-sub" data-i18n="set.theme_sub">Choose a preset or tune accent color and translucency.</p>
           </div>
 
           <div class="presets-row">
@@ -147,14 +161,14 @@
 
           <div class="controls-grid">
             <label class="field">
-              <span>Color de acento</span>
+              <span data-i18n="set.accent">Accent color</span>
               <div class="color-wrap">
-                <input id="accent-color" type="color" value="#8ab4f8" />
-                <span id="accent-hex" class="hex-label">#8ab4f8</span>
+                <input id="accent-color" type="color" value="#6c5ce7" />
+                <span id="accent-hex" class="hex-label">#6c5ce7</span>
               </div>
             </label>
             <label class="field">
-              <span>Color base</span>
+              <span data-i18n="set.surface">Base color</span>
               <div class="color-wrap">
                 <input id="surface-color" type="color" value="#14161c" />
                 <span id="surface-hex" class="hex-label">#14161c</span>
@@ -167,7 +181,7 @@
           <div class="sliders-stack">
             <div class="slider-row">
               <div class="slider-head">
-                <span class="row-label">Opacidad del cristal</span>
+                <span class="row-label" data-i18n="set.opacity">Glass opacity</span>
                 <strong id="opacity-val" class="slider-value">30%</strong>
               </div>
               <input id="glass-opacity" class="styled-slider" type="range" min="0" max="100" step="1" value="30" />
@@ -175,7 +189,7 @@
 
             <div class="slider-row">
               <div class="slider-head">
-                <span class="row-label">Desenfoque</span>
+                <span class="row-label" data-i18n="set.blur">Blur</span>
                 <strong id="blur-val" class="slider-value">14px</strong>
               </div>
               <input id="glass-blur" class="styled-slider" type="range" min="0" max="32" step="1" value="14" />
@@ -185,52 +199,52 @@
 
         <div class="card">
           <div class="card-block">
-            <h2>Fondo de Nueva Pestaña</h2>
-            <p class="card-sub">Compatible con Wallpaper Engine, waywe-rs, imágenes y videos locales.</p>
+            <h2 data-i18n="set.bg_title">New Tab backdrop</h2>
+            <p class="card-sub" data-i18n="set.bg_sub">Compatible with Wallpaper Engine, waywe-rs, local images and videos.</p>
           </div>
 
           <div class="controls-grid">
             <label class="field">
-              <span>Tipo de fondo</span>
+              <span data-i18n="set.bg_type">Backdrop type</span>
               <select id="bg-type">
-                <option value="acrylic">Acrylic (blur nativo)</option>
-                <option value="transparent">Transparente (Wallpaper Engine)</option>
-                <option value="solid">Color sólido</option>
-                <option value="gradient">Gradiente CSS</option>
-                <option value="image">Imagen local</option>
-                <option value="video">Video animado local (.mp4 / .webm)</option>
+                <option value="acrylic">Acrylic (native blur)</option>
+                <option value="transparent">Transparent (Wallpaper Engine)</option>
+                <option value="solid">Solid color</option>
+                <option value="gradient">CSS Gradient</option>
+                <option value="image">Local image</option>
+                <option value="video">Local animated video (.mp4 / .webm)</option>
               </select>
             </label>
             <label class="field">
-              <span>Valor personalizado</span>
-              <input id="bg-value" type="text" placeholder="Ej: #0f172a o linear-gradient(...)" />
+              <span data-i18n="set.bg_value">Custom value</span>
+              <input id="bg-value" type="text" placeholder="e.g. #0f172a or linear-gradient(...)" />
             </label>
           </div>
 
           <div id="bg-preview" class="bg-preview">
-            <img id="preview-img" class="preview-media hidden" alt="Vista previa" />
+            <img id="preview-img" class="preview-media hidden" alt="Preview" />
             <video id="preview-video" class="preview-media hidden" autoplay loop muted playsinline></video>
-            <span id="preview-label" class="preview-label">Vista previa</span>
+            <span id="preview-label" class="preview-label">Preview</span>
           </div>
 
           <div class="card-divider"></div>
 
           <div class="row-actions end">
-            <button id="btn-pick-bg" class="btn secondary" type="button">Elegir archivo...</button>
-            <button id="btn-save-settings" class="btn primary" type="button">Aplicar y guardar</button>
+            <button id="btn-pick-bg" class="btn secondary" type="button" data-i18n="set.pick_file">Choose file...</button>
+            <button id="btn-save-settings" class="btn primary" type="button" data-i18n="set.save_apply">Apply &amp; save</button>
           </div>
         </div>
 
         <div class="card">
           <div class="card-block">
-            <h2>Ventanas y Mosaico (Tiling)</h2>
-            <p class="card-sub">Controla el arrastre de pestañas y la vista dividida multipanel.</p>
+            <h2 data-i18n="set.tiling_title">Windows &amp; Tiling</h2>
+            <p class="card-sub" data-i18n="set.tiling_sub">Control tab detaching and multi-pane BSP tiling.</p>
           </div>
 
           <label class="switch-row">
             <div class="switch-info">
-              <span class="row-label">Separar pestañas arrastrándolas (estilo Chrome)</span>
-              <span class="row-hint">Permite arrastrar una pestaña fuera de la barra para separarla</span>
+              <span class="row-label" data-i18n="set.detach_label">Detach tabs by dragging (Chrome-style)</span>
+              <span class="row-hint" data-i18n="set.detach_hint">Drag a tab outside the tab bar to pop it into a new window</span>
             </div>
             <input id="enable-tab-detach" type="checkbox" checked />
             <span class="switch-track"><span class="switch-thumb"></span></span>
@@ -240,8 +254,8 @@
 
           <label class="switch-row">
             <div class="switch-info">
-              <span class="row-label">Activar modo mosaico multipanel (estilo Linux)</span>
-              <span class="row-hint">Habilita divisiones BSP, cuadrícula 2x2 y acoplamiento con Shift</span>
+              <span class="row-label" data-i18n="set.tiling_label">Enable multi-pane tiling (Linux-style)</span>
+              <span class="row-hint" data-i18n="set.tiling_hint">Enables BSP splits, 2x2 grid, and Shift edge docking</span>
             </div>
             <input id="enable-tiling" type="checkbox" checked />
             <span class="switch-track"><span class="switch-thumb"></span></span>
@@ -251,7 +265,7 @@
 
           <div class="slider-row">
             <div class="slider-head">
-              <span class="row-label">Espacio entre paneles (Gap)</span>
+              <span class="row-label" data-i18n="set.gap_label">Pane gap</span>
               <strong id="gap-val" class="slider-value">4px</strong>
             </div>
             <input id="tiling-gap" class="styled-slider" type="range" min="0" max="16" step="1" value="4" />
@@ -260,35 +274,35 @@
 
         <div class="card">
           <div class="card-block">
-            <h2>Explorador de archivos para descargas</h2>
-            <p class="card-sub">Abre la carpeta de cada descarga directamente en Arke (o en otro ejecutable).</p>
+            <h2 data-i18n="set.fm_title">Downloads file manager</h2>
+            <p class="card-sub" data-i18n="set.fm_sub">Open downloaded folders directly in Arke or another executable.</p>
           </div>
           <label class="field">
-            <span>Ruta del ejecutable</span>
-            <input id="file-manager-path" type="text" readonly placeholder="Detección automática (Arke / Explorador de Windows)" />
+            <span data-i18n="set.fm_path">Executable path</span>
+            <input id="file-manager-path" type="text" readonly placeholder="Auto-detect (Arke / Windows Explorer)" />
           </label>
           <div class="card-divider"></div>
           <div class="row-actions end">
-            <button id="btn-reset-file-manager" class="btn secondary" type="button">Restablecer automático</button>
-            <button id="btn-pick-file-manager" class="btn primary" type="button">Elegir .exe...</button>
+            <button id="btn-reset-file-manager" class="btn secondary" type="button" data-i18n="set.reset_auto">Reset automatic</button>
+            <button id="btn-pick-file-manager" class="btn primary" type="button" data-i18n="set.pick_exe">Choose .exe...</button>
           </div>
         </div>
 
         <div class="card">
           <div class="card-head">
             <div class="card-block">
-              <h2>Acerca de NavIto y Actualizaciones</h2>
-              <p class="card-sub">Versión instalada: <strong id="about-version">v0.1.7</strong></p>
+              <h2 data-i18n="set.about_title">About NavIto &amp; Updates</h2>
+              <p class="card-sub"><span data-i18n="set.installed_ver">Installed version:</span> <strong id="about-version">v0.2.0</strong></p>
             </div>
-            <button id="btn-check-updates" class="btn primary" type="button">Buscar actualizaciones</button>
+            <button id="btn-check-updates" class="btn primary" type="button" data-i18n="set.check_updates">Check for updates</button>
           </div>
           <div class="card-divider"></div>
-          <div id="update-status-text" class="empty-note">NavIto está actualizado</div>
+          <div id="update-status-text" class="empty-note" data-i18n="set.up_to_date">NavIto is up to date</div>
           <div class="card-divider"></div>
           <label class="switch-row">
             <div class="switch-info">
-              <span class="row-label">Buscar actualizaciones automáticamente</span>
-              <span class="row-hint">Consulta GitHub Releases con verificación SHA-256 al iniciar</span>
+              <span class="row-label" data-i18n="set.auto_updates">Check for updates automatically</span>
+              <span class="row-hint" data-i18n="set.auto_updates_hint">Checks GitHub Releases with SHA-256 verification on startup</span>
             </div>
             <input id="auto-check-updates" type="checkbox" checked />
             <span class="switch-track"><span class="switch-thumb"></span></span>
@@ -298,20 +312,20 @@
 
       <section id="sec-security" class="panel-section hidden">
         <header class="section-header">
-          <h1>Seguridad</h1>
-          <p>Controla las protecciones de red, el escudo nativo y los servidores locales autorizados.</p>
+          <h1 data-i18n="set.h_security">Security</h1>
+          <p data-i18n="set.p_security">Manage network protections, native shield, and trusted local servers.</p>
         </header>
 
         <div class="card">
           <div class="card-block">
-            <h2>Protección de Red y Navegación</h2>
-            <p class="card-sub">Los cambios se aplican en tiempo real sobre el motor nativo de NavIto.</p>
+            <h2 data-i18n="set.net_title">Network &amp; Browsing Protection</h2>
+            <p class="card-sub" data-i18n="set.net_sub">Changes apply live in NavIto's native engine.</p>
           </div>
 
           <label class="switch-row">
             <div class="switch-info">
-              <span class="row-label">Bloquear escaneo de red local (Anti-Ping)</span>
-              <span class="row-hint">Impide que webs públicas consulten localhost o tu red privada LAN (403)</span>
+              <span class="row-label" data-i18n="set.lan_label">Block local network scan (Anti-Ping)</span>
+              <span class="row-hint" data-i18n="set.lan_hint">Prevents public sites from probing localhost or private LAN ranges (403)</span>
             </div>
             <input id="block-local-scan" type="checkbox" checked />
             <span class="switch-track"><span class="switch-thumb"></span></span>
@@ -321,8 +335,8 @@
 
           <label class="switch-row">
             <div class="switch-info">
-              <span class="row-label">Modo solo HTTPS en webs externas</span>
-              <span class="row-hint">Actualiza automáticamente conexiones http:// públicas a https://</span>
+              <span class="row-label" data-i18n="set.https_label">HTTPS-Only mode on external sites</span>
+              <span class="row-hint" data-i18n="set.https_hint">Automatically upgrades public http:// connections to https://</span>
             </div>
             <input id="https-only-mode" type="checkbox" checked />
             <span class="switch-track"><span class="switch-thumb"></span></span>
@@ -332,8 +346,8 @@
 
           <label class="switch-row">
             <div class="switch-info">
-              <span class="row-label">Protección anti-fuga de IP por WebRTC</span>
-              <span class="row-hint">Restringe WebRTC a la interfaz pública para ocultar tu IP LAN</span>
+              <span class="row-label" data-i18n="set.webrtc_label">WebRTC IP leak protection</span>
+              <span class="row-hint" data-i18n="set.webrtc_hint">Restricts WebRTC to public interfaces to hide your LAN IP</span>
             </div>
             <input id="webrtc-ip-protection" type="checkbox" checked />
             <span class="switch-track"><span class="switch-thumb"></span></span>
@@ -343,8 +357,8 @@
 
           <label class="switch-row">
             <div class="switch-info">
-              <span class="row-label">Escudo anti-anuncios, trackers y phishing (adblock-rust)</span>
-              <span class="row-hint">Bloquea anuncios, rastreadores y dominios maliciosos en todas las pestañas</span>
+              <span class="row-label" data-i18n="set.adblock_label">Built-in ad, tracker &amp; phishing shield (adblock-rust)</span>
+              <span class="row-hint" data-i18n="set.adblock_hint">Blocks ads, trackers, and malicious domains across all tabs</span>
             </div>
             <input id="adblock-enabled" type="checkbox" checked />
             <span class="switch-track"><span class="switch-thumb"></span></span>
@@ -353,8 +367,8 @@
 
         <div class="card">
           <div class="card-block">
-            <h2>Servidores de Confianza y Excepciones</h2>
-            <p class="card-sub">Hosts autorizados de forma permanente sin HTTPS o con certificado autofirmado.</p>
+            <h2 data-i18n="set.exc_title">Trusted Servers &amp; Exceptions</h2>
+            <p class="card-sub" data-i18n="set.exc_sub">Hosts permanently allowed without HTTPS or with self-signed certificates.</p>
           </div>
           <div class="card-divider"></div>
           <ul id="security-exceptions-list" class="passwords-list"></ul>
@@ -362,14 +376,14 @@
 
         <div class="card">
           <div class="card-block">
-            <h2>Agentes IA Externos (MCP Local)</h2>
-            <p class="card-sub">NavIto no incluye IA ni telemetría. Opcionalmente expone un servidor MCP local en 127.0.0.1 para conectar tus propios agentes.</p>
+            <h2 data-i18n="set.mcp_title">External AI Agents (Local MCP)</h2>
+            <p class="card-sub" data-i18n="set.mcp_sub">NavIto includes zero built-in AI or telemetry. Optionally expose a local MCP server on 127.0.0.1.</p>
           </div>
 
           <label class="switch-row">
             <div class="switch-info">
-              <span class="row-label">Activar servidor MCP local</span>
-              <span class="row-hint">Apagado por defecto. Requiere token Bearer y bloquea peticiones web (CSRF/Origin)</span>
+              <span class="row-label" data-i18n="set.mcp_enable">Enable local MCP server</span>
+              <span class="row-hint" data-i18n="set.mcp_enable_hint">Off by default. Requires Bearer token and blocks web origins (CSRF)</span>
             </div>
             <input id="mcp-enabled" type="checkbox" />
             <span class="switch-track"><span class="switch-thumb"></span></span>
@@ -379,8 +393,8 @@
 
           <label class="switch-row">
             <div class="switch-info">
-              <span class="row-label">Permitir clics y escritura en páginas (Modo interactivo)</span>
-              <span class="row-hint">Apagado por defecto (solo lectura). Habilita navito_click y navito_type</span>
+              <span class="row-label" data-i18n="set.mcp_interact">Allow page clicks and typing (Interactive mode)</span>
+              <span class="row-hint" data-i18n="set.mcp_interact_hint">Off by default (read-only). Enables navito_click and navito_type</span>
             </div>
             <input id="mcp-allow-interactions" type="checkbox" />
             <span class="switch-track"><span class="switch-thumb"></span></span>
@@ -389,82 +403,82 @@
           <div class="card-divider"></div>
 
           <label class="field">
-            <span>Puerto local (127.0.0.1)</span>
+            <span data-i18n="set.mcp_port">Local port (127.0.0.1)</span>
             <input id="mcp-port" type="number" min="1024" max="65535" value="47891" />
           </label>
 
           <label class="field">
-            <span>Token Bearer actual</span>
-            <input id="mcp-token" type="password" readonly placeholder="Se genera automáticamente al iniciar" />
+            <span data-i18n="set.mcp_token">Current Bearer token</span>
+            <input id="mcp-token" type="password" readonly placeholder="Auto-generated on startup" />
           </label>
 
           <div class="card-divider"></div>
 
           <div class="row-actions end">
-            <button id="btn-mcp-regenerate-token" class="btn secondary" type="button">Regenerar token</button>
-            <button id="btn-mcp-copy-config" class="btn primary" type="button">Copiar configuración MCP (JSON)</button>
+            <button id="btn-mcp-regenerate-token" class="btn secondary" type="button" data-i18n="set.mcp_regen">Regenerate token</button>
+            <button id="btn-mcp-copy-config" class="btn primary" type="button" data-i18n="set.mcp_copy">Copy MCP config (JSON)</button>
           </div>
         </div>
 
         <div class="card">
           <div class="card-head">
             <div class="card-block">
-              <h2>Auditoría Multimonitor y DPI</h2>
-              <p class="card-sub">Inspecciona en vivo HWNDs, bounds, DPI, Z-order y transparencia entre monitores.</p>
+              <h2 data-i18n="set.audit_title">Multi-Monitor &amp; DPI Audit</h2>
+              <p class="card-sub" data-i18n="set.audit_sub">Inspect live HWNDs, bounds, DPI, Z-order, and transparency across monitors.</p>
             </div>
-            <button id="btn-run-display-audit" class="btn secondary" type="button">Ejecutar auditoría</button>
+            <button id="btn-run-display-audit" class="btn secondary" type="button" data-i18n="set.audit_run">Run audit</button>
           </div>
           <div class="card-divider"></div>
-          <div id="display-audit-summary" class="empty-note">Pulsa "Ejecutar auditoría" para comprobar el estado actual de las ventanas.</div>
+          <div id="display-audit-summary" class="empty-note" data-i18n="set.audit_idle">Click Run audit to inspect current window state.</div>
           <ul id="display-audit-issues" class="passwords-list"></ul>
         </div>
       </section>
 
       <section id="sec-history" class="panel-section hidden">
         <header class="section-header">
-          <h1>Historial y Caché</h1>
-          <p>Busca o elimina entradas de navegación y limpia datos almacenados por WebView.</p>
+          <h1 data-i18n="set.h_history">History &amp; Cache</h1>
+          <p data-i18n="set.p_history">Search or delete browsing entries and clear stored WebView data.</p>
         </header>
 
         <div class="card">
           <div class="card-block">
-            <h2>Borrar datos de navegación</h2>
-            <p class="card-sub">Selecciona qué elementos quieres eliminar del perfil local.</p>
+            <h2 data-i18n="set.clear_title">Clear browsing data</h2>
+            <p class="card-sub" data-i18n="set.clear_sub">Choose which items to remove from the local profile.</p>
           </div>
 
           <div class="clear-controls">
-            <label class="check-item"><input id="clr-history" type="checkbox" checked /><span>Historial</span></label>
-            <label class="check-item"><input id="clr-cache" type="checkbox" checked /><span>Caché</span></label>
-            <label class="check-item"><input id="clr-cookies" type="checkbox" /><span>Cookies</span></label>
+            <label class="check-item"><input id="clr-history" type="checkbox" checked /><span data-i18n="set.clr_history">History</span></label>
+            <label class="check-item"><input id="clr-cache" type="checkbox" checked /><span data-i18n="set.clr_cache">Cache</span></label>
+            <label class="check-item"><input id="clr-cookies" type="checkbox" /><span data-i18n="set.clr_cookies">Cookies</span></label>
             <select id="clr-range" class="compact-select">
-              <option value="last_hour">Última hora</option>
-              <option value="last24_hours">Últimas 24 horas</option>
-              <option value="last7_days">Últimos 7 días</option>
-              <option value="all_time" selected>Desde siempre</option>
+              <option value="last_hour">Last hour</option>
+              <option value="last24_hours">Last 24 hours</option>
+              <option value="last7_days">Last 7 days</option>
+              <option value="all_time" selected>All time</option>
             </select>
-            <button id="btn-clear-data" class="btn danger" type="button">Borrar ahora</button>
+            <button id="btn-clear-data" class="btn danger" type="button" data-i18n="set.clear_now">Clear now</button>
           </div>
 
           <div class="card-divider"></div>
 
           <div class="card-head">
             <div class="card-block">
-              <h2>Marcadores de Google Chrome</h2>
-              <p class="card-sub">Importa tu barra de marcadores y otros favoritos locales sin duplicar URLs.</p>
+              <h2 data-i18n="set.import_title">Google Chrome Bookmarks</h2>
+              <p class="card-sub" data-i18n="set.import_sub">Import your local bookmarks bar without duplicating URLs.</p>
             </div>
-            <button id="btn-import-chrome" class="btn secondary" type="button">Importar marcadores de Chrome</button>
+            <button id="btn-import-chrome" class="btn secondary" type="button" data-i18n="set.import_btn">Import Chrome bookmarks</button>
           </div>
         </div>
 
         <div class="card">
           <div class="card-head">
-            <h2>Historial reciente</h2>
+            <h2 data-i18n="set.recent_history">Recent history</h2>
             <div class="search-box">
               <svg viewBox="0 0 18 18" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
                 <circle cx="8" cy="8" r="5" />
                 <path d="M12 12l3.5 3.5" />
               </svg>
-              <input id="history-search" class="search-input" type="text" placeholder="Buscar en historial..." />
+              <input id="history-search" class="search-input" type="text" placeholder="Search history..." data-i18n-placeholder="set.search_history_ph" />
             </div>
           </div>
           <div class="card-divider"></div>
@@ -474,32 +488,32 @@
 
       <section id="sec-passwords" class="panel-section hidden">
         <header class="section-header">
-          <h1>Administrador de Contraseñas</h1>
-          <p>Bóveda local cifrada con AES-256-GCM y clave maestra protegida por el sistema operativo.</p>
+          <h1 data-i18n="set.h_passwords">Password Manager</h1>
+          <p data-i18n="set.p_passwords">Local vault encrypted with AES-256-GCM and OS keyring master key.</p>
         </header>
 
         <div class="card">
           <div class="card-block">
-            <h2>Añadir contraseña manualmente</h2>
-            <p class="card-sub">Las credenciales nunca se almacenan en texto plano en SQLite.</p>
+            <h2 data-i18n="set.add_pass_title">Add password manually</h2>
+            <p class="card-sub" data-i18n="set.add_pass_sub">Credentials are never stored in plain text in SQLite.</p>
           </div>
           <form id="add-password-form" class="add-pass-grid">
-            <input id="pass-origin" type="text" required placeholder="https://ejemplo.com" />
-            <input id="pass-user" type="text" required placeholder="Usuario o correo" />
-            <input id="pass-value" type="password" required placeholder="Contraseña" />
-            <button class="btn primary" type="submit">Guardar</button>
+            <input id="pass-origin" type="text" required placeholder="https://example.com" />
+            <input id="pass-user" type="text" required placeholder="Username or email" data-i18n-placeholder="set.pass_user_ph" />
+            <input id="pass-value" type="password" required placeholder="Password" data-i18n-placeholder="set.pass_val_ph" />
+            <button class="btn primary" type="submit" data-i18n="set.save">Save</button>
           </form>
         </div>
 
         <div class="card">
           <div class="card-head">
-            <h2>Credenciales guardadas</h2>
+            <h2 data-i18n="set.saved_pass">Saved credentials</h2>
             <div class="search-box">
               <svg viewBox="0 0 18 18" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
                 <circle cx="8" cy="8" r="5" />
                 <path d="M12 12l3.5 3.5" />
               </svg>
-              <input id="password-search" class="search-input" type="text" placeholder="Filtrar por sitio..." />
+              <input id="password-search" class="search-input" type="text" placeholder="Filter by site..." data-i18n-placeholder="set.filter_pass_ph" />
             </div>
           </div>
           <div class="card-divider"></div>
@@ -508,6 +522,7 @@
       </section>
     </main>
   </div>
+  <script src="/i18n.js"></script>
   <script src="/settings.js"></script>
 </body>
 </html>

@@ -29,6 +29,7 @@ const enableTilingCheckbox = document.getElementById("enable-tiling");
 const tilingGapInput = document.getElementById("tiling-gap");
 const gapVal = document.getElementById("gap-val");
 const fileManagerPathInput = document.getElementById("file-manager-path");
+const languageSelect = document.getElementById("language-select");
 const autoCheckUpdatesCheckbox = document.getElementById("auto-check-updates");
 const aboutVersionEl = document.getElementById("about-version");
 const updateStatusText = document.getElementById("update-status-text");
@@ -77,7 +78,12 @@ let currentSettings = {
   mcp_enabled: false,
   mcp_allow_interactions: false,
   mcp_port: 47891,
-  auto_check_updates: true
+  auto_check_updates: true,
+  language: "en",
+  onboarding_completed: true,
+  transparent_mode: true,
+  theme_accent: "#6c5ce7",
+  startup_mode: "newtab"
 };
 let currentMcpToken = "";
 let currentUpdateState = "idle";
@@ -150,6 +156,13 @@ function renderBgPreview(settings) {
 
 function applySettingsToUi(settings) {
   currentSettings = { ...currentSettings, ...settings };
+  const lang = currentSettings.language === "es" ? "es" : "en";
+  if (languageSelect) {
+    languageSelect.value = lang;
+  }
+  if (window.applyLanguage) {
+    window.applyLanguage(lang);
+  }
   applyThemeVars(currentSettings);
 
   layoutCards.forEach((card) => {
@@ -540,6 +553,7 @@ blurInput.addEventListener("input", () => {
 document.getElementById("btn-save-settings").addEventListener("click", () => {
   pushSettingsUpdate({
     accent_color: accentInput.value,
+    theme_accent: accentInput.value,
     surface_color: surfaceInput.value,
     glass_opacity: Number(opacityInput.value) / 100,
     glass_blur_px: Number(blurInput.value),
@@ -707,6 +721,14 @@ function renderUpdateStatus(event) {
       break;
   }
 }
+
+languageSelect.addEventListener("change", () => {
+  const next = languageSelect.value === "es" ? "es" : "en";
+  if (window.applyLanguage) {
+    window.applyLanguage(next);
+  }
+  pushSettingsUpdate({ language: next });
+});
 
 autoCheckUpdatesCheckbox.addEventListener("change", () => {
   pushSettingsUpdate({ auto_check_updates: autoCheckUpdatesCheckbox.checked });

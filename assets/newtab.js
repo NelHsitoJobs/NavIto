@@ -14,6 +14,20 @@ const paletteToast = document.getElementById("palette-toast");
 const bgImageEl = document.getElementById("bg-image");
 const bgVideoEl = document.getElementById("bg-video");
 const bgTintLayerEl = document.getElementById("bg-tint-layer");
+const onboardingModal = document.getElementById("onboarding-modal");
+const obProgressBar = document.getElementById("ob-progress-bar");
+const obStepIndicator = document.getElementById("ob-step-indicator");
+const btnObBack = document.getElementById("btn-ob-back");
+const btnObNext = document.getElementById("btn-ob-next");
+const btnObFinish = document.getElementById("btn-ob-finish");
+
+let obStep = 0;
+let obDraft = {
+  language: "en",
+  transparent_mode: true,
+  theme_accent: "#6c5ce7",
+  startup_mode: "newtab"
+};
 
 const BANG_LABELS = {
   "!g": "Google",
@@ -82,16 +96,32 @@ function applyNewtabSettings(settings) {
   if (!settings) {
     return;
   }
+  const lang = settings.language === "es" ? "es" : "en";
+  if (window.applyLanguage) {
+    window.applyLanguage(lang);
+  }
   const root = document.documentElement;
   const opacity = typeof settings.glass_opacity === "number" ? settings.glass_opacity : 0.3;
   const blur = typeof settings.glass_blur_px === "number" ? settings.glass_blur_px : 14;
   root.style.setProperty("--glass-opacity", String(opacity));
   root.style.setProperty("--glass-blur", blur + "px");
-  if (settings.accent_color) {
-    root.style.setProperty("--accent", settings.accent_color);
+  if (settings.theme_accent || settings.accent_color) {
+    root.style.setProperty("--accent", settings.theme_accent || settings.accent_color);
   }
   if (settings.surface_color) {
     root.style.setProperty("--surface", settings.surface_color);
+  }
+  if (settings.onboarding_completed === false) {
+    obDraft = {
+      language: lang,
+      transparent_mode: settings.transparent_mode !== false,
+      theme_accent: settings.theme_accent || "#6c5ce7",
+      startup_mode: settings.startup_mode === "restore" ? "restore" : "newtab"
+    };
+    syncOnboardingUi();
+    onboardingModal.classList.remove("hidden");
+  } else if (settings.onboarding_completed === true) {
+    onboardingModal.classList.add("hidden");
   }
 
   bgImageEl.classList.add("hidden");
@@ -549,3 +579,93 @@ document.addEventListener("visibilitychange", () => {
 syncContrastFromStorage();
 sendIpc({ type: "GetShortcuts" });
 sendIpc({ type: "GetSettings" });
+
+function syncOnboardingUi() {
+  document.documentElement.style.setProperty("--accent", obDraft.theme_accent);
+  document.body.classList.toggle("bg-solid-mode", !obDraft.transparent_mode);
+  document.body.classList.toggle("bg-transparent-mode", obDraft.transparent_mode);
+  document.querySelectorAll(".ob-step").forEach((el) => {
+    el.classList.toggle("hidden", Number(el.dataset.step) !== obStep);
+  });
+  document.querySelectorAll("[data-lang]").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.lang === obDraft.language);
+  });
+  document.querySelectorAll("[data-transparent]").forEach((btn) => {
+    btn.classList.toggle("active", (btn.dataset.transparent === "true") === obDraft.transparent_mode);
+  });
+  document.querySelectorAll(".ob-swatch").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.accent === obDraft.theme_accent);
+  });
+  document.querySelectorAll("[data-startup]").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.startup === obDraft.startup_mode);
+  });
+  obProgressBar.style.width = ((obStep + 1) * 25) + "%";
+  obStepIndicator.textContent = window.t
+    ? window.t("ob.step_label", { step: obStep + 1 })
+    : "Step " + (obStep + 1) + " of 4";
+  btnObBack.style.visibility = obStep === 0 ? "hidden" : "visible";
+  btnObNext.classList.toggle("hidden", obStep === 3);
+  btnObFinish.classList.toggle("hidden", obStep !== 3);
+}
+
+function submitOnboarding() {
+  onboardingModal.classList.add("hidden");
+  sendIpc({
+    type: "CompleteOnboarding",
+    language: obDraft.language,
+    transparent_mode: obDraft.transparent_mode,
+    theme_accent: obDraft.theme_accent,
+    startup_mode: obDraft.startup_mode
+  });
+}
+
+document.querySelectorAll("[data-lang]").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    obDraft.language = btn.dataset.lang === "es" ? "es" : "en";
+    if (window.applyLanguage) {
+      window.applyLanguage(obDraft.language);
+    }
+    syncOnboardingUi();
+  });
+});
+
+document.querySelectorAll("[data-transparent]").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    obDraft.transparent_mode = btn.dataset.transparent === "true";
+    syncOnboardingUi();
+  });
+});
+
+document.querySelectorAll(".ob-swatch").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    obDraft.theme_accent = btn.dataset.accent || "#6c5ce7";
+    syncOnboardingUi();
+  });
+});
+
+document.querySelectorAll("[data-startup]").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    obDraft.startup_mode = btn.dataset.startup === "restore" ? "restore" : "newtab";
+    syncOnboardingUi();
+  });
+});
+
+btnObBack.addEventListener("click", () => {
+  if (obStep > 0) {
+    obStep -= 1;
+    syncOnboardingUi();
+  }
+});
+
+btnObNext.addEventListener("click", () => {
+  if (obStep < 3) {
+    obStep += 1;
+    syncOnboardingUi();
+  }
+});
+
+btnObFinish.addEventListener("click", submitOnboarding);
+document.getElementById("btn-ob-skip").addEventListener("click", submitOnboarding);
+document.getElementById("btn-ob-default").addEventListener("click", () => {
+  sendIpc({ type: "OpenDefaultBrowserSettings" });
+});

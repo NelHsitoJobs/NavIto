@@ -1,9 +1,9 @@
 <!DOCTYPE html>
-<html lang="es">
+<html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Hub de Tiendas y Addons</title>
+  <title>Addons &amp; Stores</title>
   <link rel="stylesheet" href="/addons_panel.css" />
 </head>
 <body data-mode="hub">
@@ -13,15 +13,15 @@
         <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
           <path d="M11.5 3.5a2 2 0 1 1 2 2H16a1 1 0 0 1 1 1v3a2 2 0 1 0 0 4v2.5a1 1 0 0 1-1 1h-3a2 2 0 1 0-4 0H6a1 1 0 0 1-1-1v-2.5a2 2 0 1 1 0-4V6.5a1 1 0 0 1 1-1h2.5a2 2 0 0 1 3-2z" />
         </svg>
-        <h1>Addons</h1>
+        <h1 data-i18n="add.title">Addons</h1>
       </div>
       <div class="header-actions">
-        <label class="adblock-toggle" title="Bloqueador nativo adblock-rust">
-          <span class="adblock-label">Adblock</span>
+        <label class="adblock-toggle" title="Native adblock-rust shield">
+          <span class="adblock-label" data-i18n="add.adblock">Adblock</span>
           <input id="adblock-checkbox" type="checkbox" checked />
           <span class="switch-track"><span class="switch-thumb"></span></span>
         </label>
-        <button id="btn-panel-close" class="icon-close" type="button" title="Cerrar (Esc)" aria-label="Cerrar">
+        <button id="btn-panel-close" class="icon-close" type="button" title="Close (Esc)" aria-label="Close">
           <svg viewBox="0 0 12 12" width="11" height="11" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
             <path d="M2.5 2.5l7 7M9.5 2.5l-7 7" />
           </svg>
@@ -30,7 +30,7 @@
     </header>
 
     <div class="section">
-      <span class="section-label">Tiendas compatibles</span>
+      <span class="section-label" data-i18n="add.stores">Compatible stores</span>
       <div id="stores-grid" class="stores-grid">
         <button class="store-btn" type="button" data-url="https://greasyfork.org">
           <span class="store-icon gf">
@@ -71,13 +71,13 @@
     </div>
 
     <form id="crx-form" class="crx-row hidden">
-      <input id="crx-input" type="text" autocomplete="off" spellcheck="false" placeholder="ID o URL CRX (Chrome / Edge)" />
-      <button class="btn-mini" type="submit">Instalar</button>
+      <input id="crx-input" type="text" autocomplete="off" spellcheck="false" placeholder="CRX ID or URL (Chrome / Edge)" data-i18n-placeholder="add.crx_ph" />
+      <button class="btn-mini" type="submit" data-i18n="add.install">Install</button>
     </form>
 
     <div class="section list-section">
       <div class="section-head">
-        <span class="section-label">Instalados</span>
+        <span class="section-label" data-i18n="add.installed">Installed</span>
         <span id="addons-count" class="count-badge">0</span>
       </div>
       <ul id="addons-list" class="addons-list"></ul>
@@ -86,7 +86,7 @@
     <div id="panel-toast" class="toast hidden"></div>
   </section>
 
-  <section id="prompt-view" class="glass prompt-card hidden" role="dialog" aria-modal="true" aria-label="Confirmar instalación de addon">
+  <section id="prompt-view" class="glass prompt-card hidden" role="dialog" aria-modal="true" aria-label="Confirm addon installation">
     <div class="prompt-head">
       <span id="prompt-kind" class="kind-pill">Userscript</span>
       <span id="prompt-version" class="prompt-version">v1.0.0</span>
@@ -94,16 +94,16 @@
     <h2 id="prompt-name" class="prompt-name">Addon</h2>
     <p id="prompt-desc" class="prompt-desc"></p>
     <div class="prompt-domains">
-      <span class="section-label">Dominios donde actuará (@match)</span>
+      <span class="section-label" data-i18n="add.matches">Target domains (@match)</span>
       <div id="prompt-matches" class="matches-list"></div>
     </div>
     <div class="prompt-actions">
-      <button id="btn-prompt-cancel" class="btn-secondary" type="button">Cancelar</button>
-      <button id="btn-prompt-install" class="btn-primary" type="button">Instalar</button>
+      <button id="btn-prompt-cancel" class="btn-secondary" type="button" data-i18n="add.cancel">Cancel</button>
+      <button id="btn-prompt-install" class="btn-primary" type="button" data-i18n="add.install">Install</button>
     </div>
   </section>
 
-  <section id="shield-view" class="glass shield-card hidden" role="dialog" aria-modal="true" aria-label="Escudo bloqueador">
+  <section id="shield-view" class="glass shield-card hidden" role="dialog" aria-modal="true" aria-label="Adblock shield">
     <header class="shield-header">
       <div class="shield-title-row">
         <span id="shield-head-icon" class="shield-head-icon active">
@@ -112,11 +112,11 @@
           </svg>
         </span>
         <div class="shield-domain-block">
-          <span id="shield-domain" class="shield-domain">Página interna</span>
-          <span class="shield-subtitle"><strong id="shield-count">0</strong> bloqueados en esta pestaña</span>
+          <span id="shield-domain" class="shield-domain" data-i18n="add.internal">Internal page</span>
+          <span class="shield-subtitle"><strong id="shield-count">0</strong> <span data-i18n="add.blocked_label">blocked on this tab</span></span>
         </div>
       </div>
-      <button id="btn-shield-close" class="icon-close" type="button" title="Cerrar (Esc)" aria-label="Cerrar">
+      <button id="btn-shield-close" class="icon-close" type="button" title="Close (Esc)" aria-label="Close">
         <svg viewBox="0 0 12 12" width="11" height="11" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
           <path d="M2.5 2.5l7 7M9.5 2.5l-7 7" />
         </svg>
@@ -126,25 +126,26 @@
     <div class="shield-toggles">
       <label class="shield-row shield-row-primary">
         <div class="shield-row-meta">
-          <span class="shield-row-title">Escudo en este sitio</span>
-          <span id="shield-site-state" class="shield-row-hint">Activo</span>
+          <span class="shield-row-title" data-i18n="add.shield_site">Shield on this site</span>
+          <span id="shield-site-state" class="shield-row-hint" data-i18n="add.active">Active</span>
         </div>
         <input id="shield-site-toggle" type="checkbox" checked />
         <span class="switch-track switch-lg"><span class="switch-thumb"></span></span>
       </label>
       <label class="shield-row shield-row-secondary">
-        <span class="shield-row-title-sm">Bloqueo global en NavIto</span>
+        <span class="shield-row-title-sm" data-i18n="add.shield_global">Global blocking in NavIto</span>
         <input id="shield-global-toggle" type="checkbox" checked />
         <span class="switch-track"><span class="switch-thumb"></span></span>
       </label>
     </div>
 
     <div class="shield-footer">
-      <button id="btn-update-lists" class="btn-update-lists" type="button">Actualizar listas</button>
+      <button id="btn-update-lists" class="btn-update-lists" type="button" data-i18n="add.update_lists">Update lists</button>
       <span id="shield-update-status" class="shield-update-status hidden"></span>
     </div>
   </section>
 
+  <script src="/i18n.js"></script>
   <script src="/addons_panel.js"></script>
 </body>
 </html>

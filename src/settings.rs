@@ -278,6 +278,21 @@ pub fn sanitize_settings(mut settings: BrowserSettings) -> BrowserSettings {
     if settings.mcp_port == 0 {
         settings.mcp_port = crate::mcp::DEFAULT_MCP_PORT;
     }
+    let lang = settings.language.trim().to_ascii_lowercase();
+    settings.language = if lang == "es" {
+        "es".to_string()
+    } else {
+        "en".to_string()
+    };
+    let startup = settings.startup_mode.trim().to_ascii_lowercase();
+    settings.startup_mode = if startup == "restore" {
+        "restore".to_string()
+    } else {
+        "newtab".to_string()
+    };
+    if settings.theme_accent.trim().is_empty() {
+        settings.theme_accent = "#6c5ce7".to_string();
+    }
     settings
 }
 
@@ -297,6 +312,26 @@ mod tests {
         let clean = sanitize_settings(settings);
         assert_eq!(clean.glass_opacity, 1.0);
         assert_eq!(clean.glass_blur_px, 32);
+    }
+
+    #[test]
+    fn migrates_legacy_settings_json_with_i18n_and_onboarding_defaults() {
+        let legacy = r##"{
+            "layout_mode": "top_bar",
+            "accent_color": "#8ab4f8",
+            "surface_color": "#14161c",
+            "glass_opacity": 0.3,
+            "glass_blur_px": 14,
+            "newtab_bg_type": "acrylic",
+            "newtab_bg_value": ""
+        }"##;
+        let parsed: BrowserSettings = serde_json::from_str(legacy).unwrap();
+        let clean = sanitize_settings(parsed);
+        assert_eq!(clean.language, "en");
+        assert!(!clean.onboarding_completed);
+        assert!(clean.transparent_mode);
+        assert_eq!(clean.theme_accent, "#6c5ce7");
+        assert_eq!(clean.startup_mode, "newtab");
     }
 
     #[test]

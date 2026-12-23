@@ -110,6 +110,7 @@ const APP_ICON_PNG: &[u8] = include_bytes!("../assets/icon.png");
 const UI_HTML: &str = include_str!("../assets/ui.html");
 const UI_CSS: &str = include_str!("../assets/ui.css");
 const UI_JS: &str = include_str!("../assets/ui.js");
+const I18N_JS: &str = include_str!("../assets/i18n.js");
 const NEWTAB_HTML: &str = include_str!("../assets/newtab.html");
 const NEWTAB_CSS: &str = include_str!("../assets/newtab.css");
 const NEWTAB_JS: &str = include_str!("../assets/newtab.js");
@@ -192,9 +193,8 @@ pub struct BrowserApp {
     window: Window,
     detached_windows: HashMap<WindowId, DetachedWindow>,
     web_context: WebContext,
-    ui_web_context: WebContext,
     chrome_ui: WebView,
-    addons_panel: WebView,
+    addons_panel: Option<WebView>,
     tile_overlay: WebView,
     panel_mode: PanelMode,
     is_fullscreen: bool,
@@ -228,6 +228,7 @@ pub struct BrowserApp {
     staged_update_path: Option<PathBuf>,
     last_update_event: HostEvent,
     pending_session_restore: Option<(Vec<String>, usize, Vec<usize>)>,
+    suspend_gens: HashMap<TabId, u64>,
     reconcile_gen: Arc<AtomicU64>,
     proxy: EventLoopProxy<AppEvent>,
     #[cfg(target_os = "linux")]
@@ -272,12 +273,12 @@ impl BrowserApp {
         let (chrome_phys, _) = settings.window_rects_physical(client_size, client_scale);
         let chrome_bounds = chrome_phys.to_wry_rect();
 
-        let mut ui_web_context = WebContext::new(Some(ensure_profile_subdir("ui_profile")));
+        let mut web_context = WebContext::new(Some(ensure_profile_subdir("webview2_profile")));
 
         let chrome_proxy = proxy.clone();
         let chrome_ready_proxy = proxy.clone();
         let chrome_bg = Arc::clone(&custom_bg_path);
-        let chrome_builder = WebViewBuilder::new_with_web_context(&mut ui_web_context)
+        let chrome_builder = WebViewBuilder::new_with_web_context(&mut web_context)
             .with_bounds(chrome_bounds)
             .with_transparent(true)
             .with_background_color(TRANSPARENT_BG)
@@ -308,43 +309,22 @@ impl BrowserApp {
         apply_tab_surface(&chrome_ui, true);
         shortcuts::attach_accelerator_handler(&chrome_ui, main_window_id, proxy.clone());
 
-        let panel_proxy = proxy.clone();
-        let panel_bg = Arc::clone(&custom_bg_path);
-        let panel_builder = WebViewBuilder::new_with_web_context(&mut ui_web_context)
-            .with_bounds(addons_hub_rect_physical(client_size, client_scale))
-            .with_visible(false)
-            .with_transparent(true)
-            .with_background_color(TRANSPARENT_BG)
-            .with_custom_protocol(APP_SCHEME.to_string(), move |_, request| {
-                handle_app_protocol(request, &panel_bg)
-            })
-            .with_ipc_handler(move |request| {
-                let _ = panel_proxy.send_event(AppEvent::Ipc {
-                    source: WebViewSource::AddonsPanel,
-                    message: request.body().clone(),
-                });
-            })
-            .with_url(platform_load_url(APP_ADDONS_URL));
-
-        let addons_panel = build_child_webview(
-            panel_builder,
-            &window,
-            #[cfg(target_os = "linux")]
-            &fixed_container,
-        )?;
-        let _ = addons_panel.set_background_color(TRANSPARENT_BG);
-        apply_tab_surface(&addons_panel, true);
-        shortcuts::attach_accelerator_handler(&addons_panel, main_window_id, proxy.clone());
-
         let (_, initial_content_phys) = settings.window_rects_physical(client_size, client_scale);
         let overlay_bg = Arc::clone(&custom_bg_path);
-        let overlay_builder = WebViewBuilder::new_with_web_context(&mut ui_web_context)
+        let overlay_ipc_proxy = proxy.clone();
+        let overlay_builder = WebViewBuilder::new_with_web_context(&mut web_context)
             .with_bounds(initial_content_phys.to_wry_rect())
             .with_visible(false)
             .with_transparent(true)
             .with_background_color(TRANSPARENT_BG)
             .with_custom_protocol(APP_SCHEME.to_string(), move |_, request| {
                 handle_app_protocol(request, &overlay_bg)
+            })
+            .with_ipc_handler(move |request| {
+                let _ = overlay_ipc_proxy.send_event(AppEvent::Ipc {
+                    source: WebViewSource::ChromeUi,
+                    message: request.body().clone(),
+                });
             })
             .with_url(platform_load_url(APP_TILE_OVERLAY_URL));
         let tile_overlay = build_child_webview(
@@ -365,18 +345,16 @@ impl BrowserApp {
         let permissions = PermissionManager::new(&storage);
         let passwords = PasswordVault::new();
 
-        let web_context = WebContext::new(Some(ensure_profile_subdir("profile")));
-
         let mut tabs = TabManager::new();
         tabs.set_tile_gap(settings.get().tiling_gap_px as f64);
+        tabs.set_dpi_scale(client_scale);
 
         let mut app = Self {
             window,
             detached_windows: HashMap::new(),
             web_context,
-            ui_web_context,
             chrome_ui,
-            addons_panel,
+            addons_panel: None,
             tile_overlay,
             panel_mode: PanelMode::Closed,
             is_fullscreen: false,
@@ -416,6 +394,7 @@ impl BrowserApp {
                 error: None,
             },
             pending_session_restore: None,
+            suspend_gens: HashMap::new(),
             reconcile_gen: Arc::new(AtomicU64::new(0)),
             proxy,
             #[cfg(target_os = "linux")]
@@ -544,6 +523,7 @@ impl BrowserApp {
                 };
                 self.tabs.resize_active(full_rect.to_wry_rect());
             } else {
+                self.tabs.set_dpi_scale(scale);
                 apply_webview_bounds_with_scale(&self.chrome_ui, snap.chrome, scale);
                 apply_tab_surface(&self.chrome_ui, true);
                 self.tabs.resize_layout(
@@ -561,6 +541,7 @@ impl BrowserApp {
             };
             self.main_split_handles
                 .sync(&self.window, &divs, &self.proxy);
+            self.sync_tiled_panes_overlay(window_id);
             win32_bring_chrome_webview_to_top(&self.chrome_ui);
             if let Ok(mut guard) = self.main_split_dividers.lock() {
                 *guard = divs;
@@ -662,11 +643,13 @@ impl BrowserApp {
             );
         }
         if let Some(detached_mut) = self.detached_windows.get_mut(&window_id) {
+            detached_mut.tabs.set_dpi_scale(scale);
             detached_mut
                 .split_handles
                 .sync(&detached_mut.window, &divs, &self.proxy);
             win32_bring_chrome_webview_to_top(&detached_mut.chrome_ui);
         }
+        self.sync_tiled_panes_overlay(window_id);
         self.last_reconciled.insert(window_id, snap);
     }
 
@@ -917,6 +900,40 @@ impl BrowserApp {
     }
 
     fn init_startup_session(&mut self, prev_clean_exit: bool) {
+        let should_auto_restore = self.settings.get().startup_mode == "restore";
+        if should_auto_restore {
+            let restored = self.storage.load_session().ok().flatten();
+            if let Some((urls, active_index, _layout_json)) = restored
+                && !urls.is_empty()
+            {
+                let pinned_indices = self.storage.load_pinned_indices().unwrap_or_default();
+                let target_idx = active_index.min(urls.len() - 1);
+                let mut created_ids = Vec::with_capacity(urls.len());
+                for (idx, url) in urls.into_iter().enumerate() {
+                    if idx == target_idx {
+                        if let Ok(id) = self.create_tab(&url) {
+                            created_ids.push(id);
+                        }
+                    } else {
+                        let id = self.tabs.allocate_id();
+                        self.tabs.insert_lazy_background(id, &url);
+                        created_ids.push(id);
+                    }
+                }
+                if !created_ids.is_empty() {
+                    for idx in pinned_indices {
+                        if let Some(&tab_id) = created_ids.get(idx) {
+                            self.tabs.set_pinned(tab_id, true);
+                        }
+                    }
+                    let target_id = created_ids[active_index.min(created_ids.len() - 1)];
+                    self.ensure_tab_webview_loaded(target_id);
+                    let bounds = self.current_content_rect();
+                    let _ = self.tabs.switch_to(target_id, bounds);
+                    return;
+                }
+            }
+        }
         let _ = self.create_tab(APP_NEWTAB_URL);
         if prev_clean_exit {
             return;
@@ -945,9 +962,16 @@ impl BrowserApp {
             }
         };
 
+        let target_idx = active_index.min(urls.len() - 1);
         let mut created_ids = Vec::with_capacity(urls.len());
-        for url in urls {
-            if let Ok(id) = self.create_tab(&url) {
+        for (idx, url) in urls.into_iter().enumerate() {
+            if idx == target_idx {
+                if let Ok(id) = self.create_tab(&url) {
+                    created_ids.push(id);
+                }
+            } else {
+                let id = self.tabs.allocate_id();
+                self.tabs.insert_lazy_background(id, &url);
                 created_ids.push(id);
             }
         }
@@ -963,6 +987,7 @@ impl BrowserApp {
             let _ = self.tabs.close_tab(old_id, self.current_content_area());
         }
         let target_id = created_ids[active_index.min(created_ids.len() - 1)];
+        self.ensure_tab_webview_loaded(target_id);
         let bounds = self.current_content_rect();
         let _ = self.tabs.switch_to(target_id, bounds);
         self.reconcile_window_geometry(self.window.id());
@@ -1000,7 +1025,52 @@ impl BrowserApp {
         }
     }
 
+    fn ensure_addons_panel(&mut self) -> Option<&WebView> {
+        if self.addons_panel.is_none() {
+            let (client_size, client_scale) = win32_client_size_and_scale(&self.window);
+            let panel_proxy = self.proxy.clone();
+            let panel_bg = Arc::clone(&self.custom_bg_path);
+            let main_window_id = self.window.id();
+            let panel_builder = WebViewBuilder::new_with_web_context(&mut self.web_context)
+                .with_bounds(addons_hub_rect_physical(client_size, client_scale))
+                .with_visible(false)
+                .with_transparent(true)
+                .with_background_color(TRANSPARENT_BG)
+                .with_custom_protocol(APP_SCHEME.to_string(), move |_, request| {
+                    handle_app_protocol(request, &panel_bg)
+                })
+                .with_ipc_handler(move |request| {
+                    let _ = panel_proxy.send_event(AppEvent::Ipc {
+                        source: WebViewSource::AddonsPanel,
+                        message: request.body().clone(),
+                    });
+                })
+                .with_url(platform_load_url(APP_ADDONS_URL));
+            let panel = build_child_webview(
+                panel_builder,
+                &self.window,
+                #[cfg(target_os = "linux")]
+                &self.fixed_container,
+            )
+            .ok()?;
+            let _ = panel.set_background_color(TRANSPARENT_BG);
+            apply_tab_surface(&panel, true);
+            shortcuts::attach_accelerator_handler(&panel, main_window_id, self.proxy.clone());
+            send_event_to_webview(
+                &panel,
+                &HostEvent::SettingsUpdated {
+                    settings: self.settings.get().clone(),
+                },
+            );
+            self.addons_panel = Some(panel);
+        }
+        self.addons_panel.as_ref()
+    }
+
     fn position_addons_panel_physical(&self, size: PhysicalSize<u32>, scale: f64) {
+        let Some(panel) = self.addons_panel.as_ref() else {
+            return;
+        };
         let extra_phys = (self.settings.bookmarks_bar_extra() * scale).round() as i32;
         let bounds = match self.panel_mode {
             PanelMode::Hub => {
@@ -1017,7 +1087,7 @@ impl BrowserApp {
         let pos = bounds.position.to_physical::<i32>(1.0);
         let sz = bounds.size.to_physical::<u32>(1.0);
         apply_webview_bounds_sync(
-            &self.addons_panel,
+            panel,
             PhysRect {
                 x: pos.x,
                 y: pos.y,
@@ -1025,21 +1095,28 @@ impl BrowserApp {
                 height: sz.height,
             },
         );
-        apply_tab_surface(&self.addons_panel, true);
-        sync_webview_position(&self.addons_panel);
+        apply_tab_surface(panel, true);
+        sync_webview_position(panel);
     }
 
     fn set_panel_mode(&mut self, mode: PanelMode) {
         self.panel_mode = mode;
         match mode {
             PanelMode::Closed => {
-                let _ = self.addons_panel.set_visible(false);
+                if let Some(panel) = self.addons_panel.as_ref() {
+                    let _ = panel.set_visible(false);
+                }
             }
             PanelMode::Hub | PanelMode::Prompt | PanelMode::Shield => {
+                if self.ensure_addons_panel().is_none() {
+                    return;
+                }
                 let (size, scale) = win32_client_size_and_scale(&self.window);
                 self.position_addons_panel_physical(size, scale);
-                let _ = self.addons_panel.set_visible(true);
-                let _ = self.addons_panel.focus();
+                if let Some(panel) = self.addons_panel.as_ref() {
+                    let _ = panel.set_visible(true);
+                    let _ = panel.focus();
+                }
             }
         }
         let event = HostEvent::PanelMode {
@@ -1670,14 +1747,13 @@ impl BrowserApp {
                 FlowAction::Continue
             }
             AppEvent::OpenUrlInTab { url, focus } => {
-                let prev_id = self.tabs.active_id();
-                if let Ok(new_id) = self.create_tab(&url) {
-                    if !focus {
-                        if let Some(previous) = prev_id {
-                            let bounds = self.current_content_rect();
-                            let _ = self.tabs.switch_to(previous, bounds);
-                        }
-                    } else if let Some(tab) = self.tabs.get(new_id) {
+                if !focus {
+                    let id = self.tabs.allocate_id();
+                    self.tabs.insert_lazy_background(id, &url);
+                    self.broadcast_tabs();
+                    self.save_session();
+                } else if let Ok(new_id) = self.create_tab(&url) {
+                    if let Some(tab) = self.tabs.get(new_id) {
                         self.send_to_chrome(&HostEvent::UrlChanged {
                             tab_id: tab.id,
                             url: tab.url.clone(),
@@ -1751,6 +1827,7 @@ impl BrowserApp {
                 {
                     self.broadcast_detached_tabs(window_id);
                     self.emit_detached_active_url(window_id);
+                    self.sync_tiled_panes_overlay(window_id);
                 }
                 FlowAction::Continue
             }
@@ -1856,6 +1933,23 @@ impl BrowserApp {
                 self.emit_update_status(&event);
                 FlowAction::Continue
             }
+            AppEvent::SuspendTabIfInactive { tab_id, generation } => {
+                if self.suspend_gens.get(&tab_id).copied() != Some(generation) {
+                    return FlowAction::Continue;
+                }
+                let visible = self.tabs.visible_tab_ids();
+                if self.tabs.active_id() == Some(tab_id) || visible.contains(&tab_id) {
+                    return FlowAction::Continue;
+                }
+                if let Some(tab) = self.tabs.get(tab_id)
+                    && !tab.pinned
+                    && !tab.is_playing_audio
+                    && let Some(wv) = tab.webview.as_ref()
+                {
+                    try_suspend_webview(wv);
+                }
+                FlowAction::Continue
+            }
         }
     }
 
@@ -1897,6 +1991,7 @@ impl BrowserApp {
             }
             UiCommand::SwitchTab { id } => {
                 self.ensure_tab_webview_loaded(id);
+                self.resume_and_cancel_suspend(id);
                 let bounds = self.current_content_rect();
                 if self.tabs.switch_to(id, bounds).is_some() {
                     if let Some(tab) = self.tabs.get(id) {
@@ -1909,7 +2004,9 @@ impl BrowserApp {
                         self.emit_adblock_stats(tab.id, &tab.url);
                         self.emit_bookmarks();
                     }
+                    self.schedule_suspend_for_hidden_tabs();
                     self.broadcast_tabs();
+                    self.broadcast_tile_layout();
                     self.save_session();
                 }
             }
@@ -2452,6 +2549,26 @@ impl BrowserApp {
                     self.save_session();
                 }
             }
+            UiCommand::UntileTab { tab_id } => {
+                self.ensure_tab_webview_loaded(tab_id);
+                self.resume_and_cancel_suspend(tab_id);
+                let area = self.current_content_area();
+                if self.tabs.untile_tab(tab_id, area) {
+                    if let Some(active) = self.tabs.active_tab() {
+                        self.send_to_chrome(&HostEvent::UrlChanged {
+                            tab_id: active.id,
+                            url: active.url.clone(),
+                            title: active.title.clone(),
+                            is_transparent: active.is_transparent,
+                        });
+                        self.emit_adblock_stats(active.id, &active.url);
+                    }
+                    self.schedule_suspend_for_hidden_tabs();
+                    self.broadcast_tabs();
+                    self.broadcast_tile_layout();
+                    self.save_session();
+                }
+            }
             UiCommand::DetachTab {
                 tab_id,
                 screen_x: _,
@@ -2681,6 +2798,32 @@ impl BrowserApp {
             }
             UiCommand::DismissSessionRestore => {
                 self.pending_session_restore = None;
+            }
+            UiCommand::CompleteOnboarding {
+                language,
+                transparent_mode,
+                theme_accent,
+                startup_mode,
+            } => {
+                let mut next = self.settings.get().clone();
+                next.language = language;
+                next.onboarding_completed = true;
+                next.transparent_mode = transparent_mode;
+                next.theme_accent = theme_accent.clone();
+                next.accent_color = theme_accent;
+                next.newtab_bg_type = if transparent_mode {
+                    BackgroundMode::Acrylic
+                } else {
+                    BackgroundMode::Solid
+                };
+                next.startup_mode = startup_mode;
+                let updated = self.settings.update(&self.storage, next);
+                #[cfg(target_os = "windows")]
+                apply_window_background(&self.window, updated.newtab_bg_type);
+                self.broadcast_settings(&updated);
+            }
+            UiCommand::OpenDefaultBrowserSettings => {
+                open_default_browser_settings();
             }
         }
 
@@ -3346,11 +3489,166 @@ impl BrowserApp {
 
     fn broadcast_tile_layout(&mut self) {
         self.sync_dividers_for_window(self.window.id());
+        self.sync_tiled_panes_overlay(self.window.id());
         let event = HostEvent::TileLayoutUpdated {
             root: self.tabs.tile_layout_json(),
             active_id: self.tabs.active_id(),
         };
         self.send_to_chrome(&event);
+    }
+
+    fn resume_and_cancel_suspend(&mut self, tab_id: TabId) {
+        let next_gen = self.suspend_gens.get(&tab_id).copied().unwrap_or(0) + 1;
+        self.suspend_gens.insert(tab_id, next_gen);
+        if let Some(tab) = self.tabs.get(tab_id)
+            && let Some(wv) = tab.webview.as_ref()
+        {
+            resume_webview(wv);
+        }
+    }
+
+    fn schedule_suspend_for_hidden_tabs(&mut self) {
+        #[cfg(target_os = "windows")]
+        {
+            let visible = self.tabs.visible_tab_ids();
+            let active_id = self.tabs.active_id();
+            let targets: Vec<TabId> = self
+                .tabs
+                .all_tabs()
+                .filter(|tab| {
+                    !tab.pinned
+                        && !tab.is_playing_audio
+                        && tab.webview.is_some()
+                        && active_id != Some(tab.id)
+                        && !visible.contains(&tab.id)
+                })
+                .map(|tab| tab.id)
+                .collect();
+            for tab_id in targets {
+                let next_gen = self.suspend_gens.get(&tab_id).copied().unwrap_or(0) + 1;
+                self.suspend_gens.insert(tab_id, next_gen);
+                let proxy = self.proxy.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_secs(10));
+                    let _ = proxy.send_event(AppEvent::SuspendTabIfInactive {
+                        tab_id,
+                        generation: next_gen,
+                    });
+                });
+            }
+        }
+    }
+
+    fn sync_tiled_panes_overlay(&self, window_id: WindowId) {
+        if window_id == self.window.id() {
+            if self.is_fullscreen {
+                win32_clear_webview_region(&self.tile_overlay);
+                send_event_to_webview(
+                    &self.tile_overlay,
+                    &HostEvent::TiledPanesLayout { panes: Vec::new() },
+                );
+                win32_set_webview_visible_no_activate(&self.tile_overlay, false);
+                return;
+            }
+            let (size, _, scale) = win32_client_size_dpi_scale(&self.window);
+            let (_, content) = self.settings.window_rects_physical(size, scale);
+            let raw_panes = self.tabs.raw_visible_pane_rects(content);
+            if raw_panes.len() <= 1 {
+                win32_clear_webview_region(&self.tile_overlay);
+                send_event_to_webview(
+                    &self.tile_overlay,
+                    &HostEvent::TiledPanesLayout { panes: Vec::new() },
+                );
+                win32_set_webview_visible_no_activate(&self.tile_overlay, false);
+                return;
+            }
+            let s = if scale.is_finite() && scale > 0.0 {
+                scale
+            } else {
+                1.0
+            };
+            let header_px = self.tabs.tile_header_px(raw_panes.len()).round() as i32;
+            let active_id = self.tabs.active_id();
+            let mut region_rects = Vec::with_capacity(raw_panes.len());
+            let mut pane_infos = Vec::with_capacity(raw_panes.len());
+            for (tab_id, rect) in raw_panes {
+                region_rects.push(rect);
+                if let Some(tab) = self.tabs.get(tab_id) {
+                    pane_infos.push(crate::ipc::TiledPaneInfo {
+                        tab_id,
+                        x: (rect.x - content.x) as f64 / s,
+                        y: (rect.y - content.y) as f64 / s,
+                        width: rect.width as f64 / s,
+                        height: rect.height as f64 / s,
+                        header_height: crate::tabs::TILE_HEADER_HEIGHT,
+                        title: tab.title.clone(),
+                        domain: short_domain_for_pane(&tab.url),
+                        is_active: active_id == Some(tab_id),
+                    });
+                }
+            }
+            apply_webview_bounds_with_scale(&self.tile_overlay, content, s);
+            apply_tab_surface(&self.tile_overlay, true);
+            win32_set_tiled_overlay_region(&self.tile_overlay, &region_rects, content, header_px);
+            win32_set_webview_visible_no_activate(&self.tile_overlay, true);
+            win32_bring_chrome_webview_to_top(&self.tile_overlay);
+            win32_bring_chrome_webview_to_top(&self.chrome_ui);
+            send_event_to_webview(
+                &self.tile_overlay,
+                &HostEvent::TiledPanesLayout { panes: pane_infos },
+            );
+            return;
+        }
+        let Some(detached) = self.detached_windows.get(&window_id) else {
+            return;
+        };
+        let (size, _, scale) = win32_client_size_dpi_scale(&detached.window);
+        let (_, content) = self.settings.window_rects_physical(size, scale);
+        let raw_panes = detached.tabs.raw_visible_pane_rects(content);
+        if raw_panes.len() <= 1 {
+            win32_clear_webview_region(&detached.tile_overlay);
+            send_event_to_webview(
+                &detached.tile_overlay,
+                &HostEvent::TiledPanesLayout { panes: Vec::new() },
+            );
+            win32_set_webview_visible_no_activate(&detached.tile_overlay, false);
+            return;
+        }
+        let s = if scale.is_finite() && scale > 0.0 {
+            scale
+        } else {
+            1.0
+        };
+        let header_px = detached.tabs.tile_header_px(raw_panes.len()).round() as i32;
+        let active_id = detached.tabs.active_id();
+        let mut region_rects = Vec::with_capacity(raw_panes.len());
+        let mut pane_infos = Vec::with_capacity(raw_panes.len());
+        for (tab_id, rect) in raw_panes {
+            region_rects.push(rect);
+            if let Some(tab) = detached.tabs.get(tab_id) {
+                pane_infos.push(crate::ipc::TiledPaneInfo {
+                    tab_id,
+                    x: (rect.x - content.x) as f64 / s,
+                    y: (rect.y - content.y) as f64 / s,
+                    width: rect.width as f64 / s,
+                    height: rect.height as f64 / s,
+                    header_height: crate::tabs::TILE_HEADER_HEIGHT,
+                    title: tab.title.clone(),
+                    domain: short_domain_for_pane(&tab.url),
+                    is_active: active_id == Some(tab_id),
+                });
+            }
+        }
+        apply_webview_bounds_with_scale(&detached.tile_overlay, content, s);
+        apply_tab_surface(&detached.tile_overlay, true);
+        win32_set_tiled_overlay_region(&detached.tile_overlay, &region_rects, content, header_px);
+        win32_set_webview_visible_no_activate(&detached.tile_overlay, true);
+        win32_bring_chrome_webview_to_top(&detached.tile_overlay);
+        win32_bring_chrome_webview_to_top(&detached.chrome_ui);
+        send_event_to_webview(
+            &detached.tile_overlay,
+            &HostEvent::TiledPanesLayout { panes: pane_infos },
+        );
     }
 
     fn send_to_chrome(&self, event: &HostEvent) {
@@ -3360,8 +3658,10 @@ impl BrowserApp {
     }
 
     fn send_to_panel(&self, event: &HostEvent) {
-        if let Ok(script) = event.to_script() {
-            let _ = self.addons_panel.evaluate_script(&script);
+        if let Some(panel) = self.addons_panel.as_ref()
+            && let Ok(script) = event.to_script()
+        {
+            let _ = panel.evaluate_script(&script);
         }
     }
 
@@ -3623,7 +3923,7 @@ impl BrowserApp {
         let chrome_proxy = self.proxy.clone();
         let ready_proxy = self.proxy.clone();
         let chrome_bg = Arc::clone(&self.custom_bg_path);
-        let chrome_builder = WebViewBuilder::new_with_web_context(&mut self.ui_web_context)
+        let chrome_builder = WebViewBuilder::new_with_web_context(&mut self.web_context)
             .with_bounds(chrome_bounds)
             .with_transparent(true)
             .with_background_color(TRANSPARENT_BG)
@@ -3659,13 +3959,20 @@ impl BrowserApp {
             .settings
             .window_rects_physical(client_size, client_scale);
         let overlay_bg = Arc::clone(&self.custom_bg_path);
-        let overlay_builder = WebViewBuilder::new_with_web_context(&mut self.ui_web_context)
+        let overlay_ipc_proxy = self.proxy.clone();
+        let overlay_builder = WebViewBuilder::new_with_web_context(&mut self.web_context)
             .with_bounds(initial_content_phys.to_wry_rect())
             .with_visible(false)
             .with_transparent(true)
             .with_background_color(TRANSPARENT_BG)
             .with_custom_protocol(APP_SCHEME.to_string(), move |_, request| {
                 handle_app_protocol(request, &overlay_bg)
+            })
+            .with_ipc_handler(move |request| {
+                let _ = overlay_ipc_proxy.send_event(AppEvent::DetachedIpc {
+                    window_id,
+                    message: request.body().clone(),
+                });
             })
             .with_url(platform_load_url(APP_TILE_OVERLAY_URL));
         let tile_overlay = build_child_webview(
@@ -4085,6 +4392,7 @@ impl BrowserApp {
         } else if let Some(detached) = self.detached_windows.get(&window_id) {
             hide_tile_overlay(&detached.tile_overlay);
         }
+        self.sync_tiled_panes_overlay(window_id);
     }
 
     fn set_dock_tile_preview(
@@ -4918,6 +5226,24 @@ impl BrowserApp {
                     self.broadcast_detached_tabs(window_id);
                 }
             }
+            UiCommand::UntileTab { tab_id } => {
+                let area = {
+                    let Some(detached) = self.detached_windows.get(&window_id) else {
+                        return FlowAction::Continue;
+                    };
+                    let (size, scale) = win32_client_size_and_scale(&detached.window);
+                    let c = self.settings.window_rects_physical(size, scale).1;
+                    (c.x as f64, c.y as f64, c.width as f64, c.height as f64)
+                };
+                if let Some(detached) = self.detached_windows.get_mut(&window_id)
+                    && detached.tabs.untile_tab(tab_id, area)
+                {
+                    self.broadcast_detached_tabs(window_id);
+                    self.emit_detached_active_url(window_id);
+                    self.sync_dividers_for_window(window_id);
+                    self.sync_tiled_panes_overlay(window_id);
+                }
+            }
             UiCommand::DetachTab { tab_id, .. } => {
                 if self.settings.get().enable_tab_detach {
                     win32_release_capture();
@@ -5091,7 +5417,9 @@ impl BrowserApp {
                 let _ = self.chrome_ui.evaluate_script(&script);
             }
             WebViewSource::AddonsPanel => {
-                let _ = self.addons_panel.evaluate_script(&script);
+                if let Some(panel) = self.addons_panel.as_ref() {
+                    let _ = panel.evaluate_script(&script);
+                }
             }
             WebViewSource::Tab(tab_id) => {
                 if let Some(wv) = self.tabs.get(tab_id).and_then(|t| t.webview.as_ref()) {
@@ -5134,6 +5462,15 @@ fn handle_app_protocol(
             StatusCode::OK,
             "text/html; charset=utf-8",
             UI_HTML.as_bytes(),
+        ),
+        (
+            _,
+            "/i18n.js" | "/ui/i18n.js" | "/newtab/i18n.js" | "/settings/i18n.js"
+            | "/addons/i18n.js",
+        ) => (
+            StatusCode::OK,
+            "text/javascript; charset=utf-8",
+            I18N_JS.as_bytes(),
         ),
         (_, "/ui.css" | "/ui/ui.css") => {
             (StatusCode::OK, "text/css; charset=utf-8", UI_CSS.as_bytes())
@@ -7265,6 +7602,153 @@ fn win32_set_webview_visible_no_activate(webview: &WebView, visible: bool) {
     }
 }
 
+fn open_default_browser_settings() {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let _ = std::process::Command::new("cmd")
+            .raw_arg("/C start \"\" ms-settings:defaultapps")
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn();
+    }
+}
+
+fn short_domain_for_pane(url: &str) -> String {
+    let lower = url.trim().to_ascii_lowercase();
+    if lower.starts_with(APP_NEWTAB_URL) || lower.starts_with("http://app.localhost/newtab") {
+        return "Nueva pestaña".to_string();
+    }
+    if lower.starts_with(APP_SETTINGS_URL) || lower.starts_with("http://app.localhost/settings") {
+        return "Ajustes".to_string();
+    }
+    let domain = adblock_engine::extract_domain(url);
+    if !domain.is_empty() {
+        return domain.strip_prefix("www.").unwrap_or(&domain).to_string();
+    }
+    "NavIto".to_string()
+}
+
+#[cfg(target_os = "windows")]
+fn try_suspend_webview(webview: &WebView) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_3;
+    use webview2_com::TrySuspendCompletedHandler;
+    use windows_core::Interface;
+    use wry::WebViewExtWindows;
+
+    if let Ok(core3) = webview.webview().cast::<ICoreWebView2_3>() {
+        let handler = TrySuspendCompletedHandler::create(Box::new(|_, _| Ok(())));
+        unsafe {
+            let _ = core3.TrySuspend(&handler);
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn try_suspend_webview(_webview: &WebView) {}
+
+#[cfg(target_os = "windows")]
+fn resume_webview(webview: &WebView) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_3;
+    use windows_core::Interface;
+    use wry::WebViewExtWindows;
+
+    if let Ok(core3) = webview.webview().cast::<ICoreWebView2_3>() {
+        unsafe {
+            let _ = core3.Resume();
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn resume_webview(_webview: &WebView) {}
+
+#[cfg(target_os = "windows")]
+fn win32_clear_webview_region(webview: &WebView) {
+    use wry::WebViewExtWindows;
+
+    unsafe extern "system" {
+        fn SetWindowRgn(hwnd: isize, hrgn: isize, b_redraw: i32) -> i32;
+    }
+
+    let mut child_hwnd = windows::Win32::Foundation::HWND::default();
+    unsafe {
+        if webview.controller().ParentWindow(&mut child_hwnd).is_ok() && !child_hwnd.0.is_null() {
+            let _ = SetWindowRgn(child_hwnd.0 as isize, 0, 1);
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn win32_clear_webview_region(_webview: &WebView) {}
+
+#[cfg(target_os = "windows")]
+fn win32_set_tiled_overlay_region(
+    overlay: &WebView,
+    panes: &[PhysRect],
+    content: PhysRect,
+    header_px: i32,
+) {
+    use wry::WebViewExtWindows;
+
+    const RGN_OR: i32 = 2;
+
+    #[link(name = "gdi32")]
+    unsafe extern "system" {
+        fn CreateRectRgn(left: i32, top: i32, right: i32, bottom: i32) -> isize;
+        fn CombineRgn(dst: isize, src1: isize, src2: isize, mode: i32) -> i32;
+        fn DeleteObject(obj: isize) -> i32;
+    }
+    unsafe extern "system" {
+        fn SetWindowRgn(hwnd: isize, hrgn: isize, b_redraw: i32) -> i32;
+    }
+
+    let mut child_hwnd = windows::Win32::Foundation::HWND::default();
+    let ok = unsafe {
+        overlay.controller().ParentWindow(&mut child_hwnd).is_ok() && !child_hwnd.0.is_null()
+    };
+    if !ok {
+        return;
+    }
+    let border = 2_i32;
+    let combined = unsafe { CreateRectRgn(0, 0, 0, 0) };
+    if combined == 0 {
+        return;
+    }
+    let add_rect = |l: i32, t: i32, r: i32, b: i32| unsafe {
+        let part = CreateRectRgn(l, t, r, b);
+        if part != 0 {
+            let _ = CombineRgn(combined, combined, part, RGN_OR);
+            let _ = DeleteObject(part);
+        }
+    };
+    for pane in panes {
+        let l = pane.x - content.x;
+        let t = pane.y - content.y;
+        let r = l + pane.width as i32;
+        let b = t + pane.height as i32;
+        add_rect(l, t, r, t + header_px.max(border));
+        add_rect(l, t, l + border, b);
+        add_rect(r - border, t, r, b);
+        add_rect(l, b - border, r, b);
+    }
+    unsafe {
+        if SetWindowRgn(child_hwnd.0 as isize, combined, 1) == 0 {
+            let _ = DeleteObject(combined);
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn win32_set_tiled_overlay_region(
+    _overlay: &WebView,
+    _panes: &[PhysRect],
+    _content: PhysRect,
+    _header_px: i32,
+) {
+}
+
 fn show_tile_overlay(
     overlay: &WebView,
     chrome_ui: &WebView,
@@ -7280,6 +7764,7 @@ fn show_tile_overlay(
     };
     apply_webview_bounds_with_scale(overlay, content, s);
     apply_tab_surface(overlay, true);
+    win32_clear_webview_region(overlay);
     win32_set_webview_visible_no_activate(overlay, true);
     win32_bring_chrome_webview_to_top(overlay);
     win32_bring_chrome_webview_to_top(chrome_ui);

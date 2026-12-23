@@ -631,10 +631,18 @@ fn spawn_delayed_relaunch(exe_path: &Path) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
 
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
     let escaped = exe_path.display().to_string();
     let cmd_arg = format!(
         "/C \"ping 127.0.0.1 -n 3 > nul && start \"\" \"{escaped}\" {POST_UPDATE_WAIT_ARG}\""
     );
+    let spawned = Command::new("cmd")
+        .raw_arg(&cmd_arg)
+        .creation_flags(CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB)
+        .spawn();
+    if spawned.is_ok() {
+        return Ok(());
+    }
     Command::new("cmd")
         .raw_arg(cmd_arg)
         .creation_flags(CREATE_NO_WINDOW)

@@ -1,9 +1,9 @@
 <!DOCTYPE html>
-<html lang="es">
+<html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Nueva pestaña — NavIto</title>
+  <title>New Tab — NavIto</title>
   <link rel="stylesheet" href="/newtab.css" />
 </head>
 <body class="bg-transparent-mode">
@@ -27,35 +27,36 @@
           type="text"
           autocomplete="off"
           spellcheck="false"
-          placeholder="Buscar en Google o escribir URL (!g, !yt, !gh, !w, !tg, !ddg)"
+          placeholder="Search Google or type a URL (!g, !yt, !gh, !w, !tg, !ddg)"
+          data-i18n-placeholder="nt.search_ph"
         />
-        <button id="btn-open-palette" class="hint-pill" type="button" title="Abrir paleta de comandos">Ctrl+K</button>
+        <button id="btn-open-palette" class="hint-pill" type="button" title="Open command palette">Ctrl+K</button>
       </form>
       <ul id="search-results" class="glass results hidden"></ul>
     </div>
 
-    <section id="shortcuts" class="shortcuts" aria-label="Accesos directos"></section>
+    <section id="shortcuts" class="shortcuts" aria-label="Shortcuts"></section>
   </main>
 
-  <div id="shortcut-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="Añadir acceso directo">
+  <div id="shortcut-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="Add shortcut">
     <form id="shortcut-form" class="glass modal-card">
-      <h2>Nuevo acceso directo</h2>
+      <h2 data-i18n="nt.new_shortcut">New Shortcut</h2>
       <label class="field">
-        <span>Nombre</span>
-        <input id="shortcut-title-input" type="text" required maxlength="32" placeholder="Ej: GitHub" />
+        <span data-i18n="nt.name">Name</span>
+        <input id="shortcut-title-input" type="text" required maxlength="32" placeholder="e.g. GitHub" />
       </label>
       <label class="field">
-        <span>URL</span>
+        <span data-i18n="nt.url">URL</span>
         <input id="shortcut-url-input" type="text" required placeholder="https://github.com" />
       </label>
       <div class="modal-actions">
-        <button id="btn-shortcut-cancel" class="btn-secondary" type="button">Cancelar</button>
-        <button class="btn-primary" type="submit">Guardar</button>
+        <button id="btn-shortcut-cancel" class="btn-secondary" type="button" data-i18n="nt.cancel">Cancel</button>
+        <button class="btn-primary" type="submit" data-i18n="nt.save">Save</button>
       </div>
     </form>
   </div>
 
-  <div id="palette-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="Paleta de comandos">
+  <div id="palette-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="Command palette">
     <div class="glass palette-card">
       <div class="palette-header">
         <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
@@ -67,7 +68,8 @@
           type="text"
           autocomplete="off"
           spellcheck="false"
-          placeholder="Historial, marcadores, accesos, bangs o cálculo (ej: (24+6)/5)"
+          placeholder="History, bookmarks, shortcuts, bangs or math (e.g. (24+6)/5)"
+          data-i18n-placeholder="nt.palette_ph"
         />
         <span id="palette-toast" class="palette-toast hidden"></span>
         <button id="btn-palette-esc" class="hint-pill" type="button">Esc</button>
@@ -76,6 +78,95 @@
     </div>
   </div>
 
+  <div id="onboarding-modal" class="modal-backdrop ob-backdrop hidden" role="dialog" aria-modal="true" aria-label="Welcome to NavIto">
+    <div class="glass ob-card">
+      <div class="ob-top">
+        <div class="ob-brand">
+          <img src="/icon.png" width="24" height="24" alt="NavIto" />
+          <span>NavIto</span>
+        </div>
+        <button id="btn-ob-skip" class="ob-skip" type="button" data-i18n="ob.skip">Skip</button>
+      </div>
+
+      <div class="ob-progress" aria-hidden="true">
+        <div id="ob-progress-bar" class="ob-progress-bar"></div>
+      </div>
+
+      <div id="ob-step-indicator" class="ob-step-indicator">Step 1 of 4</div>
+
+      <section class="ob-step" data-step="0">
+        <h2 data-i18n="ob.s1_title">Choose your language</h2>
+        <p class="ob-sub" data-i18n="ob.s1_sub">You can change this anytime in Settings.</p>
+        <div class="ob-grid-2">
+          <button class="ob-choice active" type="button" data-lang="en">
+            <span class="ob-choice-title">English</span>
+            <span class="ob-choice-sub" data-i18n="ob.lang_en_sub">Default language</span>
+          </button>
+          <button class="ob-choice" type="button" data-lang="es">
+            <span class="ob-choice-title">Español</span>
+            <span class="ob-choice-sub" data-i18n="ob.lang_es_sub">Idioma español</span>
+          </button>
+        </div>
+      </section>
+
+      <section class="ob-step hidden" data-step="1">
+        <h2 data-i18n="ob.s2_title">Customize your appearance</h2>
+        <p class="ob-sub" data-i18n="ob.s2_sub">Pick your window style and accent color with live preview.</p>
+        <div class="ob-grid-2">
+          <button class="ob-choice active" type="button" data-transparent="true">
+            <span class="ob-choice-title" data-i18n="ob.mode_glass">Transparent Glass</span>
+            <span class="ob-choice-sub" data-i18n="ob.mode_glass_sub">Acrylic blur over your desktop</span>
+          </button>
+          <button class="ob-choice" type="button" data-transparent="false">
+            <span class="ob-choice-title" data-i18n="ob.mode_solid">Solid Dark</span>
+            <span class="ob-choice-sub" data-i18n="ob.mode_solid_sub">Clean opaque dark backdrop</span>
+          </button>
+        </div>
+        <div class="ob-accent-wrap">
+          <span class="ob-label" data-i18n="ob.accent_label">Accent color</span>
+          <div class="ob-swatches">
+            <button class="ob-swatch active" type="button" data-accent="#6c5ce7" style="--sw: #6c5ce7" aria-label="Violet"></button>
+            <button class="ob-swatch" type="button" data-accent="#8ab4f8" style="--sw: #8ab4f8" aria-label="Blue"></button>
+            <button class="ob-swatch" type="button" data-accent="#10b981" style="--sw: #10b981" aria-label="Emerald"></button>
+            <button class="ob-swatch" type="button" data-accent="#f43f5e" style="--sw: #f43f5e" aria-label="Rose"></button>
+            <button class="ob-swatch" type="button" data-accent="#f59e0b" style="--sw: #f59e0b" aria-label="Amber"></button>
+          </div>
+        </div>
+      </section>
+
+      <section class="ob-step hidden" data-step="2">
+        <h2 data-i18n="ob.s3_title">Choose startup behavior</h2>
+        <p class="ob-sub" data-i18n="ob.s3_sub">Decide what opens when you launch NavIto.</p>
+        <div class="ob-stack">
+          <button class="ob-choice ob-choice-row active" type="button" data-startup="newtab">
+            <span class="ob-choice-title" data-i18n="ob.start_newtab">Start with a clean New Tab</span>
+            <span class="ob-choice-sub" data-i18n="ob.start_newtab_sub">Recommended — restores tabs only after an unexpected crash</span>
+          </button>
+          <button class="ob-choice ob-choice-row" type="button" data-startup="restore">
+            <span class="ob-choice-title" data-i18n="ob.start_restore">Continue where you left off</span>
+            <span class="ob-choice-sub" data-i18n="ob.start_restore_sub">Automatically restores your previous open tabs</span>
+          </button>
+        </div>
+      </section>
+
+      <section class="ob-step hidden" data-step="3">
+        <h2 data-i18n="ob.s4_title">Make NavIto your default browser</h2>
+        <p class="ob-sub" data-i18n="ob.s4_sub">Open links directly in NavIto with built-in adblock and zero built-in AI.</p>
+        <div class="ob-default-box">
+          <button id="btn-ob-default" class="btn-secondary ob-default-btn" type="button" data-i18n="ob.set_default">Set NavIto as Default</button>
+          <span class="ob-default-hint" data-i18n="ob.default_hint">Opens Windows Default Apps settings.</span>
+        </div>
+      </section>
+
+      <div class="ob-footer">
+        <button id="btn-ob-back" class="btn-secondary" type="button" data-i18n="ob.back">Back</button>
+        <button id="btn-ob-next" class="btn-primary ob-accent-btn" type="button" data-i18n="ob.next">Next</button>
+        <button id="btn-ob-finish" class="btn-primary ob-accent-btn hidden" type="button" data-i18n="ob.finish">Finish &amp; Start Browsing</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/i18n.js"></script>
   <script src="/newtab.js"></script>
 </body>
 </html>

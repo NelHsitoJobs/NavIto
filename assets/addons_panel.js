@@ -55,11 +55,11 @@ function updateShieldVisualState(globalEnabled, siteEnabled) {
   shieldHeadIcon.classList.toggle("active", active);
   shieldView.classList.toggle("paused", !active);
   if (!currentShieldDomain) {
-    shieldSiteState.textContent = "Página interna";
+    shieldSiteState.textContent = window.t("add.internal");
   } else if (!globalEnabled) {
-    shieldSiteState.textContent = "Bloqueo global en pausa";
+    shieldSiteState.textContent = window.t("add.paused_global");
   } else {
-    shieldSiteState.textContent = siteEnabled ? "Activo" : "En pausa en este sitio";
+    shieldSiteState.textContent = siteEnabled ? window.t("add.active") : window.t("add.paused_site");
   }
 }
 
@@ -204,6 +204,11 @@ window.__rustyNavReceive = (event) => {
     case "PanelMode":
       if (event.mode === "hub" || event.mode === "prompt" || event.mode === "shield") {
         setMode(event.mode);
+      }
+      break;
+    case "SettingsUpdated":
+      if (event.settings && typeof event.settings.language === "string" && window.applyLanguage) {
+        window.applyLanguage(event.settings.language);
       }
       break;
     case "AdblockStatsUpdated":

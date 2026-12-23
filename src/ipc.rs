@@ -170,9 +170,26 @@ pub enum AppEvent {
         error: Option<String>,
         staged_path: Option<std::path::PathBuf>,
     },
+    SuspendTabIfInactive {
+        tab_id: TabId,
+        generation: u64,
+    },
 }
 
 // --- Modelos serializables ---
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TiledPaneInfo {
+    pub tab_id: TabId,
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+    pub header_height: f64,
+    pub title: String,
+    pub domain: String,
+    pub is_active: bool,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TabInfo {
@@ -377,6 +394,28 @@ pub struct BrowserSettings {
     pub mcp_port: u16,
     #[serde(default = "default_true")]
     pub auto_check_updates: bool,
+    #[serde(default = "default_language")]
+    pub language: String,
+    #[serde(default)]
+    pub onboarding_completed: bool,
+    #[serde(default = "default_true")]
+    pub transparent_mode: bool,
+    #[serde(default = "default_theme_accent")]
+    pub theme_accent: String,
+    #[serde(default = "default_startup_mode")]
+    pub startup_mode: String,
+}
+
+fn default_language() -> String {
+    "en".to_string()
+}
+
+fn default_theme_accent() -> String {
+    "#6c5ce7".to_string()
+}
+
+fn default_startup_mode() -> String {
+    "newtab".to_string()
 }
 
 fn default_tiling_gap() -> u32 {
@@ -410,6 +449,11 @@ impl Default for BrowserSettings {
             mcp_allow_interactions: false,
             mcp_port: default_mcp_port(),
             auto_check_updates: true,
+            language: default_language(),
+            onboarding_completed: false,
+            transparent_mode: true,
+            theme_accent: default_theme_accent(),
+            startup_mode: default_startup_mode(),
         }
     }
 }
@@ -604,8 +648,13 @@ pub enum UiCommand {
     },
     DetachTab {
         tab_id: TabId,
+        #[serde(default)]
         screen_x: f64,
+        #[serde(default)]
         screen_y: f64,
+    },
+    UntileTab {
+        tab_id: TabId,
     },
     MoveTabToNewWindow {
         tab_id: TabId,
@@ -665,6 +714,13 @@ pub enum UiCommand {
     ApplyUpdateAndRestart,
     RestorePreviousSession,
     DismissSessionRestore,
+    CompleteOnboarding {
+        language: String,
+        transparent_mode: bool,
+        theme_accent: String,
+        startup_mode: String,
+    },
+    OpenDefaultBrowserSettings,
 }
 
 fn default_true() -> bool {
@@ -789,6 +845,9 @@ pub enum HostEvent {
         width: f64,
         height: f64,
         zone_label: String,
+    },
+    TiledPanesLayout {
+        panes: Vec<TiledPaneInfo>,
     },
     WindowModeChanged {
         is_incognito: bool,
@@ -1116,6 +1175,7 @@ mod tests {
                 },
                 "DetachTab",
             ),
+            (UiCommand::UntileTab { tab_id: 2 }, "UntileTab"),
             (
                 UiCommand::MoveTabToNewWindow { tab_id: 2 },
                 "MoveTabToNewWindow",
@@ -1187,6 +1247,19 @@ mod tests {
             (UiCommand::ApplyUpdateAndRestart, "ApplyUpdateAndRestart"),
             (UiCommand::RestorePreviousSession, "RestorePreviousSession"),
             (UiCommand::DismissSessionRestore, "DismissSessionRestore"),
+            (
+                UiCommand::CompleteOnboarding {
+                    language: "es".to_string(),
+                    transparent_mode: true,
+                    theme_accent: "#6c5ce7".to_string(),
+                    startup_mode: "newtab".to_string(),
+                },
+                "CompleteOnboarding",
+            ),
+            (
+                UiCommand::OpenDefaultBrowserSettings,
+                "OpenDefaultBrowserSettings",
+            ),
         ];
 
         for (cmd, tag) in commands {
@@ -1538,6 +1611,22 @@ mod tests {
                     error: None,
                 },
                 "UpdateStatus",
+            ),
+            (
+                HostEvent::TiledPanesLayout {
+                    panes: vec![TiledPaneInfo {
+                        tab_id: 1,
+                        x: 0.0,
+                        y: 0.0,
+                        width: 640.0,
+                        height: 700.0,
+                        header_height: 24.0,
+                        title: "Example".to_string(),
+                        domain: "example.com".to_string(),
+                        is_active: true,
+                    }],
+                },
+                "TiledPanesLayout",
             ),
             (
                 HostEvent::SessionRestoreAvailable { tab_count: 3 },

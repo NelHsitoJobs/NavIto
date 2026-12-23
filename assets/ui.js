@@ -145,6 +145,9 @@ function applyBrowserSettings(settings) {
     return;
   }
   const root = document.documentElement;
+  if (typeof settings.language === "string" && window.applyLanguage) {
+    window.applyLanguage(settings.language);
+  }
   if (settings.accent_color) {
     root.style.setProperty("--accent", settings.accent_color);
   }
@@ -1229,8 +1232,8 @@ window.__rustyNavReceive = (event) => {
   } else if (event.type === "SessionRestoreAvailable") {
     const count = Number(event.tab_count || 0);
     sessionRestoreText.textContent = count === 1
-      ? "NavIto no se cerró correctamente — ¿Restaurar la pestaña anterior?"
-      : "NavIto no se cerró correctamente — ¿Restaurar las " + count + " pestañas anteriores?";
+      ? window.t("ui.restore_one")
+      : window.t("ui.restore_many", { count });
     sessionRestoreOverlay.classList.remove("hidden");
   } else if (event.type === "UpdateStatus") {
     const ready = event.state === "ready";
@@ -1240,25 +1243,25 @@ window.__rustyNavReceive = (event) => {
       updateOverlay.classList.remove("error");
       btnUpdateNow.classList.remove("hidden");
       btnUpdateNow.disabled = false;
-      btnUpdateNow.textContent = "Reiniciar y actualizar";
-      btnUpdateLater.textContent = "Más tarde";
+      btnUpdateNow.textContent = window.t("ui.update_now");
+      btnUpdateLater.textContent = window.t("ui.update_later");
       const rawVer = event.latest_version ? String(event.latest_version).trim() : "";
       const verLabel = rawVer ? (/^v/i.test(rawVer) ? rawVer : "v" + rawVer) : "";
       btnUpdatePill.title = verLabel
-        ? "Reiniciar para actualizar a " + verLabel
-        : "Reiniciar para actualizar";
+        ? window.t("ui.update_pill_title") + " (" + verLabel + ")"
+        : window.t("ui.update_pill_title");
       if (!updateBannerShownThisSession) {
         updateBannerShownThisSession = true;
         updateBannerText.textContent = verLabel
-          ? "Nueva actualización disponible (" + verLabel + ") — Se recomienda actualizar para mantener las mejoras de seguridad y rendimiento."
-          : "Nueva actualización disponible — Se recomienda actualizar para mantener las mejoras de seguridad y rendimiento.";
+          ? window.t("ui.update_ready_ver", { ver: verLabel })
+          : window.t("ui.update_ready");
         updateOverlay.classList.remove("hidden");
       }
     } else if (isError) {
       updateOverlay.classList.add("error");
       btnUpdateNow.classList.add("hidden");
-      btnUpdateLater.textContent = "Cerrar";
-      updateBannerText.textContent = "Error al actualizar: " + event.error;
+      btnUpdateLater.textContent = window.t("ui.close");
+      updateBannerText.textContent = window.t("ui.update_error", { err: event.error });
       updateOverlay.classList.remove("hidden");
     } else {
       updateOverlay.classList.remove("error");
@@ -1316,7 +1319,7 @@ btnUpdateLater.addEventListener("click", () => {
 });
 btnUpdateNow.addEventListener("click", () => {
   btnUpdateNow.disabled = true;
-  btnUpdateNow.textContent = "Reiniciando...";
+  btnUpdateNow.textContent = window.t("ui.restarting");
   sendIpc({ type: "ApplyUpdateAndRestart" });
 });
 document.getElementById("btn-dl-warn-cancel").addEventListener("click", () => {
