@@ -1282,6 +1282,33 @@ body.layout-compact.with-bookmarks .chrome-shell {
   background: #a4c6fa;
 }
 
+/* --- Banner discreto de restauración de sesión --- */
+
+.session-restore-overlay {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 40px;
+  z-index: 19;
+  padding: 0 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  background: rgba(20, 24, 34, 0.96);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border-top: 1px solid rgba(138, 180, 248, 0.45);
+}
+
+.restore-icon {
+  color: #8ab4f8;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+
 /* --- Banner discreto de actualización --- */
 
 .update-overlay {
@@ -1290,7 +1317,7 @@ body.layout-compact.with-bookmarks .chrome-shell {
   right: 0;
   bottom: 0;
   height: 40px;
-  z-index: 19;
+  z-index: 18;
   padding: 0 12px;
   display: flex;
   align-items: center;
@@ -1461,7 +1488,8 @@ body.layout-compact .toolbar {
   background: transparent;
 }
 
-body.layout-compact .update-overlay {
+body.layout-compact .update-overlay,
+body.layout-compact .session-restore-overlay {
   height: 44px;
   padding: 0 122px 0 12px;
 }
@@ -1624,7 +1652,8 @@ body.layout-sidebar .tab-context-menu {
   align-items: stretch;
 }
 
-body.layout-sidebar .update-overlay {
+body.layout-sidebar .update-overlay,
+body.layout-sidebar .session-restore-overlay {
   height: auto;
   padding: 10px;
   flex-direction: column;
@@ -1642,6 +1671,7 @@ body.layout-sidebar .update-actions {
   align-items: stretch;
 }
 
-body.layout-sidebar.sidebar-collapsed .update-overlay {
+body.layout-sidebar.sidebar-collapsed .update-overlay,
+body.layout-sidebar.sidebar-collapsed .session-restore-overlay {
   display: none;
 }

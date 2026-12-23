@@ -103,6 +103,7 @@ const OPAQUE_EXTERNAL_BG_JS: &str = r#"(() => {
   window.addEventListener('load', ensureOpaqueBg, { once: true });
 })();"#;
 const SEARCH_RESULT_LIMIT: usize = 8;
+const SETTING_CLEAN_EXIT: &str = "session_clean_exit";
 
 const APP_ICON_PNG: &[u8] = include_bytes!("../assets/icon.png");
 
@@ -226,6 +227,7 @@ pub struct BrowserApp {
     pending_omnibox_focus: HashMap<WindowId, TabId>,
     staged_update_path: Option<PathBuf>,
     last_update_event: HostEvent,
+    pending_session_restore: Option<(Vec<String>, usize, Vec<usize>)>,
     reconcile_gen: Arc<AtomicU64>,
     proxy: EventLoopProxy<AppEvent>,
     #[cfg(target_os = "linux")]
@@ -413,13 +415,22 @@ impl BrowserApp {
                 release_notes: None,
                 error: None,
             },
+            pending_session_restore: None,
             reconcile_gen: Arc::new(AtomicU64::new(0)),
             proxy,
             #[cfg(target_os = "linux")]
             fixed_container,
         };
 
-        app.restore_session();
+        let prev_clean_exit = app
+            .storage
+            .get_setting(SETTING_CLEAN_EXIT)
+            .ok()
+            .flatten()
+            .map(|v| v != "false")
+            .unwrap_or(true);
+        let _ = app.storage.set_setting(SETTING_CLEAN_EXIT, "false");
+        app.init_startup_session(prev_clean_exit);
         app.reconcile_window_geometry(main_window_id);
         app.sync_mcp_server();
         app.broadcast_tabs();
@@ -892,6 +903,10 @@ impl BrowserApp {
         self.reconcile_window_geometry(id);
     }
 
+    pub fn mark_clean_exit(&self) {
+        let _ = self.storage.set_setting(SETTING_CLEAN_EXIT, "true");
+    }
+
     pub fn save_session(&self) {
         let (urls, active_index, layout_json) = self.tabs.session_snapshot();
         if !urls.is_empty() {
@@ -901,13 +916,34 @@ impl BrowserApp {
         }
     }
 
-    fn restore_session(&mut self) {
+    fn init_startup_session(&mut self, prev_clean_exit: bool) {
+        let _ = self.create_tab(APP_NEWTAB_URL);
+        if prev_clean_exit {
+            return;
+        }
         let restored = self.storage.load_session().ok().flatten();
         let Some((urls, active_index, _layout_json)) = restored else {
-            let _ = self.create_tab(APP_NEWTAB_URL);
             return;
         };
+        if !urls.iter().any(|u| !is_newtab_url(u)) {
+            return;
+        }
         let pinned_indices = self.storage.load_pinned_indices().unwrap_or_default();
+        self.pending_session_restore = Some((urls, active_index, pinned_indices));
+    }
+
+    fn restore_pending_session(&mut self) {
+        let Some((urls, active_index, pinned_indices)) = self.pending_session_restore.take() else {
+            return;
+        };
+        let initial_newtab_id = {
+            let tabs: Vec<_> = self.tabs.all_tabs().collect();
+            if tabs.len() == 1 && is_newtab_url(&tabs[0].url) {
+                Some(tabs[0].id)
+            } else {
+                None
+            }
+        };
 
         let mut created_ids = Vec::with_capacity(urls.len());
         for url in urls {
@@ -916,7 +952,6 @@ impl BrowserApp {
             }
         }
         if created_ids.is_empty() {
-            let _ = self.create_tab(APP_NEWTAB_URL);
             return;
         }
         for idx in pinned_indices {
@@ -924,9 +959,24 @@ impl BrowserApp {
                 self.tabs.set_pinned(tab_id, true);
             }
         }
+        if let Some(old_id) = initial_newtab_id {
+            let _ = self.tabs.close_tab(old_id, self.current_content_area());
+        }
         let target_id = created_ids[active_index.min(created_ids.len() - 1)];
         let bounds = self.current_content_rect();
         let _ = self.tabs.switch_to(target_id, bounds);
+        self.reconcile_window_geometry(self.window.id());
+        self.broadcast_tabs();
+        if let Some(active) = self.tabs.active_tab() {
+            self.send_to_chrome(&HostEvent::UrlChanged {
+                tab_id: active.id,
+                url: active.url.clone(),
+                title: active.title.clone(),
+                is_transparent: active.is_transparent,
+            });
+            self.emit_adblock_stats(active.id, &active.url);
+        }
+        self.save_session();
     }
 
     fn set_video_fullscreen(&mut self, fullscreen: bool) {
@@ -1451,6 +1501,11 @@ impl BrowserApp {
                         is_transparent: active.is_transparent,
                     });
                     self.emit_adblock_stats(active.id, &active.url);
+                }
+                if let Some((ref urls, _, _)) = self.pending_session_restore {
+                    self.send_to_chrome(&HostEvent::SessionRestoreAvailable {
+                        tab_count: urls.len(),
+                    });
                 }
                 FlowAction::Continue
             }
@@ -2609,6 +2664,12 @@ impl BrowserApp {
                         self.send_to_active_and_chrome(&event);
                     }
                 }
+            }
+            UiCommand::RestorePreviousSession => {
+                self.restore_pending_session();
+            }
+            UiCommand::DismissSessionRestore => {
+                self.pending_session_restore = None;
             }
         }
 

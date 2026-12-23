@@ -17,6 +17,8 @@ const btnPin = document.getElementById("btn-pin");
 const incognitoBadge = document.getElementById("incognito-badge");
 const btnMcpPill = document.getElementById("btn-mcp-pill");
 const btnUpdatePill = document.getElementById("btn-update-pill");
+const sessionRestoreOverlay = document.getElementById("session-restore-overlay");
+const sessionRestoreText = document.getElementById("session-restore-text");
 const updateOverlay = document.getElementById("update-overlay");
 const updateBannerText = document.getElementById("update-banner-text");
 const dlWarningOverlay = document.getElementById("dl-warning-overlay");
@@ -1222,6 +1224,12 @@ window.__rustyNavReceive = (event) => {
       : "Escudo pausado";
   } else if (event.type === "AdblockStateChanged") {
     btnShield.classList.toggle("active", Boolean(event.enabled));
+  } else if (event.type === "SessionRestoreAvailable") {
+    const count = Number(event.tab_count || 0);
+    sessionRestoreText.textContent = count === 1
+      ? "NavIto no se cerró correctamente — ¿Restaurar la pestaña anterior?"
+      : "NavIto no se cerró correctamente — ¿Restaurar las " + count + " pestañas anteriores?";
+    sessionRestoreOverlay.classList.remove("hidden");
   } else if (event.type === "UpdateStatus") {
     const ready = event.state === "ready";
     btnUpdatePill.classList.toggle("hidden", !ready);
@@ -1280,6 +1288,14 @@ btnZoomPill.addEventListener("click", () => sendIpc({ type: "ResetZoom" }));
 btnPin.addEventListener("click", () => sendIpc({ type: "ToggleAlwaysOnTop" }));
 btnMcpPill.addEventListener("click", () => sendIpc({ type: "SetMcpEnabled", enabled: false }));
 btnUpdatePill.addEventListener("click", () => sendIpc({ type: "ApplyUpdateAndRestart" }));
+document.getElementById("btn-dismiss-restore").addEventListener("click", () => {
+  sessionRestoreOverlay.classList.add("hidden");
+  sendIpc({ type: "DismissSessionRestore" });
+});
+document.getElementById("btn-restore-session").addEventListener("click", () => {
+  sessionRestoreOverlay.classList.add("hidden");
+  sendIpc({ type: "RestorePreviousSession" });
+});
 document.getElementById("btn-update-later").addEventListener("click", () => {
   updateOverlay.classList.add("hidden");
 });
@@ -1448,6 +1464,28 @@ omniboxInput.addEventListener("input", (event) => {
   const val = omniboxInput.value;
   if (!lastInputWasDeletion && val.length >= 2 && !val.includes(" ") && !val.startsWith("!")) {
     sendIpc({ type: "OmniboxAutocomplete", prefix: val });
+  }
+});
+omniboxInput.addEventListener("keydown", (event) => {
+  if (event.key !== "Tab" || event.shiftKey) {
+    return;
+  }
+  const value = omniboxInput.value;
+  const start = omniboxInput.selectionStart ?? value.length;
+  const end = omniboxInput.selectionEnd ?? value.length;
+  const hasInlineSelection = start > 0 && end > start && end === value.length;
+  if (hasInlineSelection) {
+    event.preventDefault();
+    omniboxInput.setSelectionRange(value.length, value.length);
+    updateBangPill(value);
+    return;
+  }
+  if (value.trim().length > 0 && !value.includes(" ")) {
+    event.preventDefault();
+    omniboxInput.setSelectionRange(value.length, value.length);
+    if (value.trim().length >= 2 && !value.trim().startsWith("!")) {
+      sendIpc({ type: "OmniboxAutocomplete", prefix: value.trim() });
+    }
   }
 });
 omniboxInput.addEventListener("focus", () => omniboxInput.select());

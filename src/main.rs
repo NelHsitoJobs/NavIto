@@ -108,6 +108,7 @@ fn main() {
             } => {
                 if app.handle_close_requested(window_id) {
                     app.save_session();
+                    app.mark_clean_exit();
                     *control_flow = ControlFlow::Exit;
                 }
             }
@@ -134,6 +135,7 @@ fn main() {
             }
             Event::UserEvent(app_event) => {
                 if matches!(app.handle_event(app_event, target), FlowAction::Exit) {
+                    app.mark_clean_exit();
                     *control_flow = ControlFlow::Exit;
                 }
             }

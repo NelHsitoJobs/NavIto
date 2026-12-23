@@ -663,6 +663,8 @@ pub enum UiCommand {
     },
     CheckForUpdates,
     ApplyUpdateAndRestart,
+    RestorePreviousSession,
+    DismissSessionRestore,
 }
 
 fn default_true() -> bool {
@@ -839,6 +841,9 @@ pub enum HostEvent {
         latest_version: Option<String>,
         release_notes: Option<String>,
         error: Option<String>,
+    },
+    SessionRestoreAvailable {
+        tab_count: usize,
     },
 }
 
@@ -1180,6 +1185,8 @@ mod tests {
             (UiCommand::SetMcpEnabled { enabled: false }, "SetMcpEnabled"),
             (UiCommand::CheckForUpdates, "CheckForUpdates"),
             (UiCommand::ApplyUpdateAndRestart, "ApplyUpdateAndRestart"),
+            (UiCommand::RestorePreviousSession, "RestorePreviousSession"),
+            (UiCommand::DismissSessionRestore, "DismissSessionRestore"),
         ];
 
         for (cmd, tag) in commands {
@@ -1531,6 +1538,10 @@ mod tests {
                     error: None,
                 },
                 "UpdateStatus",
+            ),
+            (
+                HostEvent::SessionRestoreAvailable { tab_count: 3 },
+                "SessionRestoreAvailable",
             ),
         ];
 
