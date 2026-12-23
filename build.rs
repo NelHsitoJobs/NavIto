@@ -1,0 +1,38 @@
+// --- Recursos nativos de Windows ---
+
+#[cfg(target_os = "windows")]
+const DPI_MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <assemblyIdentity version="0.1.0.0" processorArchitecture="*" name="NavIto.Browser" type="win32"/>
+  <description>NavIto Browser</description>
+  <application xmlns="urn:schemas-microsoft-com:asm.v3">
+    <windowsSettings>
+      <dpiAware xmlns="http://schemas.microsoft.com/SMI/2005/WindowsSettings">true/pm</dpiAware>
+      <dpiAwareness xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">PerMonitorV2</dpiAwareness>
+    </windowsSettings>
+  </application>
+  <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
+    <security>
+      <requestedPrivileges>
+        <requestedExecutionLevel level="asInvoker" uiAccess="false"/>
+      </requestedPrivileges>
+    </security>
+  </trustInfo>
+</assembly>
+"#;
+
+fn main() {
+    #[cfg(target_os = "windows")]
+    {
+        let mut res = winresource::WindowsResource::new();
+        res.set_icon("assets/icon.ico");
+        res.set_manifest(DPI_MANIFEST);
+        res.set("ProductName", "NavIto Browser");
+        res.set(
+            "FileDescription",
+            "NavIto - Fast, Lightweight & Transparent Web Browser",
+        );
+        res.set("LegalCopyright", "Copyright © 2026 NavIto");
+        res.compile().unwrap();
+    }
+}

@@ -1,0 +1,80 @@
+<div align="center">
+  <img src="assets/icon.png" alt="Logo de NavIto" width="84" />
+  <h1>NavIto Browser</h1>
+  <p><strong>Navegador de escritorio ligero y enfocado en la privacidad, construido con Rust, WebView2/WebKit e integración nativa Win32.</strong></p>
+
+  <p>
+    <a href="README.md">🇺🇸 Read in English</a> •
+    <a href="#características-principales">Características</a> •
+    <a href="#retos-técnicos-resueltos">Retos Técnicos</a> •
+    <a href="#compilación-desde-el-código-fuente">Compilación</a>
+  </p>
+
+  <p>
+    <img src="https://img.shields.io/badge/Rust-2024%20Edition-orange?logo=rust" alt="Rust" />
+    <img src="https://img.shields.io/badge/Plataforma-Windows%2011%20%7C%20Linux-blue" alt="Plataforma" />
+    <img src="https://img.shields.io/badge/Licencia-MIT-green" alt="Licencia" />
+  </p>
+</div>
+
+---
+
+<!-- Reemplaza esta línea con un GIF o captura real de NavIto (ej: assets/demo.gif) -->
+<!-- ![Demo de NavIto](assets/demo.gif) -->
+
+## Descripción
+
+**NavIto** es un navegador web de escritorio desarrollado en **Rust** (`tao` + `wry`) con una interfaz propia en HTML/CSS/JS vanilla sin frameworks pesados. Combina rendimiento nativo, diseño sin bordes con transparencias, mosaico dinámico de pestañas estilo Hyprland (BSP) y una capa de seguridad endurecida para navegación diaria y servidores locales autohospedados.
+
+## Características Principales
+
+- **Mosaico BSP estilo Hyprland y Re-acoplamiento fluido:** Arrastra pestañas hacia los bordes del área web para dividir la vista con *gaps* configurables, o sácalas de la ventana para desacoplarlas y volver a acoplarlas entre monitores.
+- **Seguridad y Privacidad:**
+  - **Aislamiento de IPC por origen:** Los comandos privilegiados (contraseñas, descargas, ajustes y excepciones) solo se aceptan desde orígenes internos `app://`; cualquier web externa que intente invocarlos es descartada en Rust.
+  - **Protección Anti-Ping (escaneo de red local):** Bloquea peticiones desde sitios públicos hacia `localhost` o rangos LAN privados (`127.0.0.0/8`, `192.168.0.0/16`, `10.0.0.0/8`).
+  - **Modo HTTPS-Only y Certificados Propios:** Actualiza conexiones `http://` automáticamente y detiene certificados autofirmados con una pantalla de permiso explícito (`app://unsafe-warning`) que permite confiar temporalmente o guardar el servidor en SQLite.
+  - **Bloqueador integrado y anti-fuga WebRTC:** Motor `adblock-rust` con filtrado cosmético, protección contra phishing y política de IP pública en WebRTC.
+- **Bóveda de Contraseñas Cifrada:** Almacenamiento local cifrado con **AES-GCM** apoyado en el llavero nativo del sistema operativo (`keyring`).
+- **Integración Nativa con el Sistema:**
+  - Instancia única mediante Named Pipes (Windows) / sockets Unix (Linux).
+  - Soporte multimonitor con manifiesto `PerMonitorV2`.
+  - Integración directa con exploradores de archivos externos como **Arke** para abrir descargas.
+  - Persistencia de sesión, marcadores, zoom por dominio, hibernación de pestañas y monitor de recursos con **SQLite** (`rusqlite`).
+
+## Stack Tecnológico
+
+| Capa | Tecnologías |
+| :--- | :--- |
+| **Núcleo y Ventanas** | Rust (Edición 2024), `tao`, `wry`, Win32 API (`windows`, `webview2-com`) |
+| **Interfaz (UI)** | HTML5, CSS3 y JavaScript vanilla servidos vía protocolo propio `app://` |
+| **Almacenamiento y Seguridad** | SQLite (`rusqlite`), `aes-gcm`, `keyring`, `adblock-rust` |
+| **Empaquetado** | `winresource`, `cargo-packager` (NSIS / WiX / DEB / AppImage) |
+
+## Retos Técnicos Resueltos
+
+1. **Estabilidad Multimonitor y Composición DWM en Windows 11:** Se eliminaron desfases de *hit-testing* y cuadros grises de respaldo de DWM al cruzar entre monitores horizontales y verticales mediante manifiesto `PerMonitorV2`, llamadas directas a `ICoreWebView2Controller::SetBounds` en píxeles físicos (`USE_RAW_PIXELS`) y limpieza explícita del canal alfa en `WM_ERASEBKGND`.
+2. **Arrastre y Re-acoplamiento Nativo:** Se resolvió el bloqueo del bucle modal `WM_ENTERSIZEMOVE` de Windows mediante subclassing (`SetWindowSubclass`) para detectar `WM_EXITSIZEMOVE` y calcular colisiones físicas del cursor entre ventanas abiertas.
+3. **Frontera de Seguridad IPC:** Validación estricta de origen en el backend Rust para impedir que código JavaScript externo acceda a comandos del sistema de archivos o credenciales.
+
+## Compilación desde el Código Fuente
+
+### Requisitos
+- [Rust](https://www.rust-lang.org/tools/install) `1.92+`
+- **Windows:** WebView2 Runtime (incluido en Windows 11)
+- **Linux:** WebKitGTK (`libwebkit2gtk-4.1-dev`, `libgtk-3-dev`)
+
+### Ejecución
+```bash
+git clone https://github.com/NelHsitoJobs/NavIto.git
+cd NavIto
+
+# Ejecutar optimizado
+cargo run --release
+
+# Ejecutar pruebas unitarias
+cargo test
+```
+
+## Licencia
+
+Este proyecto está bajo la [Licencia MIT](LICENSE).

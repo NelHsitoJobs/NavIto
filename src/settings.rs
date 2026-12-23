@@ -1,0 +1,346 @@
+// --- Configuración persistente y cálculo de layout dinámico ---
+
+use wry::Rect;
+use wry::dpi::{LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize};
+
+use crate::ipc::{BrowserSettings, UiLayoutMode};
+use crate::storage::Storage;
+
+pub const SETTING_BROWSER_CONFIG: &str = "browser_settings";
+pub const TOP_BAR_HEIGHT: f64 = 78.0;
+pub const COMPACT_TOP_HEIGHT: f64 = 44.0;
+pub const BOOKMARKS_BAR_HEIGHT: f64 = 30.0;
+pub const SIDEBAR_EXPANDED_WIDTH: f64 = 240.0;
+pub const SIDEBAR_COLLAPSED_WIDTH: f64 = 56.0;
+
+pub struct SettingsManager {
+    current: BrowserSettings,
+}
+
+impl SettingsManager {
+    // --- Carga y persistencia ---
+
+    pub fn load(storage: &Storage) -> Self {
+        let current = storage
+            .get_setting(SETTING_BROWSER_CONFIG)
+            .ok()
+            .flatten()
+            .and_then(|json| serde_json::from_str::<BrowserSettings>(&json).ok())
+            .map(sanitize_settings)
+            .unwrap_or_default();
+
+        Self { current }
+    }
+
+    pub fn get(&self) -> &BrowserSettings {
+        &self.current
+    }
+
+    pub fn update(&mut self, storage: &Storage, next: BrowserSettings) -> BrowserSettings {
+        let sanitized = sanitize_settings(next);
+        if let Ok(json) = serde_json::to_string(&sanitized) {
+            let _ = storage.set_setting(SETTING_BROWSER_CONFIG, &json);
+        }
+        self.current = sanitized.clone();
+        sanitized
+    }
+
+    pub fn set_background_file(&mut self, storage: &Storage, path: String) -> BrowserSettings {
+        let lower = path.to_ascii_lowercase();
+        let mut next = self.current.clone();
+        next.newtab_bg_type = if lower.ends_with(".mp4") || lower.ends_with(".webm") {
+            crate::ipc::BackgroundMode::Video
+        } else {
+            crate::ipc::BackgroundMode::Image
+        };
+        next.newtab_bg_value = path;
+        self.update(storage, next)
+    }
+
+    pub fn set_file_manager_path(
+        &mut self,
+        storage: &Storage,
+        path: Option<String>,
+    ) -> BrowserSettings {
+        let mut next = self.current.clone();
+        next.file_manager_path = path;
+        self.update(storage, next)
+    }
+
+    // --- Geometría de layout ---
+
+    pub fn window_rects_physical(
+        &self,
+        size: tao::dpi::PhysicalSize<u32>,
+        scale: f64,
+    ) -> (PhysRect, PhysRect) {
+        compute_window_rects_physical(
+            self.current.layout_mode,
+            self.current.sidebar_collapsed,
+            self.current.show_bookmarks_bar,
+            size.width,
+            size.height,
+            scale,
+        )
+    }
+
+    pub fn chrome_rect(&self, width: f64, height: f64) -> Rect {
+        let extra = self.bookmarks_bar_extra();
+        match self.current.layout_mode {
+            UiLayoutMode::TopBar => Rect {
+                position: LogicalPosition::new(0.0, 0.0).into(),
+                size: LogicalSize::new(width.max(1.0), TOP_BAR_HEIGHT + extra).into(),
+            },
+            UiLayoutMode::CompactTop => Rect {
+                position: LogicalPosition::new(0.0, 0.0).into(),
+                size: LogicalSize::new(width.max(1.0), COMPACT_TOP_HEIGHT + extra).into(),
+            },
+            UiLayoutMode::SidebarLeft => {
+                let sw = self.sidebar_width();
+                Rect {
+                    position: LogicalPosition::new(0.0, 0.0).into(),
+                    size: LogicalSize::new(sw, height.max(1.0)).into(),
+                }
+            }
+        }
+    }
+
+    pub fn content_area(&self, width: f64, height: f64) -> (f64, f64, f64, f64) {
+        let extra = self.bookmarks_bar_extra();
+        match self.current.layout_mode {
+            UiLayoutMode::TopBar => {
+                let top = TOP_BAR_HEIGHT + extra;
+                (0.0, top, width.max(1.0), (height - top).max(0.0))
+            }
+            UiLayoutMode::CompactTop => {
+                let top = COMPACT_TOP_HEIGHT + extra;
+                (0.0, top, width.max(1.0), (height - top).max(0.0))
+            }
+            UiLayoutMode::SidebarLeft => {
+                let sw = self.sidebar_width();
+                (sw, 0.0, (width - sw).max(0.0), height.max(1.0))
+            }
+        }
+    }
+
+    pub fn chrome_rect_physical(&self, size: tao::dpi::PhysicalSize<u32>, scale: f64) -> Rect {
+        self.window_rects_physical(size, scale).0.to_wry_rect()
+    }
+
+    pub fn content_area_physical(
+        &self,
+        size: tao::dpi::PhysicalSize<u32>,
+        scale: f64,
+    ) -> (f64, f64, f64, f64) {
+        let content = self.window_rects_physical(size, scale).1;
+        (
+            content.x as f64,
+            content.y as f64,
+            content.width as f64,
+            content.height as f64,
+        )
+    }
+
+    pub fn bookmarks_bar_extra(&self) -> f64 {
+        if self.current.show_bookmarks_bar
+            && !matches!(self.current.layout_mode, UiLayoutMode::SidebarLeft)
+        {
+            BOOKMARKS_BAR_HEIGHT
+        } else {
+            0.0
+        }
+    }
+
+    fn sidebar_width(&self) -> f64 {
+        if self.current.sidebar_collapsed {
+            SIDEBAR_COLLAPSED_WIDTH
+        } else {
+            SIDEBAR_EXPANDED_WIDTH
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PhysRect {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl PhysRect {
+    pub fn to_wry_rect(self) -> Rect {
+        Rect {
+            position: PhysicalPosition::new(self.x, self.y).into(),
+            size: PhysicalSize::new(self.width, self.height).into(),
+        }
+    }
+}
+
+pub fn compute_window_rects_physical(
+    layout_mode: UiLayoutMode,
+    sidebar_collapsed: bool,
+    show_bookmarks_bar: bool,
+    client_w: u32,
+    client_h: u32,
+    scale: f64,
+) -> (PhysRect, PhysRect) {
+    let w = client_w.max(1);
+    let h = client_h.max(1);
+    let s = if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    };
+    let extra = if show_bookmarks_bar && !matches!(layout_mode, UiLayoutMode::SidebarLeft) {
+        BOOKMARKS_BAR_HEIGHT
+    } else {
+        0.0
+    };
+
+    match layout_mode {
+        UiLayoutMode::TopBar => {
+            let bar_h = (((TOP_BAR_HEIGHT + extra) * s).round().max(1.0) as u32).min(h);
+            (
+                PhysRect {
+                    x: 0,
+                    y: 0,
+                    width: w,
+                    height: bar_h,
+                },
+                PhysRect {
+                    x: 0,
+                    y: bar_h as i32,
+                    width: w,
+                    height: h.saturating_sub(bar_h),
+                },
+            )
+        }
+        UiLayoutMode::CompactTop => {
+            let bar_h = (((COMPACT_TOP_HEIGHT + extra) * s).round().max(1.0) as u32).min(h);
+            (
+                PhysRect {
+                    x: 0,
+                    y: 0,
+                    width: w,
+                    height: bar_h,
+                },
+                PhysRect {
+                    x: 0,
+                    y: bar_h as i32,
+                    width: w,
+                    height: h.saturating_sub(bar_h),
+                },
+            )
+        }
+        UiLayoutMode::SidebarLeft => {
+            let side = if sidebar_collapsed {
+                SIDEBAR_COLLAPSED_WIDTH
+            } else {
+                SIDEBAR_EXPANDED_WIDTH
+            };
+            let bar_w = ((side * s).round().max(1.0) as u32).min(w);
+            (
+                PhysRect {
+                    x: 0,
+                    y: 0,
+                    width: bar_w,
+                    height: h,
+                },
+                PhysRect {
+                    x: bar_w as i32,
+                    y: 0,
+                    width: w.saturating_sub(bar_w),
+                    height: h,
+                },
+            )
+        }
+    }
+}
+
+pub fn sanitize_settings(mut settings: BrowserSettings) -> BrowserSettings {
+    if !settings.glass_opacity.is_finite() {
+        settings.glass_opacity = 0.30;
+    }
+    settings.glass_opacity = settings.glass_opacity.clamp(0.0, 1.0);
+    settings.glass_blur_px = settings.glass_blur_px.min(32);
+    settings.tiling_gap_px = settings.tiling_gap_px.min(16);
+    if settings.accent_color.trim().is_empty() {
+        settings.accent_color = "#8ab4f8".to_string();
+    }
+    if settings.surface_color.trim().is_empty() {
+        settings.surface_color = "#14161c".to_string();
+    }
+    settings.file_manager_path = settings
+        .file_manager_path
+        .map(|p| p.trim().to_string())
+        .filter(|p| !p.is_empty());
+    settings
+}
+
+// --- Pruebas unitarias de configuración y layout ---
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clamps_glass_parameters() {
+        let settings = BrowserSettings {
+            glass_opacity: 2.5,
+            glass_blur_px: 99,
+            ..Default::default()
+        };
+        let clean = sanitize_settings(settings);
+        assert_eq!(clean.glass_opacity, 1.0);
+        assert_eq!(clean.glass_blur_px, 32);
+    }
+
+    #[test]
+    fn computes_content_area_for_all_layouts() {
+        let mut manager = SettingsManager {
+            current: BrowserSettings::default(),
+        };
+        assert_eq!(
+            manager.content_area(1280.0, 800.0),
+            (0.0, 78.0, 1280.0, 722.0)
+        );
+
+        manager.current.layout_mode = UiLayoutMode::CompactTop;
+        assert_eq!(
+            manager.content_area(1280.0, 800.0),
+            (0.0, 44.0, 1280.0, 756.0)
+        );
+
+        manager.current.layout_mode = UiLayoutMode::SidebarLeft;
+        manager.current.sidebar_collapsed = false;
+        assert_eq!(
+            manager.content_area(1280.0, 800.0),
+            (240.0, 0.0, 1040.0, 800.0)
+        );
+
+        manager.current.sidebar_collapsed = true;
+        assert_eq!(
+            manager.content_area(1280.0, 800.0),
+            (56.0, 0.0, 1224.0, 800.0)
+        );
+
+        manager.current.show_bookmarks_bar = true;
+        assert_eq!(
+            manager.content_area(1280.0, 800.0),
+            (56.0, 0.0, 1224.0, 800.0)
+        );
+
+        manager.current.layout_mode = UiLayoutMode::TopBar;
+        assert_eq!(
+            manager.content_area(1280.0, 800.0),
+            (0.0, 108.0, 1280.0, 692.0)
+        );
+
+        manager.current.layout_mode = UiLayoutMode::CompactTop;
+        assert_eq!(
+            manager.content_area(1280.0, 800.0),
+            (0.0, 74.0, 1280.0, 726.0)
+        );
+    }
+}

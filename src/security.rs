@@ -1,0 +1,639 @@
+// --- Blindaje de seguridad, aislamiento IPC y anti-escaneo LAN ---
+
+use std::collections::HashMap;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::sync::{Arc, RwLock};
+
+use crate::adblock_engine::extract_domain;
+use crate::ipc::{SecurityExceptionEntry, UiCommand, UnsafeExceptionKind, WebViewSource};
+use crate::storage::Storage;
+
+// --- Caché de excepciones por host (sesión + SQLite) ---
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ExceptionFlags {
+    pub allow_http: bool,
+    pub allow_invalid_cert: bool,
+}
+
+impl ExceptionFlags {
+    fn allows(self, kind: UnsafeExceptionKind) -> bool {
+        match kind {
+            UnsafeExceptionKind::Http => self.allow_http,
+            UnsafeExceptionKind::InvalidCert => self.allow_invalid_cert,
+        }
+    }
+
+    fn grant(&mut self, kind: UnsafeExceptionKind) {
+        match kind {
+            UnsafeExceptionKind::Http => self.allow_http = true,
+            UnsafeExceptionKind::InvalidCert => self.allow_invalid_cert = true,
+        }
+    }
+}
+
+#[derive(Default)]
+struct ExceptionsCache {
+    session_exceptions: HashMap<String, ExceptionFlags>,
+    persistent_exceptions: HashMap<String, ExceptionFlags>,
+}
+
+#[derive(Clone, Default)]
+pub struct SecurityExceptions {
+    cache: Arc<RwLock<ExceptionsCache>>,
+}
+
+impl SecurityExceptions {
+    pub fn load(storage: &Storage) -> Self {
+        let mut persistent = HashMap::new();
+        if let Ok(entries) = storage.list_security_exceptions() {
+            for entry in entries {
+                persistent.insert(
+                    entry.host.trim().to_ascii_lowercase(),
+                    ExceptionFlags {
+                        allow_http: entry.allow_http,
+                        allow_invalid_cert: entry.allow_invalid_cert,
+                    },
+                );
+            }
+        }
+        Self {
+            cache: Arc::new(RwLock::new(ExceptionsCache {
+                session_exceptions: HashMap::new(),
+                persistent_exceptions: persistent,
+            })),
+        }
+    }
+
+    pub fn is_host_allowed(&self, raw_host: &str, kind: UnsafeExceptionKind) -> bool {
+        let host = raw_host.trim().to_ascii_lowercase();
+        if host.is_empty() {
+            return false;
+        }
+        let Ok(guard) = self.cache.read() else {
+            return false;
+        };
+        if let Some(flags) = guard.session_exceptions.get(&host)
+            && flags.allows(kind)
+        {
+            return true;
+        }
+        guard
+            .persistent_exceptions
+            .get(&host)
+            .map(|flags| flags.allows(kind))
+            .unwrap_or(false)
+    }
+
+    pub fn allow_host(
+        &self,
+        storage: &Storage,
+        raw_host: &str,
+        kind: UnsafeExceptionKind,
+        remember: bool,
+    ) {
+        let host = raw_host.trim().to_ascii_lowercase();
+        if host.is_empty() {
+            return;
+        }
+        if remember {
+            let _ = storage.upsert_security_exception(&host, kind);
+        }
+        if let Ok(mut guard) = self.cache.write() {
+            if remember {
+                guard
+                    .persistent_exceptions
+                    .entry(host)
+                    .or_default()
+                    .grant(kind);
+            } else {
+                guard
+                    .session_exceptions
+                    .entry(host)
+                    .or_default()
+                    .grant(kind);
+            }
+        }
+    }
+
+    pub fn revoke_host(&self, storage: &Storage, raw_host: &str) {
+        let host = raw_host.trim().to_ascii_lowercase();
+        if host.is_empty() {
+            return;
+        }
+        let _ = storage.revoke_security_exception(&host);
+        if let Ok(mut guard) = self.cache.write() {
+            guard.session_exceptions.remove(&host);
+            guard.persistent_exceptions.remove(&host);
+        }
+    }
+
+    pub fn list_persistent(&self, storage: &Storage) -> Vec<SecurityExceptionEntry> {
+        storage.list_security_exceptions().unwrap_or_default()
+    }
+}
+
+const DANGEROUS_EXTENSIONS: &[&str] = &[".exe", ".msi", ".bat", ".cmd", ".ps1", ".vbs", ".scr"];
+
+// --- Detección de hosts y rangos IP locales / privados ---
+
+pub fn is_local_host(raw_host: &str) -> bool {
+    let cleaned = raw_host
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_ascii_lowercase();
+    if cleaned.is_empty() {
+        return false;
+    }
+    if cleaned == "localhost" || cleaned.ends_with(".localhost") || cleaned == "0.0.0.0" {
+        return true;
+    }
+    if let Ok(ip) = cleaned.parse::<IpAddr>() {
+        return is_private_or_local_ip(ip);
+    }
+    false
+}
+
+pub fn is_private_or_local_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => is_private_ipv4(v4),
+        IpAddr::V6(v6) => is_private_ipv6(v6),
+    }
+}
+
+fn is_private_ipv4(ip: Ipv4Addr) -> bool {
+    let [a, b, _, _] = ip.octets();
+    a == 0
+        || a == 10
+        || a == 127
+        || (a == 169 && b == 254)
+        || (a == 172 && (16..=31).contains(&b))
+        || (a == 192 && b == 168)
+}
+
+fn is_private_ipv6(ip: Ipv6Addr) -> bool {
+    if ip.is_loopback() || ip.is_unspecified() {
+        return true;
+    }
+    let segments = ip.segments();
+    (segments[0] & 0xfe00) == 0xfc00 || (segments[0] & 0xffc0) == 0xfe80
+}
+
+pub fn is_internal_app_url(url: &str) -> bool {
+    let lower = url.trim().to_ascii_lowercase();
+    lower.starts_with("app://") || lower.starts_with("http://app.localhost")
+}
+
+pub fn is_local_url(url: &str) -> bool {
+    let lower = url.trim().to_ascii_lowercase();
+    if is_internal_app_url(&lower) {
+        return true;
+    }
+    let host = extract_domain(&lower);
+    is_local_host(&host)
+}
+
+pub fn should_block_local_scan(request_url: &str, source_url: &str, enabled: bool) -> bool {
+    if !enabled {
+        return false;
+    }
+    let req_lower = request_url.trim().to_ascii_lowercase();
+    let is_network_req = req_lower.starts_with("http://")
+        || req_lower.starts_with("https://")
+        || req_lower.starts_with("ws://")
+        || req_lower.starts_with("wss://");
+    if !is_network_req || is_internal_app_url(&req_lower) {
+        return false;
+    }
+    let src_lower = source_url.trim().to_ascii_lowercase();
+    if is_internal_app_url(&src_lower)
+        || (!src_lower.starts_with("http://") && !src_lower.starts_with("https://"))
+    {
+        return false;
+    }
+    let src_host = extract_domain(&src_lower);
+    if is_local_host(&src_host) {
+        return false;
+    }
+    let req_host = extract_domain(&req_lower);
+    is_local_host(&req_host)
+}
+
+// --- Lista blanca de protocolos y HTTPS-Only ---
+
+pub fn is_allowed_navigation_scheme(url: &str) -> bool {
+    let lower = url.trim().to_ascii_lowercase();
+    lower.starts_with("https://")
+        || lower.starts_with("http://")
+        || lower.starts_with("app://")
+        || lower == "about:blank"
+        || lower.starts_with("blob:")
+}
+
+pub fn upgrade_to_https_if_needed(url: &str, https_only_mode: bool) -> Option<String> {
+    if !https_only_mode {
+        return None;
+    }
+    let trimmed = url.trim();
+    if trimmed.len() < 7 || !trimmed[..7].eq_ignore_ascii_case("http://") {
+        return None;
+    }
+    if is_internal_app_url(trimmed) {
+        return None;
+    }
+    let host = extract_domain(trimmed);
+    if host.is_empty() || is_local_host(&host) {
+        return None;
+    }
+    Some(format!("https://{}", &trimmed[7..]))
+}
+
+// --- Aislamiento estricto de IPC por origen ---
+
+pub fn is_privileged_command(command: &UiCommand) -> bool {
+    matches!(
+        command,
+        UiCommand::RevealPassword { .. }
+            | UiCommand::ListPasswords
+            | UiCommand::SavePassword { .. }
+            | UiCommand::DeletePassword { .. }
+            | UiCommand::OpenDownloadedFile { .. }
+            | UiCommand::ConfirmOpenDownloadedFile { .. }
+            | UiCommand::ShowDownloadInFolder { .. }
+            | UiCommand::ClearBrowsingData { .. }
+            | UiCommand::ClearHistory { .. }
+            | UiCommand::DeleteHistoryItem { .. }
+            | UiCommand::UpdateSettings { .. }
+            | UiCommand::PickBackgroundFile
+            | UiCommand::InstallCrx { .. }
+            | UiCommand::ConfirmInstallAddon { .. }
+            | UiCommand::CancelInstallAddon { .. }
+            | UiCommand::ToggleAdblock { .. }
+            | UiCommand::ToggleAdblockGlobal
+            | UiCommand::ToggleAdblockSite { .. }
+            | UiCommand::ToggleAddon { .. }
+            | UiCommand::DeleteAddon { .. }
+            | UiCommand::UpdateAdblockLists
+            | UiCommand::ImportChromeBookmarks
+            | UiCommand::HibernateTab { .. }
+            | UiCommand::HibernateAllInactive
+            | UiCommand::AllowUnsafeHost { .. }
+            | UiCommand::ListSecurityExceptions
+            | UiCommand::RevokeSecurityException { .. }
+    )
+}
+
+pub fn is_privileged_tab_url(url: &str) -> bool {
+    let lower = url.trim().to_ascii_lowercase();
+    let base = lower.split(['?', '#']).next().unwrap_or(&lower);
+    matches!(
+        base,
+        "app://settings"
+            | "app://settings/"
+            | "app://newtab"
+            | "app://newtab/"
+            | "app://unsafe-warning"
+            | "app://unsafe-warning/"
+            | "http://app.localhost/settings"
+            | "http://app.localhost/settings/"
+            | "http://app.localhost/newtab"
+            | "http://app.localhost/newtab/"
+            | "http://app.localhost/unsafe-warning"
+            | "http://app.localhost/unsafe-warning/"
+    )
+}
+
+pub fn is_command_allowed_from_origin(
+    source: WebViewSource,
+    tab_url: Option<&str>,
+    command: &UiCommand,
+) -> bool {
+    match source {
+        WebViewSource::ChromeUi | WebViewSource::AddonsPanel => true,
+        WebViewSource::Tab(_) => {
+            if tab_url.map(is_privileged_tab_url).unwrap_or(false) {
+                return true;
+            }
+            if is_privileged_command(command) {
+                return false;
+            }
+            matches!(
+                command,
+                UiCommand::NewTab { .. }
+                    | UiCommand::CloseTab { .. }
+                    | UiCommand::Reload
+                    | UiCommand::HardReload
+                    | UiCommand::StopLoading
+                    | UiCommand::Back
+                    | UiCommand::Forward
+                    | UiCommand::ReopenClosedTab
+                    | UiCommand::Shortcut { .. }
+                    | UiCommand::SetZoom { .. }
+                    | UiCommand::ResetZoom
+                    | UiCommand::SetGmValue { .. }
+                    | UiCommand::SplitTab { .. }
+                    | UiCommand::ExitSplit
+                    | UiCommand::SetSplitRatio { .. }
+                    | UiCommand::TileAttachTab { .. }
+                    | UiCommand::TileGrid2x2
+                    | UiCommand::NewIncognitoWindow
+                    | UiCommand::ToggleDevTools
+                    | UiCommand::ToggleAlwaysOnTop
+                    | UiCommand::ToggleBookmarksBar
+                    | UiCommand::OpenResourceMonitor
+                    | UiCommand::Navigate { .. }
+            )
+        }
+    }
+}
+
+// --- Validación de descargas y argumentos WebView2 ---
+
+pub fn is_dangerous_download(name_or_path: &str) -> bool {
+    let lower = name_or_path.trim().to_ascii_lowercase();
+    DANGEROUS_EXTENSIONS.iter().any(|ext| lower.ends_with(ext))
+}
+
+pub fn build_windows_browser_args(
+    existing: Option<String>,
+    webrtc_ip_protection: bool,
+) -> Option<String> {
+    let mut parts = Vec::new();
+    if let Some(prev) = existing {
+        let trimmed = prev.trim();
+        if !trimmed.is_empty() {
+            parts.push(trimmed.to_string());
+        }
+    }
+    if webrtc_ip_protection {
+        parts.push("--force-webrtc-ip-handling-policy=default_public_interface_only".to_string());
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join(" "))
+    }
+}
+
+// --- Pantalla interna de advertencia phishing / malware ---
+
+pub fn encode_blocked_url_query(url: &str) -> String {
+    let mut out = String::with_capacity(url.len());
+    for byte in url.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+pub fn blocked_page_html(raw_url: &str) -> String {
+    let escaped = escape_html(raw_url);
+    format!(
+        r#"<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8" />
+<title>Sitio bloqueado — NavIto</title>
+<style>
+  * {{ box-sizing: border-box; margin: 0; padding: 0; }}
+  body {{
+    min-height: 100vh;
+    display: grid;
+    place-items: center;
+    background: radial-gradient(circle at 50% 20%, rgba(225, 29, 72, 0.16), transparent 45%), #0f1117;
+    color: #f3f5fa;
+    font-family: "Segoe UI Variable", system-ui, sans-serif;
+    padding: 24px;
+  }}
+  .card {{
+    max-width: 520px;
+    width: 100%;
+    padding: 28px 32px;
+    border-radius: 16px;
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid rgba(244, 63, 94, 0.38);
+    box-shadow: 0 18px 48px rgba(0, 0, 0, 0.45);
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }}
+  h1 {{ font-size: 20px; color: #fda4af; }}
+  p {{ font-size: 13.5px; line-height: 1.5; color: #cbd5e1; }}
+  .url {{
+    padding: 8px 12px;
+    border-radius: 8px;
+    background: rgba(0, 0, 0, 0.35);
+    font-family: ui-monospace, Consolas, monospace;
+    font-size: 12px;
+    color: #fecdd3;
+    word-break: break-all;
+  }}
+  button {{
+    align-self: flex-start;
+    margin-top: 6px;
+    height: 36px;
+    padding: 0 18px;
+    border: none;
+    border-radius: 10px;
+    background: #8ab4f8;
+    color: #0f1117;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+  }}
+  button:hover {{ filter: brightness(1.08); }}
+</style>
+</head>
+<body>
+  <main class="card">
+    <h1>Sitio peligroso bloqueado</h1>
+    <p>NavIto ha detenido esta navegación porque el dominio coincide con listas de phishing o malware conocidas.</p>
+    <div class="url">{escaped}</div>
+    <button type="button" onclick="window.ipc && window.ipc.postMessage(JSON.stringify({{type:'Navigate',url:'app://newtab'}}))">Volver a lugar seguro</button>
+  </main>
+</body>
+</html>"#
+    )
+}
+
+fn escape_html(value: &str) -> String {
+    value
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
+}
+
+// --- Pruebas unitarias de seguridad ---
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detects_private_and_local_hosts() {
+        assert!(is_local_host("localhost"));
+        assert!(is_local_host("api.localhost"));
+        assert!(is_local_host("127.0.0.1"));
+        assert!(is_local_host("10.20.30.40"));
+        assert!(is_local_host("172.16.0.5"));
+        assert!(is_local_host("172.31.255.254"));
+        assert!(is_local_host("192.168.1.1"));
+        assert!(is_local_host("169.254.10.2"));
+        assert!(is_local_host("0.0.0.0"));
+        assert!(is_local_host("::1"));
+        assert!(!is_local_host("172.32.0.1"));
+        assert!(!is_local_host("8.8.8.8"));
+        assert!(!is_local_host("github.com"));
+    }
+
+    #[test]
+    fn blocks_local_network_scan_from_public_origins_only() {
+        assert!(should_block_local_scan(
+            "http://192.168.1.1/status",
+            "https://evil.example.com",
+            true
+        ));
+        assert!(should_block_local_scan(
+            "ws://127.0.0.1:9222/devtools",
+            "https://tracker.example",
+            true
+        ));
+        assert!(!should_block_local_scan(
+            "http://127.0.0.1:3000/api",
+            "http://localhost:3000",
+            true
+        ));
+        assert!(!should_block_local_scan(
+            "http://192.168.1.1/status",
+            "https://evil.example.com",
+            false
+        ));
+    }
+
+    #[test]
+    fn filters_ipc_commands_by_origin() {
+        let reveal = UiCommand::RevealPassword { id: 1 };
+        let clear = UiCommand::ClearBrowsingData {
+            cache: true,
+            cookies: true,
+            history: true,
+        };
+        let reload = UiCommand::Reload;
+        assert!(is_command_allowed_from_origin(
+            WebViewSource::ChromeUi,
+            None,
+            &reveal
+        ));
+        assert!(is_command_allowed_from_origin(
+            WebViewSource::Tab(1),
+            Some("app://settings"),
+            &reveal
+        ));
+        assert!(!is_command_allowed_from_origin(
+            WebViewSource::Tab(2),
+            Some("https://example.com"),
+            &reveal
+        ));
+        assert!(!is_command_allowed_from_origin(
+            WebViewSource::Tab(2),
+            Some("https://example.com"),
+            &clear
+        ));
+        assert!(is_command_allowed_from_origin(
+            WebViewSource::Tab(2),
+            Some("https://example.com"),
+            &reload
+        ));
+    }
+
+    #[test]
+    fn enforces_protocol_whitelist_and_https_upgrade() {
+        assert!(is_allowed_navigation_scheme("https://example.com"));
+        assert!(is_allowed_navigation_scheme("http://localhost:8080"));
+        assert!(is_allowed_navigation_scheme("app://newtab"));
+        assert!(is_allowed_navigation_scheme("about:blank"));
+        assert!(is_allowed_navigation_scheme("blob:https://example.com/1"));
+        assert!(!is_allowed_navigation_scheme("file:///C:/Windows/System32"));
+        assert!(!is_allowed_navigation_scheme("javascript:alert(1)"));
+        assert!(!is_allowed_navigation_scheme("ms-settings:privacy"));
+        assert_eq!(
+            upgrade_to_https_if_needed("http://example.com/a", true),
+            Some("https://example.com/a".to_string())
+        );
+        assert_eq!(
+            upgrade_to_https_if_needed("http://192.168.1.10/admin", true),
+            None
+        );
+        assert_eq!(
+            upgrade_to_https_if_needed("http://localhost:3000", true),
+            None
+        );
+    }
+
+    #[test]
+    fn flags_dangerous_downloads_and_webrtc_args() {
+        assert!(is_dangerous_download("setup.EXE"));
+        assert!(is_dangerous_download("script.ps1"));
+        assert!(!is_dangerous_download("report.pdf"));
+        let args =
+            build_windows_browser_args(Some("--load-extension=foo".to_string()), true).unwrap();
+        assert!(args.contains("--load-extension=foo"));
+        assert!(args.contains("--force-webrtc-ip-handling-policy=default_public_interface_only"));
+    }
+
+    #[test]
+    fn manages_session_and_sqlite_security_exceptions() {
+        let storage = Storage::open_in_memory().unwrap();
+        let manager = SecurityExceptions::load(&storage);
+
+        assert!(!manager.is_host_allowed("nas.example.com", UnsafeExceptionKind::Http));
+        manager.allow_host(
+            &storage,
+            "nas.example.com",
+            UnsafeExceptionKind::Http,
+            false,
+        );
+        assert!(manager.is_host_allowed("nas.example.com", UnsafeExceptionKind::Http));
+        assert!(storage.list_security_exceptions().unwrap().is_empty());
+
+        manager.allow_host(
+            &storage,
+            "homelab.internal",
+            UnsafeExceptionKind::InvalidCert,
+            true,
+        );
+        let reloaded = SecurityExceptions::load(&storage);
+        assert!(reloaded.is_host_allowed("homelab.internal", UnsafeExceptionKind::InvalidCert));
+        assert!(!reloaded.is_host_allowed("nas.example.com", UnsafeExceptionKind::Http));
+
+        reloaded.revoke_host(&storage, "homelab.internal");
+        assert!(!reloaded.is_host_allowed("homelab.internal", UnsafeExceptionKind::InvalidCert));
+        assert!(storage.list_security_exceptions().unwrap().is_empty());
+    }
+
+    #[test]
+    fn restricts_allow_unsafe_host_to_privileged_origins() {
+        let cmd = UiCommand::AllowUnsafeHost {
+            host: "example.com".to_string(),
+            target_url: "http://example.com".to_string(),
+            kind: UnsafeExceptionKind::Http,
+            remember: true,
+        };
+        assert!(is_command_allowed_from_origin(
+            WebViewSource::Tab(1),
+            Some("app://unsafe-warning?reason=http"),
+            &cmd
+        ));
+        assert!(!is_command_allowed_from_origin(
+            WebViewSource::Tab(2),
+            Some("https://evil.example"),
+            &cmd
+        ));
+    }
+}

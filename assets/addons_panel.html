@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Hub de Tiendas y Addons</title>
+  <link rel="stylesheet" href="/addons_panel.css" />
+</head>
+<body data-mode="hub">
+  <section id="hub-view" class="glass panel-card">
+    <header class="panel-header">
+      <div class="header-title">
+        <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M11.5 3.5a2 2 0 1 1 2 2H16a1 1 0 0 1 1 1v3a2 2 0 1 0 0 4v2.5a1 1 0 0 1-1 1h-3a2 2 0 1 0-4 0H6a1 1 0 0 1-1-1v-2.5a2 2 0 1 1 0-4V6.5a1 1 0 0 1 1-1h2.5a2 2 0 0 1 3-2z" />
+        </svg>
+        <h1>Addons</h1>
+      </div>
+      <div class="header-actions">
+        <label class="adblock-toggle" title="Bloqueador nativo adblock-rust">
+          <span class="adblock-label">Adblock</span>
+          <input id="adblock-checkbox" type="checkbox" checked />
+          <span class="switch-track"><span class="switch-thumb"></span></span>
+        </label>
+        <button id="btn-panel-close" class="icon-close" type="button" title="Cerrar (Esc)" aria-label="Cerrar">
+          <svg viewBox="0 0 12 12" width="11" height="11" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
+            <path d="M2.5 2.5l7 7M9.5 2.5l-7 7" />
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <div class="section">
+      <span class="section-label">Tiendas compatibles</span>
+      <div id="stores-grid" class="stores-grid">
+        <button class="store-btn" type="button" data-url="https://greasyfork.org">
+          <span class="store-icon gf">
+            <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M6 4v5a3 3 0 0 0 6 0V4M9 4v12M14.5 6.5c0 2.2-.8 3.5-2 4.5v5" />
+            </svg>
+          </span>
+          <span>Greasy Fork</span>
+        </button>
+        <button class="store-btn" type="button" data-url="https://openuserjs.org">
+          <span class="store-icon oujs">
+            <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M7 6L3.5 10 7 14M13 6l3.5 4L13 14M11 4.5l-2 11" />
+            </svg>
+          </span>
+          <span>OpenUserJS</span>
+        </button>
+        <button class="store-btn" type="button" data-url="https://userstyles.world">
+          <span class="store-icon usw">
+            <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M10 3a7 7 0 1 0 0 14h1.3a1.7 1.7 0 0 0 1.2-2.9l-.6-.6a1.5 1.5 0 0 1 1.1-2.5H15a2 2 0 0 0 2-2A6 6 0 0 0 10 3z" />
+              <circle cx="7.2" cy="9" r="0.8" fill="currentColor" />
+              <circle cx="10" cy="6.6" r="0.8" fill="currentColor" />
+            </svg>
+          </span>
+          <span>UserStyles.world</span>
+        </button>
+        <button id="btn-store-edge" class="store-btn hidden" type="button" data-url="https://microsoftedge.microsoft.com/addons">
+          <span class="store-icon edge">
+            <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="4" y="4" width="12" height="12" rx="3" />
+              <path d="M8 10h4M10 8v4" />
+            </svg>
+          </span>
+          <span>Edge Add-ons</span>
+        </button>
+      </div>
+    </div>
+
+    <form id="crx-form" class="crx-row hidden">
+      <input id="crx-input" type="text" autocomplete="off" spellcheck="false" placeholder="ID o URL CRX (Chrome / Edge)" />
+      <button class="btn-mini" type="submit">Instalar</button>
+    </form>
+
+    <div class="section list-section">
+      <div class="section-head">
+        <span class="section-label">Instalados</span>
+        <span id="addons-count" class="count-badge">0</span>
+      </div>
+      <ul id="addons-list" class="addons-list"></ul>
+    </div>
+
+    <div id="panel-toast" class="toast hidden"></div>
+  </section>
+
+  <section id="prompt-view" class="glass prompt-card hidden" role="dialog" aria-modal="true" aria-label="Confirmar instalación de addon">
+    <div class="prompt-head">
+      <span id="prompt-kind" class="kind-pill">Userscript</span>
+      <span id="prompt-version" class="prompt-version">v1.0.0</span>
+    </div>
+    <h2 id="prompt-name" class="prompt-name">Addon</h2>
+    <p id="prompt-desc" class="prompt-desc"></p>
+    <div class="prompt-domains">
+      <span class="section-label">Dominios donde actuará (@match)</span>
+      <div id="prompt-matches" class="matches-list"></div>
+    </div>
+    <div class="prompt-actions">
+      <button id="btn-prompt-cancel" class="btn-secondary" type="button">Cancelar</button>
+      <button id="btn-prompt-install" class="btn-primary" type="button">Instalar</button>
+    </div>
+  </section>
+
+  <section id="shield-view" class="glass shield-card hidden" role="dialog" aria-modal="true" aria-label="Escudo bloqueador">
+    <header class="panel-header">
+      <div class="header-title">
+        <span id="shield-head-icon" class="shield-head-icon active">
+          <svg viewBox="0 0 18 18" width="16" height="16" fill="currentColor" fill-opacity="0.24" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round">
+            <path d="M9 1.8L3.2 4.1v4.4c0 3.7 2.4 6.8 5.8 7.8 3.4-1 5.8-4.1 5.8-7.8V4.1L9 1.8z" />
+          </svg>
+        </span>
+        <h1>Escudo NavIto</h1>
+      </div>
+      <button id="btn-shield-close" class="icon-close" type="button" title="Cerrar (Esc)" aria-label="Cerrar">
+        <svg viewBox="0 0 12 12" width="11" height="11" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
+          <path d="M2.5 2.5l7 7M9.5 2.5l-7 7" />
+        </svg>
+      </button>
+    </header>
+
+    <div class="shield-summary">
+      <div class="shield-domain-block">
+        <span class="section-label">Sitio actual</span>
+        <span id="shield-domain" class="shield-domain">Página interna</span>
+      </div>
+      <div class="shield-count-block">
+        <span id="shield-count" class="shield-count">0</span>
+        <span class="shield-count-label">bloqueados</span>
+      </div>
+    </div>
+
+    <div class="shield-toggles">
+      <label class="shield-row">
+        <span>Escudo en este sitio</span>
+        <input id="shield-site-toggle" type="checkbox" checked />
+        <span class="switch-track"><span class="switch-thumb"></span></span>
+      </label>
+      <label class="shield-row">
+        <span>Protección global</span>
+        <input id="shield-global-toggle" type="checkbox" checked />
+        <span class="switch-track"><span class="switch-thumb"></span></span>
+      </label>
+    </div>
+
+    <div class="shield-footer">
+      <button id="btn-update-lists" class="btn-update-lists" type="button">Actualizar listas</button>
+      <span id="shield-update-status" class="shield-update-status hidden"></span>
+    </div>
+  </section>
+
+  <script src="/addons_panel.js"></script>
+</body>
+</html>

@@ -1,0 +1,1469 @@
+// --- Identificadores y tipos compartidos ---
+
+use serde::{Deserialize, Serialize};
+use tao::window::WindowId;
+
+pub type TabId = u64;
+pub type DownloadId = u64;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WebViewSource {
+    ChromeUi,
+    AddonsPanel,
+    Tab(TabId),
+}
+
+#[derive(Debug, Clone)]
+pub enum AppEvent {
+    Ipc {
+        source: WebViewSource,
+        message: String,
+    },
+    ChromeReady,
+    TabUrlChanged {
+        tab_id: TabId,
+        url: String,
+        finished: bool,
+    },
+    TabTitleChanged {
+        tab_id: TabId,
+        title: String,
+    },
+    AddonFetched {
+        addon: AddonMetadata,
+        content: String,
+    },
+    AddonError {
+        source_url: String,
+        error: String,
+    },
+    CrxInstalled {
+        id: String,
+        path: String,
+    },
+    ResourceBlocked {
+        tab_id: TabId,
+        domain: String,
+        blocked_count: u64,
+    },
+    AdblockListsUpdated {
+        ok: bool,
+        rules_count: usize,
+        error: Option<String>,
+    },
+    OpenUrlInTab {
+        url: String,
+        focus: bool,
+    },
+    FullscreenChanged {
+        tab_id: TabId,
+        fullscreen: bool,
+    },
+    DownloadStarted {
+        id: DownloadId,
+        url: String,
+        path: String,
+    },
+    DownloadCompleted {
+        id: DownloadId,
+        path: Option<String>,
+        success: bool,
+    },
+    PermissionRequested {
+        request_id: u64,
+        origin: String,
+        kind: PermissionKind,
+    },
+    TabAudioChanged {
+        tab_id: TabId,
+        is_playing: bool,
+        is_muted: bool,
+    },
+    TabFocused {
+        window_id: WindowId,
+        tab_id: TabId,
+    },
+    SetSplitRatio {
+        window_id: WindowId,
+        split_id: u64,
+        ratio: f32,
+        commit: bool,
+    },
+    SplitDragGuide {
+        window_id: WindowId,
+        rect: Option<crate::settings::PhysRect>,
+    },
+    BackgroundFilePicked {
+        path: String,
+    },
+    FileManagerPicked {
+        path: String,
+    },
+    BrowsingDataCleared {
+        ok: bool,
+        error: Option<String>,
+    },
+    ShortcutTriggered {
+        window_id: WindowId,
+        action: crate::shortcuts::ShortcutAction,
+    },
+    WindowDragEnded {
+        window_id: WindowId,
+    },
+    BeginNativeDrag {
+        window_id: WindowId,
+    },
+    DetachedIpc {
+        window_id: WindowId,
+        message: String,
+    },
+    DetachedReady {
+        window_id: WindowId,
+    },
+    DetachedUrlChanged {
+        window_id: WindowId,
+        tab_id: TabId,
+        url: String,
+        finished: bool,
+    },
+    DetachedTitleChanged {
+        window_id: WindowId,
+        tab_id: TabId,
+        title: String,
+    },
+    DetachedOpenUrlInTab {
+        window_id: WindowId,
+        url: String,
+        focus: bool,
+    },
+    ScheduleRecalculateBounds {
+        window_id: WindowId,
+    },
+    ReconcileLayout {
+        window_id: WindowId,
+        attempt: u8,
+        dpi_event: bool,
+    },
+    ExternalOpen {
+        url: Option<String>,
+    },
+    RedirectToUrl {
+        tab_id: TabId,
+        url: String,
+    },
+    HttpFallbackCheckResult {
+        tab_id: TabId,
+        original_url: String,
+        upgraded_url: String,
+        host: String,
+        https_ok: bool,
+    },
+}
+
+// --- Modelos serializables ---
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TabInfo {
+    pub id: TabId,
+    pub title: String,
+    pub url: String,
+    pub is_transparent: bool,
+    pub can_go_back: bool,
+    pub can_go_forward: bool,
+    #[serde(default)]
+    pub is_playing_audio: bool,
+    #[serde(default)]
+    pub is_muted: bool,
+    #[serde(default)]
+    pub pinned: bool,
+    #[serde(default)]
+    pub hibernated: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BookmarkItem {
+    pub id: i64,
+    pub url: String,
+    pub title: String,
+    pub folder: String,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum UnsafeExceptionKind {
+    Http,
+    InvalidCert,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SecurityExceptionEntry {
+    pub host: String,
+    pub allow_http: bool,
+    pub allow_invalid_cert: bool,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum TabResourceStatus {
+    Active,
+    Background,
+    Hibernated,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TabResourceInfo {
+    pub tab_id: TabId,
+    pub title: String,
+    pub url: String,
+    pub status: TabResourceStatus,
+    pub is_playing_audio: bool,
+    pub pinned: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SearchSource {
+    History,
+    Bookmark,
+    Shortcut,
+    WebSuggestion,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SearchResult {
+    pub title: String,
+    pub url: String,
+    pub source: SearchSource,
+    pub score: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Shortcut {
+    pub id: String,
+    pub title: String,
+    pub url: String,
+    pub icon: String,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AddonKind {
+    UserScript,
+    UserStyle,
+    Crx,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AddonMetadata {
+    pub id: String,
+    pub kind: AddonKind,
+    pub name: String,
+    pub version: String,
+    pub description: String,
+    pub match_patterns: Vec<String>,
+    pub source_url: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InstalledAddon {
+    pub id: String,
+    pub kind: AddonKind,
+    pub name: String,
+    pub version: String,
+    pub description: String,
+    pub match_patterns: Vec<String>,
+    pub source_url: String,
+    pub file_path: String,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum DownloadStatus {
+    InProgress,
+    Completed,
+    Failed,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DownloadInfo {
+    pub id: DownloadId,
+    pub name: String,
+    pub path: String,
+    pub url: String,
+    pub status: DownloadStatus,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "snake_case")]
+pub enum PermissionKind {
+    Microphone,
+    Camera,
+    Notifications,
+    ClipboardRead,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PermissionDecision {
+    Allow,
+    Deny,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum UiLayoutMode {
+    TopBar,
+    SidebarLeft,
+    CompactTop,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum BackgroundMode {
+    Acrylic,
+    Transparent,
+    Solid,
+    Gradient,
+    Image,
+    Video,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct BrowserSettings {
+    pub layout_mode: UiLayoutMode,
+    #[serde(default)]
+    pub sidebar_collapsed: bool,
+    pub accent_color: String,
+    pub surface_color: String,
+    pub glass_opacity: f64,
+    pub glass_blur_px: u32,
+    pub newtab_bg_type: BackgroundMode,
+    pub newtab_bg_value: String,
+    #[serde(default = "default_true")]
+    pub enable_tab_detach: bool,
+    #[serde(default = "default_true")]
+    pub enable_tiling: bool,
+    #[serde(default = "default_tiling_gap")]
+    pub tiling_gap_px: u32,
+    #[serde(default)]
+    pub show_bookmarks_bar: bool,
+    #[serde(default = "default_true")]
+    pub block_local_network_scan: bool,
+    #[serde(default = "default_true")]
+    pub https_only_mode: bool,
+    #[serde(default = "default_true")]
+    pub webrtc_ip_protection: bool,
+    #[serde(default)]
+    pub file_manager_path: Option<String>,
+}
+
+fn default_tiling_gap() -> u32 {
+    4
+}
+
+impl Default for BrowserSettings {
+    fn default() -> Self {
+        Self {
+            layout_mode: UiLayoutMode::TopBar,
+            sidebar_collapsed: false,
+            accent_color: "#8ab4f8".to_string(),
+            surface_color: "#14161c".to_string(),
+            glass_opacity: 0.30,
+            glass_blur_px: 14,
+            newtab_bg_type: BackgroundMode::Acrylic,
+            newtab_bg_value: String::new(),
+            enable_tab_detach: true,
+            enable_tiling: true,
+            tiling_gap_px: 0,
+            show_bookmarks_bar: false,
+            block_local_network_scan: true,
+            https_only_mode: true,
+            webrtc_ip_protection: true,
+            file_manager_path: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum DockZone {
+    Left,
+    Right,
+    Top,
+    Bottom,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HistoryEntry {
+    pub id: i64,
+    pub url: String,
+    pub title: String,
+    pub visit_count: i64,
+    pub last_visit: i64,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ClearRange {
+    LastHour,
+    Last24Hours,
+    Last7Days,
+    AllTime,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PasswordSummary {
+    pub id: i64,
+    pub origin: String,
+    pub username: String,
+    pub updated_at: i64,
+}
+
+// --- Comandos UI -> Rust ---
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type")]
+pub enum UiCommand {
+    NewTab {
+        #[serde(default)]
+        url: Option<String>,
+    },
+    SwitchTab {
+        id: TabId,
+    },
+    CloseTab {
+        id: TabId,
+    },
+    Navigate {
+        url: String,
+    },
+    Back,
+    Forward,
+    Reload,
+    HardReload,
+    StopLoading,
+    WindowMinimize,
+    WindowMaximize,
+    WindowClose,
+    WindowDrag,
+    SearchQuery {
+        query: String,
+    },
+    GetShortcuts,
+    SaveShortcuts {
+        shortcuts: Vec<Shortcut>,
+    },
+    ConfirmInstallAddon {
+        id: String,
+    },
+    CancelInstallAddon {
+        id: String,
+    },
+    ToggleAdblock {
+        #[serde(default)]
+        enabled: Option<bool>,
+    },
+    SetGmValue {
+        addon_id: String,
+        key: String,
+        value: String,
+    },
+    InstallCrx {
+        id: String,
+    },
+    ToggleAddonsPanel,
+    ToggleShieldsPanel,
+    CloseAddonsPanel,
+    GetAddons,
+    ToggleAddon {
+        id: String,
+        enabled: bool,
+    },
+    DeleteAddon {
+        id: String,
+    },
+    ToggleAdblockGlobal,
+    ToggleAdblockSite {
+        domain: String,
+    },
+    UpdateAdblockLists,
+    OpenDownloadedFile {
+        id: DownloadId,
+    },
+    ConfirmOpenDownloadedFile {
+        id: DownloadId,
+    },
+    ShowDownloadInFolder {
+        id: DownloadId,
+    },
+    RespondPermission {
+        request_id: u64,
+        allow: bool,
+        remember: bool,
+    },
+    SetZoom {
+        delta: f64,
+    },
+    ResetZoom,
+    FindInPage {
+        query: String,
+        #[serde(default = "default_true")]
+        forward: bool,
+    },
+    ClearFind,
+    ToggleTabMute {
+        tab_id: TabId,
+    },
+    OpenSettings,
+    GetSettings,
+    UpdateSettings {
+        settings: BrowserSettings,
+    },
+    PickBackgroundFile,
+    PickFileManager,
+    GetHistory {
+        #[serde(default)]
+        query: Option<String>,
+        #[serde(default = "default_history_limit")]
+        limit: usize,
+    },
+    DeleteHistoryItem {
+        id: i64,
+    },
+    ClearHistory {
+        range: ClearRange,
+    },
+    ClearBrowsingData {
+        cache: bool,
+        cookies: bool,
+        history: bool,
+    },
+    ListPasswords,
+    RevealPassword {
+        id: i64,
+    },
+    SavePassword {
+        origin: String,
+        username: String,
+        password: String,
+    },
+    DeletePassword {
+        id: i64,
+    },
+    AutofillPassword {
+        origin: String,
+        username: String,
+    },
+    ReopenClosedTab,
+    Shortcut {
+        action: String,
+        #[serde(default)]
+        index: Option<usize>,
+    },
+    SplitTab {
+        direction: crate::tabs::SplitDir,
+    },
+    ExitSplit,
+    SetSplitRatio {
+        split_id: u64,
+        ratio: f32,
+    },
+    ReorderTab {
+        tab_id: TabId,
+        new_index: usize,
+    },
+    DetachTab {
+        tab_id: TabId,
+        screen_x: f64,
+        screen_y: f64,
+    },
+    MoveTabToNewWindow {
+        tab_id: TabId,
+    },
+    StartSingleTabDrag,
+    TileAttachTab {
+        tab_id: TabId,
+        zone: DockZone,
+    },
+    TabDragMove {
+        tab_id: TabId,
+        screen_x: f64,
+        screen_y: f64,
+    },
+    TabDragEnd {
+        tab_id: TabId,
+        screen_x: f64,
+        screen_y: f64,
+    },
+    TileGrid2x2,
+    NewIncognitoWindow,
+    ToggleDevTools,
+    ToggleAlwaysOnTop,
+    TogglePinTab {
+        tab_id: TabId,
+    },
+    ToggleBookmarksBar,
+    ToggleBookmarkCurrent,
+    GetBookmarks,
+    ImportChromeBookmarks,
+    OmniboxAutocomplete {
+        prefix: String,
+    },
+    OpenResourceMonitor,
+    GetResourceStats,
+    HibernateTab {
+        tab_id: TabId,
+    },
+    HibernateAllInactive,
+    AllowUnsafeHost {
+        host: String,
+        target_url: String,
+        kind: UnsafeExceptionKind,
+        remember: bool,
+    },
+    ListSecurityExceptions,
+    RevokeSecurityException {
+        host: String,
+    },
+    RunDisplayAudit,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_history_limit() -> usize {
+    100
+}
+
+// --- Eventos Rust -> UI ---
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type")]
+pub enum HostEvent {
+    TabsUpdated {
+        tabs: Vec<TabInfo>,
+        active_id: Option<TabId>,
+    },
+    UrlChanged {
+        tab_id: TabId,
+        url: String,
+        title: String,
+        is_transparent: bool,
+    },
+    SearchResults {
+        query: String,
+        results: Vec<SearchResult>,
+    },
+    ShortcutsLoaded {
+        shortcuts: Vec<Shortcut>,
+    },
+    PromptInstallAddon {
+        addon: AddonMetadata,
+    },
+    AddonInstalled {
+        addon: InstalledAddon,
+    },
+    AddonError {
+        source_url: String,
+        error: String,
+    },
+    AdblockStateChanged {
+        enabled: bool,
+    },
+    CrxInstalled {
+        id: String,
+        path: String,
+    },
+    AddonsList {
+        addons: Vec<InstalledAddon>,
+        adblock_enabled: bool,
+        is_windows: bool,
+    },
+    PanelMode {
+        mode: String,
+    },
+    AdblockStatsUpdated {
+        tab_id: TabId,
+        domain: String,
+        global_enabled: bool,
+        site_enabled: bool,
+        blocked_count: u64,
+    },
+    AdblockListsUpdated {
+        ok: bool,
+        rules_count: usize,
+        error: Option<String>,
+    },
+    DownloadUpdated {
+        download: DownloadInfo,
+    },
+    PromptPermission {
+        request_id: u64,
+        origin: String,
+        kind: PermissionKind,
+    },
+    ZoomChanged {
+        domain: String,
+        factor: f64,
+    },
+    SettingsUpdated {
+        settings: BrowserSettings,
+    },
+    HistoryList {
+        items: Vec<HistoryEntry>,
+    },
+    BrowsingDataCleared {
+        ok: bool,
+        error: Option<String>,
+    },
+    PasswordsList {
+        items: Vec<PasswordSummary>,
+    },
+    PasswordRevealed {
+        id: i64,
+        password: String,
+    },
+    PromptSavePassword {
+        origin: String,
+        username: String,
+        password: String,
+    },
+    PasswordError {
+        error: String,
+    },
+    TileLayoutUpdated {
+        root: Option<serde_json::Value>,
+        active_id: Option<TabId>,
+    },
+    DropTargetHighlight {
+        active: bool,
+    },
+    DockPreview {
+        active: bool,
+        insert_index: usize,
+    },
+    TilePreview {
+        visible: bool,
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
+        zone_label: String,
+    },
+    WindowModeChanged {
+        is_incognito: bool,
+        always_on_top: bool,
+    },
+    BookmarksUpdated {
+        items: Vec<BookmarkItem>,
+        is_current_bookmarked: bool,
+    },
+    BookmarksImported {
+        count: usize,
+    },
+    InlineAutocomplete {
+        prefix: String,
+        completion: Option<String>,
+    },
+    ResourceStatsUpdated {
+        tabs: Vec<TabResourceInfo>,
+        active_count: usize,
+        hibernated_count: usize,
+    },
+    OpenResourceMonitor,
+    TabLoadingChanged {
+        tab_id: TabId,
+        is_loading: bool,
+    },
+    DownloadSecurityWarning {
+        id: DownloadId,
+        name: String,
+    },
+    SecurityExceptionsUpdated {
+        items: Vec<SecurityExceptionEntry>,
+    },
+    DisplayAuditReport {
+        summary: String,
+        passed: bool,
+        log_path: String,
+        issues: Vec<String>,
+        details: String,
+    },
+}
+
+// --- Serialización de helpers IPC ---
+
+impl UiCommand {
+    pub fn parse(raw: &str) -> Result<Self, serde_json::Error> {
+        serde_json::from_str(raw)
+    }
+}
+
+impl HostEvent {
+    pub fn to_script(&self) -> Result<String, serde_json::Error> {
+        let json = serde_json::to_string(self)?
+            .replace('\u{2028}', "\\u2028")
+            .replace('\u{2029}', "\\u2029");
+        Ok(format!(
+            "window.__rustyNavReceive && window.__rustyNavReceive({json});"
+        ))
+    }
+}
+
+// --- Pruebas unitarias de serialización IPC ---
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn assert_command_roundtrip(cmd: UiCommand, expected_type: &str) {
+        let json = serde_json::to_string(&cmd).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(value["type"], expected_type);
+        let decoded = UiCommand::parse(&json).unwrap();
+        let reencoded = serde_json::to_value(&decoded).unwrap();
+        assert_eq!(value, reencoded);
+    }
+
+    fn assert_event_roundtrip(event: HostEvent, expected_type: &str) {
+        let json = serde_json::to_string(&event).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(value["type"], expected_type);
+        let decoded: HostEvent = serde_json::from_str(&json).unwrap();
+        let reencoded = serde_json::to_value(&decoded).unwrap();
+        assert_eq!(value, reencoded);
+        assert!(
+            event
+                .to_script()
+                .unwrap()
+                .contains("window.__rustyNavReceive")
+        );
+    }
+
+    #[test]
+    fn all_ui_commands_roundtrip() {
+        let commands = vec![
+            (UiCommand::NewTab { url: None }, "NewTab"),
+            (
+                UiCommand::NewTab {
+                    url: Some("https://example.com".to_string()),
+                },
+                "NewTab",
+            ),
+            (UiCommand::SwitchTab { id: 1 }, "SwitchTab"),
+            (UiCommand::CloseTab { id: 2 }, "CloseTab"),
+            (
+                UiCommand::Navigate {
+                    url: "https://rust-lang.org".to_string(),
+                },
+                "Navigate",
+            ),
+            (UiCommand::Back, "Back"),
+            (UiCommand::Forward, "Forward"),
+            (UiCommand::Reload, "Reload"),
+            (UiCommand::HardReload, "HardReload"),
+            (UiCommand::StopLoading, "StopLoading"),
+            (UiCommand::WindowMinimize, "WindowMinimize"),
+            (UiCommand::WindowMaximize, "WindowMaximize"),
+            (UiCommand::WindowClose, "WindowClose"),
+            (UiCommand::WindowDrag, "WindowDrag"),
+            (
+                UiCommand::SearchQuery {
+                    query: "rust".to_string(),
+                },
+                "SearchQuery",
+            ),
+            (UiCommand::GetShortcuts, "GetShortcuts"),
+            (
+                UiCommand::SaveShortcuts {
+                    shortcuts: vec![Shortcut {
+                        id: "yt".to_string(),
+                        title: "YouTube".to_string(),
+                        url: "https://www.youtube.com".to_string(),
+                        icon: "youtube".to_string(),
+                    }],
+                },
+                "SaveShortcuts",
+            ),
+            (
+                UiCommand::ConfirmInstallAddon {
+                    id: "dark-mode".to_string(),
+                },
+                "ConfirmInstallAddon",
+            ),
+            (
+                UiCommand::CancelInstallAddon {
+                    id: "dark-mode".to_string(),
+                },
+                "CancelInstallAddon",
+            ),
+            (
+                UiCommand::ToggleAdblock {
+                    enabled: Some(true),
+                },
+                "ToggleAdblock",
+            ),
+            (
+                UiCommand::SetGmValue {
+                    addon_id: "dark-mode".to_string(),
+                    key: "theme".to_string(),
+                    value: "oled".to_string(),
+                },
+                "SetGmValue",
+            ),
+            (
+                UiCommand::InstallCrx {
+                    id: "abcdefghijklmnopabcdefghijklmnop".to_string(),
+                },
+                "InstallCrx",
+            ),
+            (UiCommand::ToggleAddonsPanel, "ToggleAddonsPanel"),
+            (UiCommand::ToggleShieldsPanel, "ToggleShieldsPanel"),
+            (UiCommand::CloseAddonsPanel, "CloseAddonsPanel"),
+            (UiCommand::GetAddons, "GetAddons"),
+            (
+                UiCommand::ToggleAddon {
+                    id: "dark-mode".to_string(),
+                    enabled: false,
+                },
+                "ToggleAddon",
+            ),
+            (
+                UiCommand::DeleteAddon {
+                    id: "dark-mode".to_string(),
+                },
+                "DeleteAddon",
+            ),
+            (UiCommand::ToggleAdblockGlobal, "ToggleAdblockGlobal"),
+            (
+                UiCommand::ToggleAdblockSite {
+                    domain: "youtube.com".to_string(),
+                },
+                "ToggleAdblockSite",
+            ),
+            (UiCommand::UpdateAdblockLists, "UpdateAdblockLists"),
+            (
+                UiCommand::OpenDownloadedFile { id: 7 },
+                "OpenDownloadedFile",
+            ),
+            (
+                UiCommand::ConfirmOpenDownloadedFile { id: 7 },
+                "ConfirmOpenDownloadedFile",
+            ),
+            (
+                UiCommand::ShowDownloadInFolder { id: 7 },
+                "ShowDownloadInFolder",
+            ),
+            (
+                UiCommand::RespondPermission {
+                    request_id: 3,
+                    allow: true,
+                    remember: true,
+                },
+                "RespondPermission",
+            ),
+            (UiCommand::SetZoom { delta: 0.1 }, "SetZoom"),
+            (UiCommand::ResetZoom, "ResetZoom"),
+            (
+                UiCommand::FindInPage {
+                    query: "navito".to_string(),
+                    forward: true,
+                },
+                "FindInPage",
+            ),
+            (UiCommand::ClearFind, "ClearFind"),
+            (UiCommand::ToggleTabMute { tab_id: 1 }, "ToggleTabMute"),
+            (UiCommand::OpenSettings, "OpenSettings"),
+            (UiCommand::GetSettings, "GetSettings"),
+            (
+                UiCommand::UpdateSettings {
+                    settings: BrowserSettings::default(),
+                },
+                "UpdateSettings",
+            ),
+            (UiCommand::PickBackgroundFile, "PickBackgroundFile"),
+            (UiCommand::PickFileManager, "PickFileManager"),
+            (
+                UiCommand::GetHistory {
+                    query: Some("rust".to_string()),
+                    limit: 50,
+                },
+                "GetHistory",
+            ),
+            (UiCommand::DeleteHistoryItem { id: 12 }, "DeleteHistoryItem"),
+            (
+                UiCommand::ClearHistory {
+                    range: ClearRange::Last24Hours,
+                },
+                "ClearHistory",
+            ),
+            (
+                UiCommand::ClearBrowsingData {
+                    cache: true,
+                    cookies: false,
+                    history: true,
+                },
+                "ClearBrowsingData",
+            ),
+            (UiCommand::ListPasswords, "ListPasswords"),
+            (UiCommand::RevealPassword { id: 4 }, "RevealPassword"),
+            (
+                UiCommand::SavePassword {
+                    origin: "https://github.com".to_string(),
+                    username: "nel".to_string(),
+                    password: "secret".to_string(),
+                },
+                "SavePassword",
+            ),
+            (UiCommand::DeletePassword { id: 4 }, "DeletePassword"),
+            (
+                UiCommand::AutofillPassword {
+                    origin: "https://github.com".to_string(),
+                    username: "nel".to_string(),
+                },
+                "AutofillPassword",
+            ),
+            (UiCommand::ReopenClosedTab, "ReopenClosedTab"),
+            (
+                UiCommand::Shortcut {
+                    action: "close_active_tab".to_string(),
+                    index: None,
+                },
+                "Shortcut",
+            ),
+            (
+                UiCommand::SplitTab {
+                    direction: crate::tabs::SplitDir::Horizontal,
+                },
+                "SplitTab",
+            ),
+            (UiCommand::ExitSplit, "ExitSplit"),
+            (
+                UiCommand::SetSplitRatio {
+                    split_id: 1,
+                    ratio: 0.5,
+                },
+                "SetSplitRatio",
+            ),
+            (
+                UiCommand::ReorderTab {
+                    tab_id: 2,
+                    new_index: 0,
+                },
+                "ReorderTab",
+            ),
+            (
+                UiCommand::DetachTab {
+                    tab_id: 2,
+                    screen_x: 420.0,
+                    screen_y: 260.0,
+                },
+                "DetachTab",
+            ),
+            (
+                UiCommand::MoveTabToNewWindow { tab_id: 2 },
+                "MoveTabToNewWindow",
+            ),
+            (UiCommand::StartSingleTabDrag, "StartSingleTabDrag"),
+            (
+                UiCommand::TileAttachTab {
+                    tab_id: 3,
+                    zone: DockZone::Right,
+                },
+                "TileAttachTab",
+            ),
+            (
+                UiCommand::TabDragMove {
+                    tab_id: 3,
+                    screen_x: 420.0,
+                    screen_y: 360.0,
+                },
+                "TabDragMove",
+            ),
+            (
+                UiCommand::TabDragEnd {
+                    tab_id: 3,
+                    screen_x: 420.0,
+                    screen_y: 360.0,
+                },
+                "TabDragEnd",
+            ),
+            (UiCommand::TileGrid2x2, "TileGrid2x2"),
+            (UiCommand::NewIncognitoWindow, "NewIncognitoWindow"),
+            (UiCommand::ToggleDevTools, "ToggleDevTools"),
+            (UiCommand::ToggleAlwaysOnTop, "ToggleAlwaysOnTop"),
+            (UiCommand::TogglePinTab { tab_id: 1 }, "TogglePinTab"),
+            (UiCommand::ToggleBookmarksBar, "ToggleBookmarksBar"),
+            (UiCommand::ToggleBookmarkCurrent, "ToggleBookmarkCurrent"),
+            (UiCommand::GetBookmarks, "GetBookmarks"),
+            (UiCommand::ImportChromeBookmarks, "ImportChromeBookmarks"),
+            (
+                UiCommand::OmniboxAutocomplete {
+                    prefix: "you".to_string(),
+                },
+                "OmniboxAutocomplete",
+            ),
+            (UiCommand::OpenResourceMonitor, "OpenResourceMonitor"),
+            (UiCommand::GetResourceStats, "GetResourceStats"),
+            (UiCommand::HibernateTab { tab_id: 2 }, "HibernateTab"),
+            (UiCommand::HibernateAllInactive, "HibernateAllInactive"),
+            (
+                UiCommand::AllowUnsafeHost {
+                    host: "nas.local".to_string(),
+                    target_url: "http://nas.local/".to_string(),
+                    kind: UnsafeExceptionKind::Http,
+                    remember: true,
+                },
+                "AllowUnsafeHost",
+            ),
+            (UiCommand::ListSecurityExceptions, "ListSecurityExceptions"),
+            (
+                UiCommand::RevokeSecurityException {
+                    host: "nas.local".to_string(),
+                },
+                "RevokeSecurityException",
+            ),
+            (UiCommand::RunDisplayAudit, "RunDisplayAudit"),
+        ];
+
+        for (cmd, tag) in commands {
+            assert_command_roundtrip(cmd, tag);
+        }
+    }
+
+    #[test]
+    fn all_host_events_roundtrip() {
+        let meta = AddonMetadata {
+            id: "dark-mode".to_string(),
+            kind: AddonKind::UserStyle,
+            name: "Dark Mode".to_string(),
+            version: "1.2.3".to_string(),
+            description: "Tema oscuro".to_string(),
+            match_patterns: vec!["https://example.com/*".to_string()],
+            source_url: "https://userstyles.world/style/1.user.css".to_string(),
+        };
+        let installed = InstalledAddon {
+            id: meta.id.clone(),
+            kind: meta.kind,
+            name: meta.name.clone(),
+            version: meta.version.clone(),
+            description: meta.description.clone(),
+            match_patterns: meta.match_patterns.clone(),
+            source_url: meta.source_url.clone(),
+            file_path: "C:\\Users\\test\\.navito\\userstyles\\dark-mode.user.css".to_string(),
+            enabled: true,
+        };
+
+        let events = vec![
+            (
+                HostEvent::TabsUpdated {
+                    tabs: vec![TabInfo {
+                        id: 1,
+                        title: "Nueva pestaña".to_string(),
+                        url: "app://newtab".to_string(),
+                        is_transparent: true,
+                        can_go_back: false,
+                        can_go_forward: false,
+                        is_playing_audio: false,
+                        is_muted: false,
+                        pinned: false,
+                        hibernated: false,
+                    }],
+                    active_id: Some(1),
+                },
+                "TabsUpdated",
+            ),
+            (
+                HostEvent::UrlChanged {
+                    tab_id: 1,
+                    url: "https://rust-lang.org".to_string(),
+                    title: "Rust".to_string(),
+                    is_transparent: false,
+                },
+                "UrlChanged",
+            ),
+            (
+                HostEvent::SearchResults {
+                    query: "2+2".to_string(),
+                    results: vec![SearchResult {
+                        title: "= 4".to_string(),
+                        url: "calc:4".to_string(),
+                        source: SearchSource::WebSuggestion,
+                        score: 100.0,
+                    }],
+                },
+                "SearchResults",
+            ),
+            (
+                HostEvent::ShortcutsLoaded {
+                    shortcuts: vec![Shortcut {
+                        id: "gmail".to_string(),
+                        title: "Gmail".to_string(),
+                        url: "https://mail.google.com".to_string(),
+                        icon: "gmail".to_string(),
+                    }],
+                },
+                "ShortcutsLoaded",
+            ),
+            (
+                HostEvent::PromptInstallAddon { addon: meta },
+                "PromptInstallAddon",
+            ),
+            (
+                HostEvent::AddonInstalled { addon: installed },
+                "AddonInstalled",
+            ),
+            (
+                HostEvent::AddonError {
+                    source_url: "https://example.com/bad.user.js".to_string(),
+                    error: "HTTP 404".to_string(),
+                },
+                "AddonError",
+            ),
+            (
+                HostEvent::AdblockStateChanged { enabled: true },
+                "AdblockStateChanged",
+            ),
+            (
+                HostEvent::CrxInstalled {
+                    id: "abcdefghijklmnopabcdefghijklmnop".to_string(),
+                    path: "C:\\Users\\test\\.navito\\extensions\\test".to_string(),
+                },
+                "CrxInstalled",
+            ),
+            (
+                HostEvent::AddonsList {
+                    addons: Vec::new(),
+                    adblock_enabled: true,
+                    is_windows: true,
+                },
+                "AddonsList",
+            ),
+            (
+                HostEvent::PanelMode {
+                    mode: "hub".to_string(),
+                },
+                "PanelMode",
+            ),
+            (
+                HostEvent::AdblockStatsUpdated {
+                    tab_id: 1,
+                    domain: "youtube.com".to_string(),
+                    global_enabled: true,
+                    site_enabled: true,
+                    blocked_count: 14,
+                },
+                "AdblockStatsUpdated",
+            ),
+            (
+                HostEvent::AdblockListsUpdated {
+                    ok: true,
+                    rules_count: 120000,
+                    error: None,
+                },
+                "AdblockListsUpdated",
+            ),
+            (
+                HostEvent::DownloadUpdated {
+                    download: DownloadInfo {
+                        id: 1,
+                        name: "archivo.zip".to_string(),
+                        path: "C:\\Users\\test\\Downloads\\archivo.zip".to_string(),
+                        url: "https://example.com/archivo.zip".to_string(),
+                        status: DownloadStatus::Completed,
+                    },
+                },
+                "DownloadUpdated",
+            ),
+            (
+                HostEvent::PromptPermission {
+                    request_id: 9,
+                    origin: "https://meet.google.com".to_string(),
+                    kind: PermissionKind::Microphone,
+                },
+                "PromptPermission",
+            ),
+            (
+                HostEvent::ZoomChanged {
+                    domain: "youtube.com".to_string(),
+                    factor: 1.25,
+                },
+                "ZoomChanged",
+            ),
+            (
+                HostEvent::SettingsUpdated {
+                    settings: BrowserSettings::default(),
+                },
+                "SettingsUpdated",
+            ),
+            (
+                HostEvent::HistoryList {
+                    items: vec![HistoryEntry {
+                        id: 1,
+                        url: "https://rust-lang.org".to_string(),
+                        title: "Rust".to_string(),
+                        visit_count: 3,
+                        last_visit: 1700000000,
+                    }],
+                },
+                "HistoryList",
+            ),
+            (
+                HostEvent::BrowsingDataCleared {
+                    ok: true,
+                    error: None,
+                },
+                "BrowsingDataCleared",
+            ),
+            (
+                HostEvent::PasswordsList {
+                    items: vec![PasswordSummary {
+                        id: 1,
+                        origin: "https://github.com".to_string(),
+                        username: "nel".to_string(),
+                        updated_at: 1700000000,
+                    }],
+                },
+                "PasswordsList",
+            ),
+            (
+                HostEvent::PasswordRevealed {
+                    id: 1,
+                    password: "demo".to_string(),
+                },
+                "PasswordRevealed",
+            ),
+            (
+                HostEvent::PromptSavePassword {
+                    origin: "https://github.com".to_string(),
+                    username: "nel".to_string(),
+                    password: "demo".to_string(),
+                },
+                "PromptSavePassword",
+            ),
+            (
+                HostEvent::PasswordError {
+                    error: "vault locked".to_string(),
+                },
+                "PasswordError",
+            ),
+            (
+                HostEvent::TileLayoutUpdated {
+                    root: Some(serde_json::json!({ "kind": "leaf", "tab_id": 1 })),
+                    active_id: Some(1),
+                },
+                "TileLayoutUpdated",
+            ),
+            (
+                HostEvent::DropTargetHighlight { active: true },
+                "DropTargetHighlight",
+            ),
+            (
+                HostEvent::DockPreview {
+                    active: true,
+                    insert_index: 1,
+                },
+                "DockPreview",
+            ),
+            (
+                HostEvent::TilePreview {
+                    visible: true,
+                    x: 10.0,
+                    y: 20.0,
+                    width: 400.0,
+                    height: 300.0,
+                    zone_label: "Derecha".to_string(),
+                },
+                "TilePreview",
+            ),
+            (
+                HostEvent::WindowModeChanged {
+                    is_incognito: true,
+                    always_on_top: false,
+                },
+                "WindowModeChanged",
+            ),
+            (
+                HostEvent::BookmarksUpdated {
+                    items: vec![BookmarkItem {
+                        id: 1,
+                        url: "https://rust-lang.org".to_string(),
+                        title: "Rust".to_string(),
+                        folder: "barra".to_string(),
+                    }],
+                    is_current_bookmarked: true,
+                },
+                "BookmarksUpdated",
+            ),
+            (
+                HostEvent::BookmarksImported { count: 4 },
+                "BookmarksImported",
+            ),
+            (
+                HostEvent::InlineAutocomplete {
+                    prefix: "you".to_string(),
+                    completion: Some("youtube.com".to_string()),
+                },
+                "InlineAutocomplete",
+            ),
+            (
+                HostEvent::ResourceStatsUpdated {
+                    tabs: vec![TabResourceInfo {
+                        tab_id: 1,
+                        title: "Rust".to_string(),
+                        url: "https://rust-lang.org".to_string(),
+                        status: TabResourceStatus::Active,
+                        is_playing_audio: false,
+                        pinned: false,
+                    }],
+                    active_count: 1,
+                    hibernated_count: 0,
+                },
+                "ResourceStatsUpdated",
+            ),
+            (HostEvent::OpenResourceMonitor, "OpenResourceMonitor"),
+            (
+                HostEvent::TabLoadingChanged {
+                    tab_id: 1,
+                    is_loading: true,
+                },
+                "TabLoadingChanged",
+            ),
+            (
+                HostEvent::DownloadSecurityWarning {
+                    id: 7,
+                    name: "setup.exe".to_string(),
+                },
+                "DownloadSecurityWarning",
+            ),
+            (
+                HostEvent::SecurityExceptionsUpdated {
+                    items: vec![SecurityExceptionEntry {
+                        host: "nas.local".to_string(),
+                        allow_http: true,
+                        allow_invalid_cert: false,
+                        created_at: 1700000000,
+                    }],
+                },
+                "SecurityExceptionsUpdated",
+            ),
+            (
+                HostEvent::DisplayAuditReport {
+                    summary: "OK".to_string(),
+                    passed: true,
+                    log_path: "display_audit.log".to_string(),
+                    issues: Vec::new(),
+                    details: "{}".to_string(),
+                },
+                "DisplayAuditReport",
+            ),
+        ];
+
+        for (event, tag) in events {
+            assert_event_roundtrip(event, tag);
+        }
+    }
+}

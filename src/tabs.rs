@@ -1,0 +1,1858 @@
+// --- Gestor multipestaña con árbol binario de tiling (BSP) ---
+
+use std::collections::{HashMap, VecDeque};
+
+use serde::{Deserialize, Serialize};
+use wry::dpi::{PhysicalPosition, PhysicalSize};
+use wry::{Rect, WebView};
+
+use crate::browser::{
+    apply_tab_surface, apply_webview_bounds_sync, canonical_url, is_transparent_url,
+    sync_webview_position,
+};
+use crate::ipc::{DockZone, TabId, TabInfo, TabResourceInfo, TabResourceStatus};
+use crate::settings::PhysRect;
+
+pub const MIN_SPLIT_RATIO: f32 = 0.2;
+pub const MAX_SPLIT_RATIO: f32 = 0.8;
+pub const DEFAULT_SPLIT_RATIO: f32 = 0.5;
+pub const MAX_CLOSED_TABS: usize = 20;
+
+// --- Tipos del árbol BSP ---
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SplitDir {
+    Horizontal,
+    Vertical,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum TileNode {
+    Leaf {
+        tab_id: TabId,
+    },
+    Split {
+        id: u64,
+        direction: SplitDir,
+        ratio: f32,
+        first: Box<TileNode>,
+        second: Box<TileNode>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TileRect {
+    pub tab_id: TabId,
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+impl TileRect {
+    pub fn to_wry_rect(self) -> Rect {
+        Rect {
+            position: PhysicalPosition::new(self.x.round() as i32, self.y.round() as i32).into(),
+            size: PhysicalSize::new(
+                self.width.max(0.0).round() as u32,
+                self.height.max(0.0).round() as u32,
+            )
+            .into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SplitDivider {
+    pub split_id: u64,
+    pub horizontal: bool,
+    pub container: PhysRect,
+    pub hit_rect: PhysRect,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TilePreviewHit {
+    pub target_tab_id: TabId,
+    pub zone: DockZone,
+    pub preview: PhysRect,
+}
+
+pub fn zone_label_es(zone: DockZone) -> &'static str {
+    match zone {
+        DockZone::Left => "Izquierda",
+        DockZone::Right => "Derecha",
+        DockZone::Top => "Arriba",
+        DockZone::Bottom => "Abajo",
+    }
+}
+
+pub fn detect_tile_zone(panel: PhysRect, px: i32, py: i32) -> Option<DockZone> {
+    if panel.width == 0 || panel.height == 0 {
+        return None;
+    }
+    let x2 = panel.x + panel.width as i32;
+    let y2 = panel.y + panel.height as i32;
+    if px < panel.x || px >= x2 || py < panel.y || py >= y2 {
+        return None;
+    }
+    let rx = (px - panel.x) as f64 / panel.width as f64;
+    let ry = (py - panel.y) as f64 / panel.height as f64;
+
+    let mut best: Option<(f64, DockZone)> = None;
+    let mut consider = |norm_dist: f64, zone: DockZone| {
+        if best.map(|(d, _)| norm_dist < d).unwrap_or(true) {
+            best = Some((norm_dist, zone));
+        }
+    };
+    if rx <= 0.30 {
+        consider(rx / 0.30, DockZone::Left);
+    }
+    if rx >= 0.70 {
+        consider((1.0 - rx) / 0.30, DockZone::Right);
+    }
+    if ry <= 0.25 {
+        consider(ry / 0.25, DockZone::Top);
+    }
+    if ry >= 0.75 {
+        consider((1.0 - ry) / 0.25, DockZone::Bottom);
+    }
+    best.map(|(_, zone)| zone)
+}
+
+pub fn compute_zone_preview_rect(panel: PhysRect, zone: DockZone, gap: f64) -> PhysRect {
+    let g = gap.max(0.0);
+    let w = panel.width as f64;
+    let h = panel.height as f64;
+    match zone {
+        DockZone::Left => {
+            let avail = (w - g).max(0.0);
+            let first_w = (avail * 0.5).floor();
+            PhysRect {
+                x: panel.x,
+                y: panel.y,
+                width: first_w.max(0.0).round() as u32,
+                height: panel.height,
+            }
+        }
+        DockZone::Right => {
+            let avail = (w - g).max(0.0);
+            let first_w = (avail * 0.5).floor();
+            let second_w = (avail - first_w).max(0.0);
+            PhysRect {
+                x: (panel.x as f64 + first_w + g).round() as i32,
+                y: panel.y,
+                width: second_w.round() as u32,
+                height: panel.height,
+            }
+        }
+        DockZone::Top => {
+            let avail = (h - g).max(0.0);
+            let first_h = (avail * 0.5).floor();
+            PhysRect {
+                x: panel.x,
+                y: panel.y,
+                width: panel.width,
+                height: first_h.max(0.0).round() as u32,
+            }
+        }
+        DockZone::Bottom => {
+            let avail = (h - g).max(0.0);
+            let first_h = (avail * 0.5).floor();
+            let second_h = (avail - first_h).max(0.0);
+            PhysRect {
+                x: panel.x,
+                y: (panel.y as f64 + first_h + g).round() as i32,
+                width: panel.width,
+                height: second_h.round() as u32,
+            }
+        }
+    }
+}
+
+pub fn clamp_split_ratio(ratio: f32) -> f32 {
+    if !ratio.is_finite() {
+        return DEFAULT_SPLIT_RATIO;
+    }
+    ratio.clamp(MIN_SPLIT_RATIO, MAX_SPLIT_RATIO)
+}
+
+impl TileNode {
+    // --- Operaciones recursivas BSP ---
+
+    pub fn leaf(tab_id: TabId) -> Self {
+        Self::Leaf { tab_id }
+    }
+
+    pub fn contains_tab(&self, target: TabId) -> bool {
+        match self {
+            Self::Leaf { tab_id } => *tab_id == target,
+            Self::Split { first, second, .. } => {
+                first.contains_tab(target) || second.contains_tab(target)
+            }
+        }
+    }
+
+    pub fn visible_tabs(&self, out: &mut Vec<TabId>) {
+        match self {
+            Self::Leaf { tab_id } => out.push(*tab_id),
+            Self::Split { first, second, .. } => {
+                first.visible_tabs(out);
+                second.visible_tabs(out);
+            }
+        }
+    }
+
+    pub fn split_leaf(
+        &mut self,
+        target: TabId,
+        new_tab: TabId,
+        split_id: u64,
+        direction: SplitDir,
+        ratio: f32,
+    ) -> bool {
+        match self {
+            Self::Leaf { tab_id } if *tab_id == target => {
+                *self = Self::Split {
+                    id: split_id,
+                    direction,
+                    ratio: clamp_split_ratio(ratio),
+                    first: Box::new(Self::Leaf { tab_id: target }),
+                    second: Box::new(Self::Leaf { tab_id: new_tab }),
+                };
+                true
+            }
+            Self::Leaf { .. } => false,
+            Self::Split { first, second, .. } => {
+                first.split_leaf(target, new_tab, split_id, direction, ratio)
+                    || second.split_leaf(target, new_tab, split_id, direction, ratio)
+            }
+        }
+    }
+
+    pub fn split_leaf_in_zone(
+        &mut self,
+        target: TabId,
+        new_tab: TabId,
+        split_id: u64,
+        zone: DockZone,
+        ratio: f32,
+    ) -> bool {
+        let (direction, put_first) = match zone {
+            DockZone::Left => (SplitDir::Horizontal, true),
+            DockZone::Right => (SplitDir::Horizontal, false),
+            DockZone::Top => (SplitDir::Vertical, true),
+            DockZone::Bottom => (SplitDir::Vertical, false),
+        };
+        match self {
+            Self::Leaf { tab_id } if *tab_id == target => {
+                let target_leaf = Box::new(Self::Leaf { tab_id: target });
+                let new_leaf = Box::new(Self::Leaf { tab_id: new_tab });
+                let (first, second) = if put_first {
+                    (new_leaf, target_leaf)
+                } else {
+                    (target_leaf, new_leaf)
+                };
+                *self = Self::Split {
+                    id: split_id,
+                    direction,
+                    ratio: clamp_split_ratio(ratio),
+                    first,
+                    second,
+                };
+                true
+            }
+            Self::Leaf { .. } => false,
+            Self::Split { first, second, .. } => {
+                first.split_leaf_in_zone(target, new_tab, split_id, zone, ratio)
+                    || second.split_leaf_in_zone(target, new_tab, split_id, zone, ratio)
+            }
+        }
+    }
+
+    pub fn replace_leaf(&mut self, target: TabId, replacement: TabId) -> bool {
+        match self {
+            Self::Leaf { tab_id } if *tab_id == target => {
+                *tab_id = replacement;
+                true
+            }
+            Self::Leaf { .. } => false,
+            Self::Split { first, second, .. } => {
+                first.replace_leaf(target, replacement) || second.replace_leaf(target, replacement)
+            }
+        }
+    }
+
+    pub fn remove_leaf(self, target: TabId) -> Option<Self> {
+        match self {
+            Self::Leaf { tab_id } => {
+                if tab_id == target {
+                    None
+                } else {
+                    Some(self)
+                }
+            }
+            Self::Split {
+                id,
+                direction,
+                ratio,
+                first,
+                second,
+            } => {
+                if let Self::Leaf { tab_id } = *first
+                    && tab_id == target
+                {
+                    return Some(*second);
+                }
+                if let Self::Leaf { tab_id } = *second
+                    && tab_id == target
+                {
+                    return Some(*first);
+                }
+                let next_first = first.remove_leaf(target)?;
+                let next_second = second.remove_leaf(target)?;
+                Some(Self::Split {
+                    id,
+                    direction,
+                    ratio,
+                    first: Box::new(next_first),
+                    second: Box::new(next_second),
+                })
+            }
+        }
+    }
+
+    pub fn set_split_ratio(&mut self, split_id: u64, ratio: f32) -> bool {
+        match self {
+            Self::Leaf { .. } => false,
+            Self::Split {
+                id,
+                ratio: current,
+                first,
+                second,
+                ..
+            } => {
+                if *id == split_id {
+                    *current = clamp_split_ratio(ratio);
+                    return true;
+                }
+                first.set_split_ratio(split_id, ratio) || second.set_split_ratio(split_id, ratio)
+            }
+        }
+    }
+
+    pub fn compute_rects(
+        &self,
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
+        gap: f64,
+        out: &mut Vec<TileRect>,
+    ) {
+        match self {
+            Self::Leaf { tab_id } => {
+                out.push(TileRect {
+                    tab_id: *tab_id,
+                    x,
+                    y,
+                    width: width.max(0.0),
+                    height: height.max(0.0),
+                });
+            }
+            Self::Split {
+                direction,
+                ratio,
+                first,
+                second,
+                ..
+            } => {
+                let r = clamp_split_ratio(*ratio) as f64;
+                let g = gap.max(0.0);
+                match direction {
+                    SplitDir::Horizontal => {
+                        let avail = (width - g).max(0.0);
+                        let first_w = (avail * r).floor();
+                        let second_w = (avail - first_w).max(0.0);
+                        first.compute_rects(x, y, first_w, height, gap, out);
+                        second.compute_rects(x + first_w + g, y, second_w, height, gap, out);
+                    }
+                    SplitDir::Vertical => {
+                        let avail = (height - g).max(0.0);
+                        let first_h = (avail * r).floor();
+                        let second_h = (avail - first_h).max(0.0);
+                        first.compute_rects(x, y, width, first_h, gap, out);
+                        second.compute_rects(x, y + first_h + g, width, second_h, gap, out);
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn compute_dividers(
+        &self,
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
+        gap: f64,
+        out: &mut Vec<SplitDivider>,
+    ) {
+        if let Self::Split {
+            id,
+            direction,
+            ratio,
+            first,
+            second,
+        } = self
+        {
+            let r = clamp_split_ratio(*ratio) as f64;
+            let g = gap.max(0.0);
+            let container = PhysRect {
+                x: x.round() as i32,
+                y: y.round() as i32,
+                width: width.max(0.0).round() as u32,
+                height: height.max(0.0).round() as u32,
+            };
+            match direction {
+                SplitDir::Horizontal => {
+                    let avail = (width - g).max(0.0);
+                    let first_w = (avail * r).floor();
+                    let second_w = (avail - first_w).max(0.0);
+                    let hit_w = g.max(6.0);
+                    let hit_x = (x + first_w + (g - hit_w) * 0.5).max(x);
+                    let hit_rect = PhysRect {
+                        x: hit_x.round() as i32,
+                        y: y.round() as i32,
+                        width: hit_w.round() as u32,
+                        height: height.max(0.0).round() as u32,
+                    };
+                    out.push(SplitDivider {
+                        split_id: *id,
+                        horizontal: true,
+                        container,
+                        hit_rect,
+                    });
+                    first.compute_dividers(x, y, first_w, height, gap, out);
+                    second.compute_dividers(x + first_w + g, y, second_w, height, gap, out);
+                }
+                SplitDir::Vertical => {
+                    let avail = (height - g).max(0.0);
+                    let first_h = (avail * r).floor();
+                    let second_h = (avail - first_h).max(0.0);
+                    let hit_h = g.max(6.0);
+                    let hit_y = (y + first_h + (g - hit_h) * 0.5).max(y);
+                    let hit_rect = PhysRect {
+                        x: x.round() as i32,
+                        y: hit_y.round() as i32,
+                        width: width.max(0.0).round() as u32,
+                        height: hit_h.round() as u32,
+                    };
+                    out.push(SplitDivider {
+                        split_id: *id,
+                        horizontal: false,
+                        container,
+                        hit_rect,
+                    });
+                    first.compute_dividers(x, y, width, first_h, gap, out);
+                    second.compute_dividers(x, y + first_h + g, width, second_h, gap, out);
+                }
+            }
+        }
+    }
+
+    pub fn to_json(&self) -> serde_json::Value {
+        match self {
+            Self::Leaf { tab_id } => serde_json::json!({
+                "kind": "leaf",
+                "tab_id": tab_id,
+            }),
+            Self::Split {
+                id,
+                direction,
+                ratio,
+                first,
+                second,
+            } => serde_json::json!({
+                "kind": "split",
+                "id": id,
+                "direction": direction,
+                "ratio": ratio,
+                "first": first.to_json(),
+                "second": second.to_json(),
+            }),
+        }
+    }
+}
+
+// --- Pila LIFO de pestañas cerradas ---
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClosedTabEntry {
+    pub title: String,
+    pub url: String,
+}
+
+#[derive(Debug, Default)]
+pub struct ClosedTabStack {
+    entries: VecDeque<ClosedTabEntry>,
+}
+
+impl ClosedTabStack {
+    pub fn push(&mut self, entry: ClosedTabEntry) {
+        if self.entries.len() >= MAX_CLOSED_TABS {
+            self.entries.pop_front();
+        }
+        self.entries.push_back(entry);
+    }
+
+    pub fn pop(&mut self) -> Option<ClosedTabEntry> {
+        self.entries.pop_back()
+    }
+
+    #[cfg(test)]
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    #[cfg(test)]
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+}
+
+// --- Tab y TabManager ---
+
+pub struct Tab {
+    pub id: TabId,
+    pub title: String,
+    pub url: String,
+    pub is_transparent: bool,
+    pub is_playing_audio: bool,
+    pub is_muted: bool,
+    pub pinned: bool,
+    pub hibernated: bool,
+    pub zoom_factor: f64,
+    pub webview: Option<WebView>,
+}
+
+pub struct TabManager {
+    tabs: HashMap<TabId, Tab>,
+    order: Vec<TabId>,
+    active_id: Option<TabId>,
+    tile_root: Option<TileNode>,
+    saved_tile_root: Option<TileNode>,
+    tile_gap: f64,
+    closed_tabs: ClosedTabStack,
+    next_id: TabId,
+    next_split_id: u64,
+}
+
+impl Default for TabManager {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl TabManager {
+    // --- Inicialización y ciclo de vida ---
+
+    pub fn new() -> Self {
+        Self {
+            tabs: HashMap::new(),
+            order: Vec::new(),
+            active_id: None,
+            tile_root: None,
+            saved_tile_root: None,
+            tile_gap: 0.0,
+            closed_tabs: ClosedTabStack::default(),
+            next_id: 1,
+            next_split_id: 1,
+        }
+    }
+
+    pub fn effective_tile_gap(&self) -> f64 {
+        let Some(root) = self.tile_root.as_ref() else {
+            return 0.0;
+        };
+        let mut visible = Vec::new();
+        root.visible_tabs(&mut visible);
+        let has_opaque_web = visible.into_iter().any(|id| {
+            self.tabs
+                .get(&id)
+                .map(|tab| !tab.is_transparent)
+                .unwrap_or(false)
+        });
+        if has_opaque_web { 0.0 } else { self.tile_gap }
+    }
+
+    pub fn set_tile_gap(&mut self, gap_px: f64) {
+        self.tile_gap = gap_px.clamp(0.0, 16.0);
+    }
+
+    pub fn reorder_tab(&mut self, tab_id: TabId, new_index: usize) -> bool {
+        let Some(old_pos) = self.order.iter().position(|&id| id == tab_id) else {
+            return false;
+        };
+        let is_pinned = self.tabs.get(&tab_id).map(|t| t.pinned).unwrap_or(false);
+        let pinned_count = self
+            .order
+            .iter()
+            .filter(|id| self.tabs.get(id).map(|t| t.pinned).unwrap_or(false))
+            .count();
+        let (min_idx, max_idx) = if is_pinned {
+            (0, pinned_count.saturating_sub(1))
+        } else {
+            (pinned_count, self.order.len().saturating_sub(1))
+        };
+        let target = new_index.clamp(min_idx, max_idx);
+        if old_pos == target {
+            return false;
+        }
+        let item = self.order.remove(old_pos);
+        self.order.insert(target, item);
+        true
+    }
+
+    pub fn toggle_pin(&mut self, tab_id: TabId) -> bool {
+        let Some(tab) = self.tabs.get_mut(&tab_id) else {
+            return false;
+        };
+        tab.pinned = !tab.pinned;
+        self.regroup_pinned();
+        true
+    }
+
+    pub fn set_pinned(&mut self, tab_id: TabId, pinned: bool) {
+        if let Some(tab) = self.tabs.get_mut(&tab_id) {
+            tab.pinned = pinned;
+            self.regroup_pinned();
+        }
+    }
+
+    pub fn is_tab_pinned(&self, tab_id: TabId) -> bool {
+        self.tabs.get(&tab_id).map(|t| t.pinned).unwrap_or(false)
+    }
+
+    fn regroup_pinned(&mut self) {
+        let mut pinned_ids = Vec::new();
+        let mut regular_ids = Vec::new();
+        for &id in &self.order {
+            if self.tabs.get(&id).map(|t| t.pinned).unwrap_or(false) {
+                pinned_ids.push(id);
+            } else {
+                regular_ids.push(id);
+            }
+        }
+        pinned_ids.extend(regular_ids);
+        self.order = pinned_ids;
+    }
+
+    pub fn attach_tab_to_panel_zone(
+        &mut self,
+        tab_id: TabId,
+        target_tab_id: TabId,
+        zone: DockZone,
+        area: (f64, f64, f64, f64),
+    ) -> bool {
+        if !self.tabs.contains_key(&tab_id) {
+            return false;
+        }
+        let split_id = self.allocate_split_id();
+        let (direction, put_first) = match zone {
+            DockZone::Left => (SplitDir::Horizontal, true),
+            DockZone::Right => (SplitDir::Horizontal, false),
+            DockZone::Top => (SplitDir::Vertical, true),
+            DockZone::Bottom => (SplitDir::Vertical, false),
+        };
+        let existing = self
+            .tile_root
+            .take()
+            .and_then(|root| root.remove_leaf(tab_id));
+        match existing {
+            Some(mut base) => {
+                if target_tab_id != tab_id
+                    && base.split_leaf_in_zone(
+                        target_tab_id,
+                        tab_id,
+                        split_id,
+                        zone,
+                        DEFAULT_SPLIT_RATIO,
+                    )
+                {
+                    self.tile_root = Some(base);
+                } else {
+                    let leaf = Box::new(TileNode::leaf(tab_id));
+                    let other = Box::new(base);
+                    let (first, second) = if put_first {
+                        (leaf, other)
+                    } else {
+                        (other, leaf)
+                    };
+                    self.tile_root = Some(TileNode::Split {
+                        id: split_id,
+                        direction,
+                        ratio: DEFAULT_SPLIT_RATIO,
+                        first,
+                        second,
+                    });
+                }
+            }
+            None => {
+                if let Some(partner_id) = self.order.iter().copied().find(|&id| id != tab_id) {
+                    let leaf = Box::new(TileNode::leaf(tab_id));
+                    let partner = Box::new(TileNode::leaf(partner_id));
+                    let (first, second) = if put_first {
+                        (leaf, partner)
+                    } else {
+                        (partner, leaf)
+                    };
+                    self.tile_root = Some(TileNode::Split {
+                        id: split_id,
+                        direction,
+                        ratio: DEFAULT_SPLIT_RATIO,
+                        first,
+                        second,
+                    });
+                } else {
+                    self.tile_root = Some(TileNode::leaf(tab_id));
+                }
+            }
+        }
+        self.active_id = Some(tab_id);
+        self.resize_layout(area.0, area.1, area.2, area.3);
+        self.focus_active();
+        true
+    }
+
+    pub fn preview_tile_hit(
+        &self,
+        area: PhysRect,
+        px: i32,
+        py: i32,
+        dragged_tab_id: Option<TabId>,
+    ) -> Option<TilePreviewHit> {
+        let rects = self.visible_tab_rects(area);
+        let rect_count = rects.len();
+        let skip_dragged = rect_count > 1;
+        for (tab_id, rect) in rects {
+            if skip_dragged && Some(tab_id) == dragged_tab_id {
+                continue;
+            }
+            if rect_count == 1 && Some(tab_id) == dragged_tab_id && self.len() <= 1 {
+                continue;
+            }
+            if let Some(zone) = detect_tile_zone(rect, px, py) {
+                let preview = compute_zone_preview_rect(rect, zone, self.effective_tile_gap());
+                return Some(TilePreviewHit {
+                    target_tab_id: tab_id,
+                    zone,
+                    preview,
+                });
+            }
+        }
+        None
+    }
+
+    pub fn set_active_if_visible(&mut self, tab_id: TabId) -> bool {
+        if self.active_id == Some(tab_id) {
+            return false;
+        }
+        let visible = self
+            .tile_root
+            .as_ref()
+            .map(|r| r.contains_tab(tab_id))
+            .unwrap_or(false);
+        if visible {
+            self.active_id = Some(tab_id);
+            return true;
+        }
+        false
+    }
+
+    pub fn attach_tab_to_zone(
+        &mut self,
+        tab_id: TabId,
+        zone: crate::ipc::DockZone,
+        area: (f64, f64, f64, f64),
+    ) -> bool {
+        if !self.tabs.contains_key(&tab_id) {
+            return false;
+        }
+        let (direction, put_first) = match zone {
+            crate::ipc::DockZone::Left => (SplitDir::Horizontal, true),
+            crate::ipc::DockZone::Right => (SplitDir::Horizontal, false),
+            crate::ipc::DockZone::Top => (SplitDir::Vertical, true),
+            crate::ipc::DockZone::Bottom => (SplitDir::Vertical, false),
+        };
+        let split_id = self.allocate_split_id();
+        let existing = self
+            .tile_root
+            .take()
+            .and_then(|root| root.remove_leaf(tab_id));
+        match existing {
+            Some(base) => {
+                let leaf = Box::new(TileNode::leaf(tab_id));
+                let other = Box::new(base);
+                let (first, second) = if put_first {
+                    (leaf, other)
+                } else {
+                    (other, leaf)
+                };
+                self.tile_root = Some(TileNode::Split {
+                    id: split_id,
+                    direction,
+                    ratio: DEFAULT_SPLIT_RATIO,
+                    first,
+                    second,
+                });
+            }
+            None => {
+                self.tile_root = Some(TileNode::leaf(tab_id));
+            }
+        }
+        self.active_id = Some(tab_id);
+        self.resize_layout(area.0, area.1, area.2, area.3);
+        self.focus_active();
+        true
+    }
+
+    pub fn build_grid_2x2(&mut self, area: (f64, f64, f64, f64)) -> bool {
+        let ids: Vec<TabId> = self.order.iter().copied().take(4).collect();
+        if ids.is_empty() {
+            return false;
+        }
+        let root = match ids.len() {
+            1 => TileNode::leaf(ids[0]),
+            2 => TileNode::Split {
+                id: self.allocate_split_id(),
+                direction: SplitDir::Horizontal,
+                ratio: 0.5,
+                first: Box::new(TileNode::leaf(ids[0])),
+                second: Box::new(TileNode::leaf(ids[1])),
+            },
+            3 => TileNode::Split {
+                id: self.allocate_split_id(),
+                direction: SplitDir::Horizontal,
+                ratio: 0.5,
+                first: Box::new(TileNode::leaf(ids[0])),
+                second: Box::new(TileNode::Split {
+                    id: self.allocate_split_id(),
+                    direction: SplitDir::Vertical,
+                    ratio: 0.5,
+                    first: Box::new(TileNode::leaf(ids[1])),
+                    second: Box::new(TileNode::leaf(ids[2])),
+                }),
+            },
+            _ => TileNode::Split {
+                id: self.allocate_split_id(),
+                direction: SplitDir::Vertical,
+                ratio: 0.5,
+                first: Box::new(TileNode::Split {
+                    id: self.allocate_split_id(),
+                    direction: SplitDir::Horizontal,
+                    ratio: 0.5,
+                    first: Box::new(TileNode::leaf(ids[0])),
+                    second: Box::new(TileNode::leaf(ids[1])),
+                }),
+                second: Box::new(TileNode::Split {
+                    id: self.allocate_split_id(),
+                    direction: SplitDir::Horizontal,
+                    ratio: 0.5,
+                    first: Box::new(TileNode::leaf(ids[2])),
+                    second: Box::new(TileNode::leaf(ids[3])),
+                }),
+            },
+        };
+        self.tile_root = Some(root);
+        self.saved_tile_root = None;
+        self.resize_layout(area.0, area.1, area.2, area.3);
+        self.focus_active();
+        true
+    }
+
+    pub fn allocate_id(&mut self) -> TabId {
+        let id = self.next_id;
+        self.next_id += 1;
+        id
+    }
+
+    fn allocate_split_id(&mut self) -> u64 {
+        let id = self.next_split_id;
+        self.next_split_id += 1;
+        id
+    }
+
+    pub fn insert_and_activate(&mut self, tab: Tab, bounds: Rect) -> TabId {
+        let id = tab.id;
+        let is_tiled = matches!(self.tile_root, Some(TileNode::Split { .. }));
+        if is_tiled {
+            if let Some(root) = self.tile_root.take() {
+                let mut visible_ids = Vec::new();
+                root.visible_tabs(&mut visible_ids);
+                for vis_id in visible_ids {
+                    if let Some(prev) = self.tabs.get(&vis_id)
+                        && let Some(wv) = prev.webview.as_ref()
+                    {
+                        let _ = wv.set_visible(false);
+                    }
+                }
+                self.saved_tile_root = Some(root);
+            }
+            self.tile_root = Some(TileNode::leaf(id));
+        } else {
+            if let Some(prev_id) = self.active_id
+                && let Some(prev) = self.tabs.get(&prev_id)
+                && let Some(wv) = prev.webview.as_ref()
+            {
+                let _ = wv.set_visible(false);
+            }
+            self.tile_root = Some(TileNode::leaf(id));
+        }
+        if let Some(wv) = tab.webview.as_ref() {
+            let pos = bounds.position.to_physical::<i32>(1.0);
+            let sz = bounds.size.to_physical::<u32>(1.0);
+            apply_webview_bounds_sync(
+                wv,
+                crate::settings::PhysRect {
+                    x: pos.x,
+                    y: pos.y,
+                    width: sz.width,
+                    height: sz.height,
+                },
+            );
+            let _ = wv.set_visible(true);
+            apply_tab_surface(wv, tab.is_transparent);
+            sync_webview_position(wv);
+            let _ = wv.focus();
+        }
+        self.order.push(id);
+        self.tabs.insert(id, tab);
+        self.active_id = Some(id);
+        id
+    }
+
+    pub fn split_active(
+        &mut self,
+        tab: Tab,
+        direction: SplitDir,
+        area: (f64, f64, f64, f64),
+    ) -> TabId {
+        let new_id = tab.id;
+        let split_id = self.allocate_split_id();
+        let active_id = self.active_id;
+
+        self.order.push(new_id);
+        self.tabs.insert(new_id, tab);
+
+        match (active_id, self.tile_root.as_mut()) {
+            (Some(target_id), Some(root)) => {
+                if !root.split_leaf(target_id, new_id, split_id, direction, DEFAULT_SPLIT_RATIO) {
+                    self.tile_root = Some(TileNode::Split {
+                        id: split_id,
+                        direction,
+                        ratio: DEFAULT_SPLIT_RATIO,
+                        first: Box::new(TileNode::leaf(target_id)),
+                        second: Box::new(TileNode::leaf(new_id)),
+                    });
+                }
+            }
+            _ => {
+                self.tile_root = Some(TileNode::leaf(new_id));
+            }
+        }
+
+        self.active_id = Some(new_id);
+        self.saved_tile_root = None;
+        self.resize_layout(area.0, area.1, area.2, area.3);
+        self.focus_active();
+        new_id
+    }
+
+    pub fn set_split_ratio(
+        &mut self,
+        split_id: u64,
+        ratio: f32,
+        area: (f64, f64, f64, f64),
+    ) -> bool {
+        let changed = self
+            .tile_root
+            .as_mut()
+            .map(|root| root.set_split_ratio(split_id, ratio))
+            .unwrap_or(false);
+        if changed {
+            self.resize_layout(area.0, area.1, area.2, area.3);
+        }
+        changed
+    }
+
+    pub fn exit_split(&mut self, area: (f64, f64, f64, f64)) {
+        self.saved_tile_root = None;
+        let Some(active_id) = self.active_id else {
+            self.tile_root = None;
+            return;
+        };
+        self.tile_root = Some(TileNode::leaf(active_id));
+        self.resize_layout(area.0, area.1, area.2, area.3);
+        self.focus_active();
+    }
+
+    pub fn switch_to(&mut self, id: TabId, bounds: Rect) -> Option<TabId> {
+        if !self.tabs.contains_key(&id) {
+            return None;
+        }
+        if self.active_id == Some(id) {
+            if let Some(target) = self.tabs.get(&id)
+                && let Some(wv) = target.webview.as_ref()
+            {
+                let _ = wv.focus();
+            }
+            return Some(id);
+        }
+
+        let already_visible = self
+            .tile_root
+            .as_ref()
+            .map(|root| root.contains_tab(id))
+            .unwrap_or(false);
+
+        if already_visible {
+            self.active_id = Some(id);
+            if let Some(target) = self.tabs.get(&id)
+                && let Some(wv) = target.webview.as_ref()
+            {
+                let _ = wv.focus();
+            }
+            return Some(id);
+        }
+
+        let in_saved_group = self
+            .saved_tile_root
+            .as_ref()
+            .map(|root| root.contains_tab(id))
+            .unwrap_or(false);
+        if in_saved_group {
+            if let Some(prev_root) = self.tile_root.take() {
+                let mut prev_visible = Vec::new();
+                prev_root.visible_tabs(&mut prev_visible);
+                for vis_id in prev_visible {
+                    if let Some(tab) = self.tabs.get(&vis_id)
+                        && let Some(wv) = tab.webview.as_ref()
+                    {
+                        let _ = wv.set_visible(false);
+                    }
+                }
+            }
+            self.tile_root = self.saved_tile_root.take();
+            self.active_id = Some(id);
+            let pos = bounds.position.to_physical::<i32>(1.0);
+            let sz = bounds.size.to_physical::<u32>(1.0);
+            self.resize_layout(
+                pos.x as f64,
+                pos.y as f64,
+                sz.width as f64,
+                sz.height as f64,
+            );
+            self.focus_active();
+            return Some(id);
+        }
+
+        if matches!(self.tile_root, Some(TileNode::Split { .. })) {
+            if let Some(root) = self.tile_root.take() {
+                let mut prev_visible = Vec::new();
+                root.visible_tabs(&mut prev_visible);
+                for vis_id in prev_visible {
+                    if vis_id != id
+                        && let Some(tab) = self.tabs.get(&vis_id)
+                        && let Some(wv) = tab.webview.as_ref()
+                    {
+                        let _ = wv.set_visible(false);
+                    }
+                }
+                self.saved_tile_root = Some(root);
+            }
+        } else {
+            let mut prev_visible = Vec::new();
+            if let Some(root) = self.tile_root.as_ref() {
+                root.visible_tabs(&mut prev_visible);
+            }
+            for vis_id in prev_visible {
+                if vis_id != id
+                    && let Some(tab) = self.tabs.get(&vis_id)
+                    && let Some(wv) = tab.webview.as_ref()
+                {
+                    let _ = wv.set_visible(false);
+                }
+            }
+        }
+        self.tile_root = Some(TileNode::leaf(id));
+        if let Some(target) = self.tabs.get(&id)
+            && let Some(wv) = target.webview.as_ref()
+        {
+            let pos = bounds.position.to_physical::<i32>(1.0);
+            let sz = bounds.size.to_physical::<u32>(1.0);
+            apply_webview_bounds_sync(
+                wv,
+                crate::settings::PhysRect {
+                    x: pos.x,
+                    y: pos.y,
+                    width: sz.width,
+                    height: sz.height,
+                },
+            );
+            let _ = wv.set_visible(true);
+            apply_tab_surface(wv, target.is_transparent);
+            sync_webview_position(wv);
+            let _ = wv.focus();
+        }
+        self.active_id = Some(id);
+        Some(id)
+    }
+
+    pub fn close_tab(&mut self, id: TabId, area: (f64, f64, f64, f64)) -> Option<Option<TabId>> {
+        let pos = self.order.iter().position(|&item| item == id)?;
+        self.order.remove(pos);
+        let removed = self.tabs.remove(&id)?;
+        if !removed.url.is_empty() && removed.url != "app://newtab" {
+            self.closed_tabs.push(ClosedTabEntry {
+                title: removed.title.clone(),
+                url: removed.url.clone(),
+            });
+        }
+        if let Some(wv) = removed.webview.as_ref() {
+            let _ = wv.set_visible(false);
+        }
+        drop(removed);
+
+        let next_root = self.tile_root.take().and_then(|root| root.remove_leaf(id));
+        self.tile_root = next_root;
+        let next_saved = self
+            .saved_tile_root
+            .take()
+            .and_then(|root| root.remove_leaf(id));
+        self.saved_tile_root = match next_saved {
+            Some(node @ TileNode::Split { .. }) => Some(node),
+            _ => None,
+        };
+
+        if self.active_id == Some(id) {
+            let next_active = if let Some(root) = self.tile_root.as_ref() {
+                let mut remaining = Vec::new();
+                root.visible_tabs(&mut remaining);
+                remaining.first().copied()
+            } else if self.order.is_empty() {
+                None
+            } else {
+                let next_idx = pos.min(self.order.len() - 1);
+                let fallback = self.order[next_idx];
+                self.tile_root = Some(TileNode::leaf(fallback));
+                Some(fallback)
+            };
+            self.active_id = next_active;
+        }
+
+        if self.tile_root.is_some() {
+            self.resize_layout(area.0, area.1, area.2, area.3);
+            self.focus_active();
+        }
+
+        Some(self.active_id)
+    }
+
+    pub fn pop_closed_tab(&mut self) -> Option<ClosedTabEntry> {
+        self.closed_tabs.pop()
+    }
+
+    pub fn cycle_tab_id(&self, delta: isize) -> Option<TabId> {
+        if self.order.is_empty() {
+            return None;
+        }
+        let current = self
+            .active_id
+            .and_then(|aid| self.order.iter().position(|&id| id == aid))
+            .unwrap_or(0) as isize;
+        let len = self.order.len() as isize;
+        let target = (current + delta).rem_euclid(len) as usize;
+        self.order.get(target).copied()
+    }
+
+    pub fn tab_id_at_index(&self, index: usize) -> Option<TabId> {
+        if self.order.is_empty() {
+            return None;
+        }
+        if index == 8 {
+            return self.order.last().copied();
+        }
+        self.order.get(index).copied()
+    }
+
+    pub fn focus_active(&self) {
+        if let Some(tab) = self.active_tab()
+            && let Some(wv) = tab.webview.as_ref()
+        {
+            let _ = wv.focus();
+        }
+    }
+
+    // --- Consultas y layout BSP ---
+
+    pub fn active_id(&self) -> Option<TabId> {
+        self.active_id
+    }
+
+    pub fn active_tab(&self) -> Option<&Tab> {
+        self.active_id.and_then(|id| self.tabs.get(&id))
+    }
+
+    pub fn get(&self, id: TabId) -> Option<&Tab> {
+        self.tabs.get(&id)
+    }
+
+    pub fn all_tabs(&self) -> impl Iterator<Item = &Tab> {
+        self.tabs.values()
+    }
+
+    pub fn compute_dividers(&self, area: PhysRect) -> Vec<SplitDivider> {
+        let Some(root) = self.tile_root.as_ref() else {
+            return Vec::new();
+        };
+        let mut dividers = Vec::new();
+        root.compute_dividers(
+            area.x as f64,
+            area.y as f64,
+            area.width as f64,
+            area.height as f64,
+            self.effective_tile_gap(),
+            &mut dividers,
+        );
+        dividers
+    }
+
+    pub fn visible_tab_rects(
+        &self,
+        area: crate::settings::PhysRect,
+    ) -> Vec<(TabId, crate::settings::PhysRect)> {
+        let Some(root) = self.tile_root.as_ref() else {
+            return Vec::new();
+        };
+        let mut rects = Vec::new();
+        root.compute_rects(
+            area.x as f64,
+            area.y as f64,
+            area.width as f64,
+            area.height as f64,
+            self.effective_tile_gap(),
+            &mut rects,
+        );
+        rects
+            .into_iter()
+            .map(|r| {
+                (
+                    r.tab_id,
+                    crate::settings::PhysRect {
+                        x: r.x.round() as i32,
+                        y: r.y.round() as i32,
+                        width: r.width.max(0.0).round() as u32,
+                        height: r.height.max(0.0).round() as u32,
+                    },
+                )
+            })
+            .collect()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.tabs.is_empty()
+    }
+
+    pub fn len(&self) -> usize {
+        self.tabs.len()
+    }
+
+    pub fn tile_layout_json(&self) -> Option<serde_json::Value> {
+        self.tile_root.as_ref().map(TileNode::to_json)
+    }
+
+    pub fn resize_active(&self, bounds: Rect) {
+        if let Some(tab) = self.active_tab()
+            && let Some(wv) = tab.webview.as_ref()
+        {
+            let pos = bounds.position.to_physical::<i32>(1.0);
+            let sz = bounds.size.to_physical::<u32>(1.0);
+            apply_webview_bounds_sync(
+                wv,
+                crate::settings::PhysRect {
+                    x: pos.x,
+                    y: pos.y,
+                    width: sz.width,
+                    height: sz.height,
+                },
+            );
+            let _ = wv.set_visible(true);
+            apply_tab_surface(wv, tab.is_transparent);
+            sync_webview_position(wv);
+        }
+    }
+
+    pub fn resize_layout(&self, x: f64, y: f64, width: f64, height: f64) {
+        let Some(root) = self.tile_root.as_ref() else {
+            return;
+        };
+        let mut rects = Vec::new();
+        root.compute_rects(x, y, width, height, self.effective_tile_gap(), &mut rects);
+
+        let visible_ids: Vec<TabId> = rects.iter().map(|r| r.tab_id).collect();
+        for (tab_id, tab) in &self.tabs {
+            if !visible_ids.contains(tab_id)
+                && let Some(wv) = tab.webview.as_ref()
+            {
+                let _ = wv.set_visible(false);
+            }
+        }
+        for tile in rects {
+            if let Some(tab) = self.tabs.get(&tile.tab_id)
+                && let Some(wv) = tab.webview.as_ref()
+            {
+                apply_webview_bounds_sync(
+                    wv,
+                    crate::settings::PhysRect {
+                        x: tile.x.round() as i32,
+                        y: tile.y.round() as i32,
+                        width: tile.width.max(0.0).round() as u32,
+                        height: tile.height.max(0.0).round() as u32,
+                    },
+                );
+                let _ = wv.set_visible(true);
+                apply_tab_surface(wv, tab.is_transparent);
+                sync_webview_position(wv);
+            }
+        }
+    }
+
+    pub fn update_url(&mut self, id: TabId, raw_url: &str) -> Option<(String, String, bool)> {
+        let tab = self.tabs.get_mut(&id)?;
+        let normalized = canonical_url(raw_url);
+        let transparent = is_transparent_url(&normalized);
+        tab.url = normalized.clone();
+        if tab.is_transparent != transparent {
+            tab.is_transparent = transparent;
+            if let Some(wv) = tab.webview.as_ref() {
+                apply_tab_surface(wv, transparent);
+            }
+        }
+        if normalized == "app://newtab" {
+            tab.title = "Nueva pestaña".to_string();
+        } else if normalized == "app://settings" {
+            tab.title = "Configuración".to_string();
+        }
+        Some((normalized, tab.title.clone(), transparent))
+    }
+
+    pub fn update_title(&mut self, id: TabId, title: &str) -> Option<String> {
+        let tab = self.tabs.get_mut(&id)?;
+        let clean = title.trim();
+        if !clean.is_empty() && !tab.is_transparent {
+            tab.title = clean.to_string();
+        }
+        Some(tab.title.clone())
+    }
+
+    pub fn set_audio_state(&mut self, id: TabId, is_playing: bool, is_muted: bool) -> bool {
+        let Some(tab) = self.tabs.get_mut(&id) else {
+            return false;
+        };
+        let changed = tab.is_playing_audio != is_playing || tab.is_muted != is_muted;
+        tab.is_playing_audio = is_playing;
+        tab.is_muted = is_muted;
+        changed
+    }
+
+    pub fn set_zoom(&mut self, id: TabId, factor: f64) {
+        if let Some(tab) = self.tabs.get_mut(&id) {
+            tab.zoom_factor = factor;
+        }
+    }
+
+    pub fn can_hibernate(&self, id: TabId) -> bool {
+        if self.active_id == Some(id) {
+            return false;
+        }
+        if let Some(root) = self.tile_root.as_ref()
+            && root.contains_tab(id)
+        {
+            return false;
+        }
+        match self.tabs.get(&id) {
+            Some(tab) => !tab.is_playing_audio && !tab.hibernated && tab.webview.is_some(),
+            None => false,
+        }
+    }
+
+    pub fn hibernate_tab(&mut self, id: TabId) -> bool {
+        if !self.can_hibernate(id) {
+            return false;
+        }
+        if let Some(tab) = self.tabs.get_mut(&id) {
+            if let Some(wv) = tab.webview.take() {
+                let _ = wv.set_visible(false);
+                drop(wv);
+            }
+            tab.hibernated = true;
+            return true;
+        }
+        false
+    }
+
+    pub fn hibernate_all_inactive(&mut self) -> usize {
+        let targets: Vec<TabId> = self
+            .order
+            .iter()
+            .copied()
+            .filter(|&id| self.can_hibernate(id))
+            .collect();
+        let mut count = 0;
+        for id in targets {
+            if self.hibernate_tab(id) {
+                count += 1;
+            }
+        }
+        count
+    }
+
+    pub fn set_tab_webview(&mut self, id: TabId, webview: WebView, bounds: Rect) {
+        if let Some(tab) = self.tabs.get_mut(&id) {
+            let pos = bounds.position.to_physical::<i32>(1.0);
+            let sz = bounds.size.to_physical::<u32>(1.0);
+            apply_webview_bounds_sync(
+                &webview,
+                crate::settings::PhysRect {
+                    x: pos.x,
+                    y: pos.y,
+                    width: sz.width,
+                    height: sz.height,
+                },
+            );
+            let _ = webview.set_visible(true);
+            apply_tab_surface(&webview, tab.is_transparent);
+            sync_webview_position(&webview);
+            let _ = webview.focus();
+            tab.webview = Some(webview);
+            tab.hibernated = false;
+        }
+    }
+
+    pub fn resource_stats(&self) -> (Vec<TabResourceInfo>, usize, usize) {
+        let mut list = Vec::with_capacity(self.order.len());
+        let mut active_count = 0_usize;
+        let mut hibernated_count = 0_usize;
+        for &id in &self.order {
+            if let Some(tab) = self.tabs.get(&id) {
+                let status = if tab.hibernated || tab.webview.is_none() {
+                    hibernated_count += 1;
+                    TabResourceStatus::Hibernated
+                } else if self.active_id == Some(id)
+                    || self
+                        .tile_root
+                        .as_ref()
+                        .map(|r| r.contains_tab(id))
+                        .unwrap_or(false)
+                {
+                    active_count += 1;
+                    TabResourceStatus::Active
+                } else {
+                    TabResourceStatus::Background
+                };
+                list.push(TabResourceInfo {
+                    tab_id: tab.id,
+                    title: tab.title.clone(),
+                    url: tab.url.clone(),
+                    status,
+                    is_playing_audio: tab.is_playing_audio,
+                    pinned: tab.pinned,
+                });
+            }
+        }
+        (list, active_count, hibernated_count)
+    }
+
+    pub fn pinned_indices(&self) -> Vec<usize> {
+        self.order
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, id)| {
+                if self.tabs.get(id).map(|t| t.pinned).unwrap_or(false) {
+                    Some(idx)
+                } else {
+                    None
+                }
+            })
+            .collect()
+    }
+
+    pub fn session_snapshot(&self) -> (Vec<String>, usize, String) {
+        let urls: Vec<String> = self
+            .order
+            .iter()
+            .filter_map(|id| self.tabs.get(id))
+            .map(|tab| tab.url.clone())
+            .collect();
+        let active_index = self
+            .active_id
+            .and_then(|aid| self.order.iter().position(|&id| id == aid))
+            .unwrap_or(0);
+        let layout_json = self
+            .tile_layout_json()
+            .and_then(|v| serde_json::to_string(&v).ok())
+            .unwrap_or_else(|| "{\"kind\":\"leaf\"}".to_string());
+        (urls, active_index, layout_json)
+    }
+
+    pub fn snapshot(&self) -> (Vec<TabInfo>, Option<TabId>) {
+        let infos = self
+            .order
+            .iter()
+            .filter_map(|id| self.tabs.get(id))
+            .map(|tab| TabInfo {
+                id: tab.id,
+                title: tab.title.clone(),
+                url: tab.url.clone(),
+                is_transparent: tab.is_transparent,
+                can_go_back: tab
+                    .webview
+                    .as_ref()
+                    .and_then(|wv| wv.can_go_back().ok())
+                    .unwrap_or(false),
+                can_go_forward: tab
+                    .webview
+                    .as_ref()
+                    .and_then(|wv| wv.can_go_forward().ok())
+                    .unwrap_or(false),
+                is_playing_audio: tab.is_playing_audio,
+                is_muted: tab.is_muted,
+                pinned: tab.pinned,
+                hibernated: tab.hibernated,
+            })
+            .collect();
+        (infos, self.active_id)
+    }
+}
+
+// --- Pruebas unitarias de árbol BSP y pila LIFO ---
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bsp_nested_split_and_geometry() {
+        let mut root = TileNode::leaf(1);
+        assert!(root.split_leaf(1, 2, 10, SplitDir::Horizontal, 0.5));
+        assert!(root.split_leaf(2, 3, 11, SplitDir::Vertical, 0.25));
+        assert!(root.set_split_ratio(10, 0.95));
+        assert!(root.set_split_ratio(11, 0.05));
+
+        let mut rects = Vec::new();
+        root.compute_rects(0.0, 0.0, 1000.0, 500.0, 0.0, &mut rects);
+        assert_eq!(rects.len(), 3);
+        assert_eq!(rects[0].tab_id, 1);
+        assert_eq!(rects[0].width, 800.0);
+        assert_eq!(rects[1].tab_id, 2);
+        assert_eq!(rects[1].x, 800.0);
+        assert_eq!(rects[1].height, 100.0);
+        assert_eq!(rects[2].tab_id, 3);
+        assert_eq!(rects[2].y, 100.0);
+        assert_eq!(rects[2].height, 400.0);
+
+        let collapsed = root.remove_leaf(2).unwrap();
+        let mut after = Vec::new();
+        collapsed.compute_rects(0.0, 0.0, 1000.0, 500.0, 0.0, &mut after);
+        assert_eq!(after.len(), 2);
+        assert_eq!(after[1].tab_id, 3);
+        assert_eq!(after[1].height, 500.0);
+    }
+
+    #[test]
+    fn clamp_ratio_handles_edges_and_nan() {
+        assert_eq!(clamp_split_ratio(0.01), MIN_SPLIT_RATIO);
+        assert_eq!(clamp_split_ratio(0.99), MAX_SPLIT_RATIO);
+        assert_eq!(clamp_split_ratio(f32::NAN), DEFAULT_SPLIT_RATIO);
+        assert_eq!(clamp_split_ratio(0.45), 0.45);
+    }
+
+    #[test]
+    fn closed_tabs_lifo_respects_limit() {
+        let mut stack = ClosedTabStack::default();
+        for idx in 1..=25 {
+            stack.push(ClosedTabEntry {
+                title: format!("Tab {idx}"),
+                url: format!("https://example.com/{idx}"),
+            });
+        }
+
+        assert_eq!(stack.len(), MAX_CLOSED_TABS);
+        assert_eq!(stack.pop().unwrap().title, "Tab 25");
+        assert_eq!(stack.pop().unwrap().title, "Tab 24");
+
+        let mut last = None;
+        while let Some(item) = stack.pop() {
+            last = Some(item);
+        }
+        assert_eq!(last.unwrap().title, "Tab 6");
+        assert!(stack.is_empty());
+    }
+
+    #[test]
+    fn detects_hyprland_tile_zones_and_center() {
+        let panel = PhysRect {
+            x: 0,
+            y: 78,
+            width: 1000,
+            height: 800,
+        };
+        assert_eq!(detect_tile_zone(panel, 100, 478), Some(DockZone::Left));
+        assert_eq!(detect_tile_zone(panel, 900, 478), Some(DockZone::Right));
+        assert_eq!(detect_tile_zone(panel, 500, 120), Some(DockZone::Top));
+        assert_eq!(detect_tile_zone(panel, 500, 780), Some(DockZone::Bottom));
+        assert_eq!(detect_tile_zone(panel, 500, 478), None);
+        assert_eq!(detect_tile_zone(panel, -10, 478), None);
+        assert_eq!(detect_tile_zone(panel, 1000, 478), None);
+        assert_eq!(detect_tile_zone(panel, 40, 220), Some(DockZone::Left));
+        assert_eq!(detect_tile_zone(panel, 280, 90), Some(DockZone::Top));
+    }
+
+    #[test]
+    fn bsp_subdivides_one_to_two_to_three_without_overlap() {
+        let gap = 6.0;
+        let mut root = TileNode::leaf(1);
+
+        let mut rects1 = Vec::new();
+        root.compute_rects(0.0, 0.0, 1200.0, 800.0, gap, &mut rects1);
+        assert_eq!(rects1.len(), 1);
+        assert_eq!(rects1[0].width, 1200.0);
+        assert_eq!(rects1[0].height, 800.0);
+
+        assert!(root.split_leaf_in_zone(1, 2, 1, DockZone::Right, 0.5));
+        let mut rects2 = Vec::new();
+        root.compute_rects(0.0, 0.0, 1200.0, 800.0, gap, &mut rects2);
+        assert_eq!(rects2.len(), 2);
+        assert_eq!(rects2[0].width, 597.0);
+        assert_eq!(rects2[1].x, 603.0);
+        assert_eq!(rects2[1].width, 597.0);
+        assert_eq!(rects2[1].x - (rects2[0].x + rects2[0].width), gap);
+
+        assert!(root.split_leaf_in_zone(2, 3, 2, DockZone::Top, 0.5));
+        let mut rects3 = Vec::new();
+        root.compute_rects(0.0, 0.0, 1200.0, 800.0, gap, &mut rects3);
+        assert_eq!(rects3.len(), 3);
+        for i in 0..rects3.len() {
+            assert!(rects3[i].x >= 0.0);
+            assert!(rects3[i].y >= 0.0);
+            assert!(rects3[i].x + rects3[i].width <= 1200.0);
+            assert!(rects3[i].y + rects3[i].height <= 800.0);
+            for j in (i + 1)..rects3.len() {
+                let a = rects3[i];
+                let b = rects3[j];
+                let overlaps = a.x < b.x + b.width
+                    && a.x + a.width > b.x
+                    && a.y < b.y + b.height
+                    && a.y + a.height > b.y;
+                assert!(!overlaps, "rects {:?} and {:?} overlap", a, b);
+            }
+        }
+        assert_eq!(rects3[1].tab_id, 3);
+        assert_eq!(rects3[2].tab_id, 2);
+        assert_eq!(rects3[2].y - (rects3[1].y + rects3[1].height), gap);
+    }
+
+    #[test]
+    fn dragging_active_single_tab_previews_and_pairs_with_partner() {
+        let mut mgr = TabManager::new();
+        mgr.set_tile_gap(6.0);
+        for id in [1_u64, 2_u64] {
+            mgr.order.push(id);
+            mgr.tabs.insert(
+                id,
+                Tab {
+                    id,
+                    title: format!("T{id}"),
+                    url: "app://newtab".to_string(),
+                    is_transparent: true,
+                    is_playing_audio: false,
+                    is_muted: false,
+                    pinned: false,
+                    hibernated: false,
+                    zoom_factor: 1.0,
+                    webview: None,
+                },
+            );
+        }
+        mgr.active_id = Some(1);
+        mgr.tile_root = Some(TileNode::leaf(1));
+
+        let area = PhysRect {
+            x: 0,
+            y: 78,
+            width: 1000,
+            height: 700,
+        };
+        let hit = mgr
+            .preview_tile_hit(area, 900, 400, Some(1))
+            .expect("active tab drag should hit right zone");
+        assert_eq!(hit.target_tab_id, 1);
+        assert_eq!(hit.zone, DockZone::Right);
+
+        assert!(mgr.attach_tab_to_panel_zone(
+            1,
+            hit.target_tab_id,
+            hit.zone,
+            (0.0, 78.0, 1000.0, 700.0)
+        ));
+        let rects = mgr.visible_tab_rects(area);
+        assert_eq!(rects.len(), 2);
+        assert_eq!(rects[0].0, 2);
+        assert_eq!(rects[1].0, 1);
+        assert_eq!(rects[1].1.x - (rects[0].1.x + rects[0].1.width as i32), 6);
+    }
+
+    #[test]
+    fn compute_dividers_matches_nested_bsp_gaps() {
+        let mut root = TileNode::leaf(1);
+        assert!(root.split_leaf_in_zone(1, 2, 10, DockZone::Right, 0.5));
+        assert!(root.split_leaf_in_zone(2, 3, 11, DockZone::Bottom, 0.4));
+
+        let mut divs = Vec::new();
+        root.compute_dividers(0.0, 78.0, 1200.0, 800.0, 6.0, &mut divs);
+        assert_eq!(divs.len(), 2);
+
+        assert_eq!(divs[0].split_id, 10);
+        assert!(divs[0].horizontal);
+        assert_eq!(divs[0].hit_rect.x, 597);
+        assert_eq!(divs[0].hit_rect.width, 6);
+        assert_eq!(divs[0].hit_rect.y, 78);
+        assert_eq!(divs[0].hit_rect.height, 800);
+
+        assert_eq!(divs[1].split_id, 11);
+        assert!(!divs[1].horizontal);
+        assert_eq!(divs[1].hit_rect.x, 603);
+        assert_eq!(divs[1].hit_rect.width, 597);
+        assert_eq!(divs[1].hit_rect.y, 78 + 317);
+        assert_eq!(divs[1].hit_rect.height, 6);
+    }
+
+    #[test]
+    fn web_tabs_use_zero_gap_edge_to_edge_with_invisible_seam_hit() {
+        let mut mgr = TabManager::new();
+        mgr.set_tile_gap(6.0);
+        for (id, transparent) in [(1_u64, false), (2_u64, false)] {
+            mgr.order.push(id);
+            mgr.tabs.insert(
+                id,
+                Tab {
+                    id,
+                    title: format!("Web {id}"),
+                    url: "https://example.com".to_string(),
+                    is_transparent: transparent,
+                    is_playing_audio: false,
+                    is_muted: false,
+                    pinned: false,
+                    hibernated: false,
+                    zoom_factor: 1.0,
+                    webview: None,
+                },
+            );
+        }
+        mgr.active_id = Some(1);
+        mgr.tile_root = Some(TileNode::Split {
+            id: 1,
+            direction: SplitDir::Horizontal,
+            ratio: 0.5,
+            first: Box::new(TileNode::leaf(1)),
+            second: Box::new(TileNode::leaf(2)),
+        });
+
+        assert_eq!(mgr.effective_tile_gap(), 0.0);
+        let area = PhysRect {
+            x: 0,
+            y: 78,
+            width: 1200,
+            height: 800,
+        };
+        let rects = mgr.visible_tab_rects(area);
+        assert_eq!(rects.len(), 2);
+        assert_eq!(rects[0].1.width, 600);
+        assert_eq!(rects[1].1.x, 600);
+        assert_eq!(rects[1].1.width, 600);
+
+        let divs = mgr.compute_dividers(area);
+        assert_eq!(divs.len(), 1);
+        assert_eq!(divs[0].hit_rect.x, 597);
+        assert_eq!(divs[0].hit_rect.width, 6);
+    }
+
+    #[test]
+    fn new_tab_preserves_tiled_workspace_and_switching_back_restores_it() {
+        let mut mgr = TabManager::new();
+        for id in [1_u64, 2_u64] {
+            mgr.order.push(id);
+            mgr.tabs.insert(
+                id,
+                Tab {
+                    id,
+                    title: format!("T{id}"),
+                    url: "https://example.com".to_string(),
+                    is_transparent: false,
+                    is_playing_audio: false,
+                    is_muted: false,
+                    pinned: false,
+                    hibernated: false,
+                    zoom_factor: 1.0,
+                    webview: None,
+                },
+            );
+        }
+        mgr.active_id = Some(1);
+        mgr.tile_root = Some(TileNode::Split {
+            id: 1,
+            direction: SplitDir::Horizontal,
+            ratio: 0.25,
+            first: Box::new(TileNode::leaf(1)),
+            second: Box::new(TileNode::leaf(2)),
+        });
+
+        let bounds = Rect {
+            position: PhysicalPosition::new(0, 78).into(),
+            size: PhysicalSize::new(1000, 700).into(),
+        };
+        let tab3 = Tab {
+            id: 3,
+            title: "New".to_string(),
+            url: "app://newtab".to_string(),
+            is_transparent: true,
+            is_playing_audio: false,
+            is_muted: false,
+            pinned: false,
+            hibernated: false,
+            zoom_factor: 1.0,
+            webview: None,
+        };
+        mgr.insert_and_activate(tab3, bounds);
+        assert_eq!(mgr.active_id(), Some(3));
+        assert_eq!(mgr.tile_root, Some(TileNode::leaf(3)));
+        assert!(mgr.saved_tile_root.as_ref().unwrap().contains_tab(1));
+        assert!(mgr.saved_tile_root.as_ref().unwrap().contains_tab(2));
+
+        mgr.switch_to(1, bounds);
+        assert_eq!(mgr.active_id(), Some(1));
+        assert!(mgr.saved_tile_root.is_none());
+        let rects = mgr.visible_tab_rects(PhysRect {
+            x: 0,
+            y: 78,
+            width: 1000,
+            height: 700,
+        });
+        assert_eq!(rects.len(), 2);
+        assert_eq!(rects[0].0, 1);
+        assert_eq!(rects[0].1.width, 250);
+        assert_eq!(rects[1].0, 2);
+        assert_eq!(rects[1].1.width, 750);
+    }
+}

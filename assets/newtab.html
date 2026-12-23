@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Nueva pestaña — NavIto</title>
+  <link rel="stylesheet" href="/newtab.css" />
+</head>
+<body class="bg-transparent-mode">
+  <div id="custom-bg-layer" class="custom-bg-layer" aria-hidden="true">
+    <img id="bg-image" class="bg-media hidden" alt="" />
+    <video id="bg-video" class="bg-media hidden" autoplay loop muted playsinline></video>
+  </div>
+  <div id="bg-tint-layer" class="bg-tint-layer" aria-hidden="true"></div>
+  <main class="stage">
+    <div class="search-stack">
+      <form id="search-form" class="glass search-bar">
+        <span class="search-icon" aria-hidden="true">
+          <svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+            <circle cx="9" cy="9" r="5.5" />
+            <path d="M13.2 13.2L17 17" />
+          </svg>
+        </span>
+        <span id="search-bang-pill" class="bang-pill hidden"></span>
+        <input
+          id="search-input"
+          type="text"
+          autocomplete="off"
+          spellcheck="false"
+          placeholder="Buscar en Google o escribir URL (!g, !yt, !gh, !w, !tg, !ddg)"
+        />
+        <button id="btn-open-palette" class="hint-pill" type="button" title="Abrir paleta de comandos">Ctrl+K</button>
+      </form>
+      <ul id="search-results" class="glass results hidden"></ul>
+    </div>
+
+    <section id="shortcuts" class="shortcuts" aria-label="Accesos directos"></section>
+  </main>
+
+  <div id="shortcut-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="Añadir acceso directo">
+    <form id="shortcut-form" class="glass modal-card">
+      <h2>Nuevo acceso directo</h2>
+      <label class="field">
+        <span>Nombre</span>
+        <input id="shortcut-title-input" type="text" required maxlength="32" placeholder="Ej: GitHub" />
+      </label>
+      <label class="field">
+        <span>URL</span>
+        <input id="shortcut-url-input" type="text" required placeholder="https://github.com" />
+      </label>
+      <div class="modal-actions">
+        <button id="btn-shortcut-cancel" class="btn-secondary" type="button">Cancelar</button>
+        <button class="btn-primary" type="submit">Guardar</button>
+      </div>
+    </form>
+  </div>
+
+  <div id="palette-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="Paleta de comandos">
+    <div class="glass palette-card">
+      <div class="palette-header">
+        <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+          <circle cx="9" cy="9" r="5.5" />
+          <path d="M13.2 13.2L17 17" />
+        </svg>
+        <input
+          id="palette-input"
+          type="text"
+          autocomplete="off"
+          spellcheck="false"
+          placeholder="Historial, marcadores, accesos, bangs o cálculo (ej: (24+6)/5)"
+        />
+        <span id="palette-toast" class="palette-toast hidden"></span>
+        <button id="btn-palette-esc" class="hint-pill" type="button">Esc</button>
+      </div>
+      <ul id="palette-list" class="palette-list"></ul>
+    </div>
+  </div>
+
+  <script src="/newtab.js"></script>
+</body>
+</html>

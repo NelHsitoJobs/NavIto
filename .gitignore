@@ -1,0 +1,12 @@
+/target/
+/dist/
+*.log
+*.db
+*.db-wal
+*.db-shm
+navito_debug.txt
+.env
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
