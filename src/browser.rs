@@ -193,6 +193,7 @@ pub struct BrowserApp {
     window: Window,
     detached_windows: HashMap<WindowId, DetachedWindow>,
     web_context: WebContext,
+    ui_web_context: WebContext,
     chrome_ui: WebView,
     addons_panel: WebView,
     tile_overlay: WebView,
@@ -266,10 +267,12 @@ impl BrowserApp {
         let (chrome_phys, _) = settings.window_rects_physical(client_size, client_scale);
         let chrome_bounds = chrome_phys.to_wry_rect();
 
+        let mut ui_web_context = WebContext::new(Some(ensure_profile_subdir("ui_profile")));
+
         let chrome_proxy = proxy.clone();
         let chrome_ready_proxy = proxy.clone();
         let chrome_bg = Arc::clone(&custom_bg_path);
-        let chrome_builder = WebViewBuilder::new()
+        let chrome_builder = WebViewBuilder::new_with_web_context(&mut ui_web_context)
             .with_bounds(chrome_bounds)
             .with_transparent(true)
             .with_background_color(TRANSPARENT_BG)
@@ -302,7 +305,7 @@ impl BrowserApp {
 
         let panel_proxy = proxy.clone();
         let panel_bg = Arc::clone(&custom_bg_path);
-        let panel_builder = WebViewBuilder::new()
+        let panel_builder = WebViewBuilder::new_with_web_context(&mut ui_web_context)
             .with_bounds(addons_hub_rect_physical(client_size, client_scale))
             .with_visible(false)
             .with_transparent(true)
@@ -330,7 +333,7 @@ impl BrowserApp {
 
         let (_, initial_content_phys) = settings.window_rects_physical(client_size, client_scale);
         let overlay_bg = Arc::clone(&custom_bg_path);
-        let overlay_builder = WebViewBuilder::new()
+        let overlay_builder = WebViewBuilder::new_with_web_context(&mut ui_web_context)
             .with_bounds(initial_content_phys.to_wry_rect())
             .with_visible(false)
             .with_transparent(true)
@@ -355,12 +358,7 @@ impl BrowserApp {
         let permissions = PermissionManager::new(&storage);
         let passwords = PasswordVault::new();
 
-        let profile_dir = addons::navito_root().map(|root| {
-            let dir = root.join("profile");
-            let _ = fs::create_dir_all(&dir);
-            dir
-        });
-        let web_context = WebContext::new(profile_dir);
+        let web_context = WebContext::new(Some(ensure_profile_subdir("profile")));
 
         let mut tabs = TabManager::new();
         tabs.set_tile_gap(settings.get().tiling_gap_px as f64);
@@ -369,6 +367,7 @@ impl BrowserApp {
             window,
             detached_windows: HashMap::new(),
             web_context,
+            ui_web_context,
             chrome_ui,
             addons_panel,
             tile_overlay,
@@ -3170,7 +3169,7 @@ impl BrowserApp {
         let chrome_proxy = self.proxy.clone();
         let ready_proxy = self.proxy.clone();
         let chrome_bg = Arc::clone(&self.custom_bg_path);
-        let chrome_builder = WebViewBuilder::new()
+        let chrome_builder = WebViewBuilder::new_with_web_context(&mut self.ui_web_context)
             .with_bounds(chrome_bounds)
             .with_transparent(true)
             .with_background_color(TRANSPARENT_BG)
@@ -3206,7 +3205,7 @@ impl BrowserApp {
             .settings
             .window_rects_physical(client_size, client_scale);
         let overlay_bg = Arc::clone(&self.custom_bg_path);
-        let overlay_builder = WebViewBuilder::new()
+        let overlay_builder = WebViewBuilder::new_with_web_context(&mut self.ui_web_context)
             .with_bounds(initial_content_phys.to_wry_rect())
             .with_visible(false)
             .with_transparent(true)
@@ -6027,6 +6026,18 @@ fn addons_shield_rect_physical(size: PhysicalSize<u32>, scale: f64) -> Rect {
         height: panel_h.max(1) as u32,
     }
     .to_wry_rect()
+}
+
+fn ensure_profile_subdir(name: &str) -> PathBuf {
+    if let Some(root) = addons::navito_root() {
+        let dir = root.join(name);
+        if fs::create_dir_all(&dir).is_ok() {
+            return dir;
+        }
+    }
+    let fallback = std::env::temp_dir().join(format!("navito_{name}"));
+    let _ = fs::create_dir_all(&fallback);
+    fallback
 }
 
 fn build_child_webview(

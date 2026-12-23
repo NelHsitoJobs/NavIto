@@ -31,6 +31,15 @@ use crate::ipc::AppEvent;
 
 // --- Punto de entrada ---
 
+fn show_startup_error(message: &str) {
+    let _ = rfd::MessageDialog::new()
+        .set_level(rfd::MessageLevel::Error)
+        .set_title("NavIto — Error de inicio")
+        .set_description(message)
+        .set_buttons(rfd::MessageButtons::Ok)
+        .show();
+}
+
 fn main() {
     let launch_url = single_instance::extract_launch_url_from_args();
     if matches!(
@@ -58,11 +67,23 @@ fn main() {
         window_builder = window_builder.with_taskbar_icon(browser::load_window_icon());
     }
 
-    let window = window_builder
-        .build(&event_loop)
-        .expect("No se pudo crear la ventana principal");
+    let window = match window_builder.build(&event_loop) {
+        Ok(window) => window,
+        Err(err) => {
+            show_startup_error(&format!("No se pudo crear la ventana principal:\n{err}"));
+            return;
+        }
+    };
 
-    let mut app = BrowserApp::new(window, proxy).expect("No se pudo inicializar el navegador");
+    let mut app = match BrowserApp::new(window, proxy) {
+        Ok(app) => app,
+        Err(err) => {
+            show_startup_error(&format!(
+                "No se pudo inicializar NavIto:\n{err}\n\nVerifica que Microsoft Edge WebView2 Runtime esté instalado."
+            ));
+            return;
+        }
+    };
     if let Some(url) = launch_url {
         app.open_external_url(Some(url));
     }
