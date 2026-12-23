@@ -28,11 +28,12 @@ fn main() {
         res.set_icon("assets/icon.ico");
         res.set_manifest(DPI_MANIFEST);
         res.set("ProductName", "NavIto Browser");
+        res.set("CompanyName", "NelHsito");
         res.set(
             "FileDescription",
             "NavIto - Fast, Lightweight & Transparent Web Browser",
         );
-        res.set("LegalCopyright", "Copyright © 2026 NavIto");
+        res.set("LegalCopyright", "Copyright © 2026 NelHsito");
         res.compile().unwrap();
     }
 }

@@ -1,5 +1,6 @@
 name = "navito"
 product-name = "NavIto"
+publisher = "NelHsito"
 identifier = "app.navito.browser"
 version = "0.1.0"
 description = "Navegador rápido y transparente en Rust con tao y wry"
