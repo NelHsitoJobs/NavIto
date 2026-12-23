@@ -4,6 +4,7 @@ identifier = "app.navito.browser"
 version = "0.1.0"
 description = "Navegador rápido y transparente en Rust con tao y wry"
 out-dir = "./dist"
+binaries-dir = "./target/release"
 before-packaging-command = "cargo build --release"
 formats = ["nsis", "wix", "deb", "appimage"]
 icons = [
@@ -13,30 +14,26 @@ icons = [
 ]
 
 [[binaries]]
-path = "target/release/navito"
+path = "navito"
 main = true
 
 [[file-associations]]
-ext = ["html", "htm"]
+extensions = ["html", "htm"]
 name = "NavIto HTML Document"
 role = "viewer"
 mime-type = "text/html"
 
 [windows]
-webview-install-mode = { type = "downloadBootstrapper" }
+allow-downgrades = true
 
 [nsis]
-install-mode = "perUser"
+installer-mode = "currentUser"
 display-language-selector = false
-installer-hooks = "nsis/register_default_browser.nsi"
 
 [wix]
-language = "en-US"
+languages = ["en-US"]
 
 [deb]
 depends = ["libwebkit2gtk-4.1-0", "libgtk-3-0"]
 section = "web"
 priority = "optional"
-
-[appimage]
-bundle-media-framework = false
