@@ -41,6 +41,9 @@
   - **Protección Anti-Ping (escaneo de red local):** Bloquea peticiones desde sitios públicos hacia `localhost` o rangos LAN privados (`127.0.0.0/8`, `192.168.0.0/16`, `10.0.0.0/8`).
   - **Modo HTTPS-Only y Certificados Propios:** Actualiza conexiones `http://` automáticamente y detiene certificados autofirmados con una pantalla de permiso explícito (`app://unsafe-warning`) que permite confiar temporalmente o guardar el servidor en SQLite.
   - **Bloqueador integrado y anti-fuga WebRTC:** Motor `adblock-rust` con filtrado cosmético, protección contra phishing y política de IP pública en WebRTC.
+- **Privacidad Zero-AI + Servidor MCP Local Opcional:**
+  - **Cero IA integrada ni telemetría:** Añade flags de endurecimiento en Chromium/WebView2 (`OptimizationHints`, `OptimizationGuideModelDownloading`, `--disable-background-networking`, `--no-pings`) sin SDKs de IA embebidos.
+  - **MCP local opcional (`127.0.0.1:47891`):** Desactivado por defecto. Permite conectar tus propios agentes externos (Claude Desktop, Cursor, LM Studio) vía JSON-RPC 2.0 con token Bearer, bloqueo CSRF (`Origin`/`Sec-Fetch-Site`), modo solo lectura por defecto (`navito_click`/`navito_type` bloqueados) y botón de apagado rápido (*Kill Switch*) en la barra superior.
 - **Bóveda de Contraseñas Cifrada:** Almacenamiento local cifrado con **AES-GCM** apoyado en el llavero nativo del sistema operativo (`keyring`).
 - **Integración Nativa con el Sistema:**
   - Instancia única mediante Named Pipes (Windows) / sockets Unix (Linux).
@@ -80,6 +83,25 @@ cargo run --release
 
 # Ejecutar pruebas unitarias
 cargo test
+```
+
+## Agentes IA Externos (MCP Local Opcional)
+
+Activa el servidor MCP local en **Ajustes → Seguridad**, copia la configuración JSON generada (incluye tu token Bearer) y pégala en tu cliente MCP:
+
+```json
+{
+  "mcpServers": {
+    "navito": {
+      "command": "navito",
+      "args": ["--mcp"],
+      "env": {
+        "NAVITO_MCP_ENDPOINT": "http://127.0.0.1:47891/mcp",
+        "NAVITO_MCP_TOKEN": "<generado-en-ajustes>"
+      }
+    }
+  }
+}
 ```
 
 ## Licencia

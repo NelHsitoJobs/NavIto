@@ -33,6 +33,7 @@ use crate::downloads::{self, DownloadManager};
 use crate::ipc::{
     AppEvent, BackgroundMode, DownloadId, HostEvent, TabId, UiCommand, UiLayoutMode, WebViewSource,
 };
+use crate::mcp::{self, McpCommand, McpReply, McpServer};
 use crate::passwords::{self, PasswordVault};
 use crate::permissions::PermissionManager;
 use crate::search::SearchEngine;
@@ -210,6 +211,8 @@ pub struct BrowserApp {
     addons: AddonManager,
     shields: AdblockShields,
     security_exceptions: security::SecurityExceptions,
+    mcp_token: String,
+    mcp_server: McpServer,
     downloads: DownloadManager,
     permissions: PermissionManager,
     passwords: PasswordVault,
@@ -355,6 +358,8 @@ impl BrowserApp {
         let shields = AdblockShields::new(&storage);
         shields.set_block_local_scan(settings.get().block_local_network_scan);
         let security_exceptions = security::SecurityExceptions::load(&storage);
+        let mcp_token = mcp::load_or_create_token(&storage);
+        let mcp_server = McpServer::new(mcp_token.clone(), settings.get().mcp_allow_interactions);
         let permissions = PermissionManager::new(&storage);
         let passwords = PasswordVault::new();
 
@@ -384,6 +389,8 @@ impl BrowserApp {
             addons,
             shields,
             security_exceptions,
+            mcp_token,
+            mcp_server,
             downloads: DownloadManager::new(),
             permissions,
             passwords,
@@ -405,6 +412,7 @@ impl BrowserApp {
 
         app.restore_session();
         app.reconcile_window_geometry(main_window_id);
+        app.sync_mcp_server();
         app.broadcast_tabs();
         Ok(app)
     }
@@ -1162,6 +1170,7 @@ impl BrowserApp {
             self.shields.clone(),
             self.proxy.clone(),
         );
+        adblock_engine::sync_youtube_script(&webview, id, &self.shields);
         attach_certificate_handler(
             &webview,
             id,
@@ -1431,6 +1440,16 @@ impl BrowserApp {
                     }
                     if !finished && !is_internal_url(&normalized) {
                         self.shields.reset_tab_count(tab_id);
+                        if adblock_engine::is_drm_streaming_url(&normalized)
+                            && self.tile_drag_target.is_none()
+                        {
+                            self.hide_tile_overlay_for_window(self.window.id());
+                        }
+                        if self.shields.should_inject_youtube_adblock(&normalized)
+                            && let Some(wv) = self.tabs.get(tab_id).and_then(|t| t.webview.as_ref())
+                        {
+                            let _ = wv.evaluate_script(adblock_engine::YOUTUBE_ADBLOCK_JS);
+                        }
                         if let Some(cosmetic_script) =
                             self.shields.build_cosmetic_script(&normalized)
                             && let Some(wv) = self.tabs.get(tab_id).and_then(|t| t.webview.as_ref())
@@ -1612,6 +1631,9 @@ impl BrowserApp {
                 FlowAction::Continue
             }
             AppEvent::TabFocused { window_id, tab_id } => {
+                if self.panel_mode == PanelMode::Shield && window_id == self.window.id() {
+                    self.set_panel_mode(PanelMode::Closed);
+                }
                 if window_id == self.window.id() {
                     if self.tabs.set_active_if_visible(tab_id) {
                         if let Some(active) = self.tabs.active_tab() {
@@ -1706,6 +1728,10 @@ impl BrowserApp {
                     )
                 };
                 self.redirect_tab_url(tab_id, &next_url);
+                FlowAction::Continue
+            }
+            AppEvent::McpRequest { request, response } => {
+                self.handle_mcp_request(request, response);
                 FlowAction::Continue
             }
         }
@@ -1905,6 +1931,11 @@ impl BrowserApp {
             }
             UiCommand::ToggleAdblockGlobal => {
                 let next_state = self.shields.toggle_global(&self.storage);
+                for tab in self.tabs.all_tabs() {
+                    if let Some(wv) = tab.webview.as_ref() {
+                        adblock_engine::sync_youtube_script(wv, tab.id, &self.shields);
+                    }
+                }
                 let event = HostEvent::AdblockStateChanged {
                     enabled: next_state,
                 };
@@ -1921,6 +1952,11 @@ impl BrowserApp {
             }
             UiCommand::ToggleAdblockSite { domain } => {
                 let _ = self.shields.toggle_site(&self.storage, &domain);
+                for tab in self.tabs.all_tabs() {
+                    if let Some(wv) = tab.webview.as_ref() {
+                        adblock_engine::sync_youtube_script(wv, tab.id, &self.shields);
+                    }
+                }
                 if let Some(active) = self.tabs.active_tab() {
                     self.emit_adblock_stats(active.id, &active.url);
                     if !is_internal_url(&active.url)
@@ -2060,6 +2096,7 @@ impl BrowserApp {
                 }
                 self.shields
                     .set_block_local_scan(updated.block_local_network_scan);
+                self.sync_mcp_server();
                 let main_id = self.window.id();
                 self.reconcile_window_geometry(main_id);
                 let detached_ids: Vec<WindowId> = self.detached_windows.keys().copied().collect();
@@ -2448,6 +2485,22 @@ impl BrowserApp {
                     },
                 );
             }
+            UiCommand::GetMcpStatus => {
+                self.send_mcp_status(source);
+            }
+            UiCommand::RegenerateMcpToken => {
+                self.mcp_token = mcp::regenerate_token(&self.storage);
+                self.sync_mcp_server();
+                self.send_mcp_status(source);
+            }
+            UiCommand::SetMcpEnabled { enabled } => {
+                let mut next = self.settings.get().clone();
+                next.mcp_enabled = enabled;
+                let updated = self.settings.update(&self.storage, next);
+                self.sync_mcp_server();
+                self.broadcast_settings(&updated);
+                self.send_mcp_status(source);
+            }
         }
 
         FlowAction::Continue
@@ -2622,6 +2675,202 @@ impl BrowserApp {
             }
         }
         FlowAction::Continue
+    }
+
+    fn sync_mcp_server(&mut self) {
+        let cfg = self.settings.get();
+        if let Err(err) = self.mcp_server.sync(
+            cfg.mcp_enabled,
+            cfg.mcp_port,
+            cfg.mcp_allow_interactions,
+            self.mcp_token.clone(),
+            self.proxy.clone(),
+        ) {
+            self.send_to_active_and_chrome(&HostEvent::PasswordError { error: err });
+        }
+    }
+
+    fn send_mcp_status(&self, source: WebViewSource) {
+        let cfg = self.settings.get();
+        self.send_to_source(
+            source,
+            &HostEvent::McpStatusUpdated {
+                enabled: cfg.mcp_enabled,
+                allow_interactions: cfg.mcp_allow_interactions,
+                port: cfg.mcp_port,
+                token: self.mcp_token.clone(),
+            },
+        );
+    }
+
+    fn handle_mcp_request(
+        &mut self,
+        request: McpCommand,
+        response: std::sync::mpsc::Sender<McpReply>,
+    ) {
+        if !self.settings.get().mcp_enabled {
+            let _ = response.send(McpReply::Err("Servidor MCP desactivado".to_string()));
+            return;
+        }
+        match request {
+            McpCommand::ListTabs => {
+                let tabs = mcp::filter_mcp_tabs(
+                    self.tabs
+                        .all_tabs()
+                        .map(|t| (t.id, t.title.clone(), t.url.clone(), false)),
+                );
+                let _ = response.send(McpReply::Ok(serde_json::json!({ "tabs": tabs })));
+            }
+            McpCommand::OpenTab { url } => {
+                let Ok(valid_url) = mcp::validate_mcp_web_url(&url) else {
+                    let _ = response.send(McpReply::Err(
+                        "Solo se permiten URLs con esquema http:// o https://".to_string(),
+                    ));
+                    return;
+                };
+                let target_url = security::upgrade_to_https_if_needed(
+                    &valid_url,
+                    self.settings.get().https_only_mode,
+                )
+                .unwrap_or(valid_url);
+                match self.create_tab(&target_url) {
+                    Ok(tab_id) => {
+                        let _ = response.send(McpReply::Ok(
+                            serde_json::json!({ "tab_id": tab_id, "url": target_url }),
+                        ));
+                    }
+                    Err(err) => {
+                        let _ = response
+                            .send(McpReply::Err(format!("No se pudo abrir la pestaña: {err}")));
+                    }
+                }
+            }
+            McpCommand::Navigate { tab_id, url } => {
+                let Ok(valid_url) = mcp::validate_mcp_web_url(&url) else {
+                    let _ = response.send(McpReply::Err(
+                        "Solo se permiten URLs con esquema http:// o https://".to_string(),
+                    ));
+                    return;
+                };
+                let Some(tab) = self.tabs.get(tab_id) else {
+                    let _ = response.send(McpReply::Err("Pestaña no encontrada".to_string()));
+                    return;
+                };
+                if !mcp::is_tab_accessible_to_mcp(&tab.url, false) {
+                    let _ = response.send(McpReply::Err(
+                        "No se permite controlar pestañas internas o incógnito".to_string(),
+                    ));
+                    return;
+                }
+                let target_url = security::upgrade_to_https_if_needed(
+                    &valid_url,
+                    self.settings.get().https_only_mode,
+                )
+                .unwrap_or(valid_url);
+                self.redirect_tab_url(tab_id, &target_url);
+                let _ = response.send(McpReply::Ok(
+                    serde_json::json!({ "tab_id": tab_id, "url": target_url }),
+                ));
+            }
+            McpCommand::GetPageContent { tab_id, max_chars } => {
+                let Some(tab) = self.tabs.get(tab_id) else {
+                    let _ = response.send(McpReply::Err("Pestaña no encontrada".to_string()));
+                    return;
+                };
+                if !mcp::is_tab_accessible_to_mcp(&tab.url, false) {
+                    let _ = response.send(McpReply::Err(
+                        "No se permite leer pestañas internas o incógnito".to_string(),
+                    ));
+                    return;
+                }
+                let Some(wv) = tab.webview.as_ref() else {
+                    let _ = response.send(McpReply::Err("La pestaña está hibernada".to_string()));
+                    return;
+                };
+                let script = mcp::extract_content_script(max_chars);
+                execute_script_for_mcp(wv, &script, response);
+            }
+            McpCommand::Click { tab_id, selector } => {
+                if !self.settings.get().mcp_allow_interactions {
+                    let _ = response.send(McpReply::Err("Modo solo lectura activo".to_string()));
+                    return;
+                }
+                let Some(tab) = self.tabs.get(tab_id) else {
+                    let _ = response.send(McpReply::Err("Pestaña no encontrada".to_string()));
+                    return;
+                };
+                if !mcp::is_tab_accessible_to_mcp(&tab.url, false) {
+                    let _ = response.send(McpReply::Err(
+                        "No se permite interactuar con pestañas internas o incógnito".to_string(),
+                    ));
+                    return;
+                }
+                let Some(wv) = tab.webview.as_ref() else {
+                    let _ = response.send(McpReply::Err("La pestaña está hibernada".to_string()));
+                    return;
+                };
+                let script = mcp::click_element_script(&selector);
+                execute_script_for_mcp(wv, &script, response);
+            }
+            McpCommand::Type {
+                tab_id,
+                selector,
+                text,
+            } => {
+                if !self.settings.get().mcp_allow_interactions {
+                    let _ = response.send(McpReply::Err("Modo solo lectura activo".to_string()));
+                    return;
+                }
+                let Some(tab) = self.tabs.get(tab_id) else {
+                    let _ = response.send(McpReply::Err("Pestaña no encontrada".to_string()));
+                    return;
+                };
+                if !mcp::is_tab_accessible_to_mcp(&tab.url, false) {
+                    let _ = response.send(McpReply::Err(
+                        "No se permite interactuar con pestañas internas o incógnito".to_string(),
+                    ));
+                    return;
+                }
+                let Some(wv) = tab.webview.as_ref() else {
+                    let _ = response.send(McpReply::Err("La pestaña está hibernada".to_string()));
+                    return;
+                };
+                let script = mcp::type_element_script(&selector, &text);
+                execute_script_for_mcp(wv, &script, response);
+            }
+            McpCommand::CloseTab { tab_id } => {
+                let Some(tab) = self.tabs.get(tab_id) else {
+                    let _ = response.send(McpReply::Err("Pestaña no encontrada".to_string()));
+                    return;
+                };
+                if tab.pinned {
+                    let _ = response.send(McpReply::Err(
+                        "No se pueden cerrar pestañas fijadas vía MCP".to_string(),
+                    ));
+                    return;
+                }
+                if !mcp::is_tab_accessible_to_mcp(&tab.url, false) {
+                    let _ = response.send(McpReply::Err(
+                        "No se permite cerrar pestañas internas vía MCP".to_string(),
+                    ));
+                    return;
+                }
+                let area = self.current_content_area();
+                let closed = self.tabs.close_tab(tab_id, area).is_some();
+                if closed {
+                    self.shields.remove_tab_count(tab_id);
+                    if self.tabs.is_empty() {
+                        let _ = self.create_tab(APP_NEWTAB_URL);
+                    }
+                    self.broadcast_tile_layout();
+                    self.broadcast_tabs();
+                    self.save_session();
+                }
+                let _ = response.send(McpReply::Ok(
+                    serde_json::json!({ "closed": closed, "tab_id": tab_id }),
+                ));
+            }
+        }
     }
 
     fn redirect_tab_url(&self, tab_id: TabId, url: &str) {
@@ -6026,6 +6275,62 @@ fn addons_shield_rect_physical(size: PhysicalSize<u32>, scale: f64) -> Rect {
         height: panel_h.max(1) as u32,
     }
     .to_wry_rect()
+}
+
+#[cfg(target_os = "windows")]
+fn execute_script_for_mcp(
+    webview: &WebView,
+    script: &str,
+    response: std::sync::mpsc::Sender<McpReply>,
+) {
+    use webview2_com::ExecuteScriptCompletedHandler;
+    use windows_core::HSTRING;
+    use wry::WebViewExtWindows;
+
+    let js = HSTRING::from(script);
+    let tx_err = response.clone();
+    let handler = ExecuteScriptCompletedHandler::create(Box::new(move |hr, raw| {
+        if hr.is_err() {
+            let _ = response.send(McpReply::Err(format!(
+                "Error ejecutando script DOM: {hr:?}"
+            )));
+            return Ok(());
+        }
+        let text = raw;
+        let parsed = match serde_json::from_str::<serde_json::Value>(&text) {
+            Ok(serde_json::Value::String(inner)) => {
+                serde_json::from_str::<serde_json::Value>(&inner)
+                    .unwrap_or(serde_json::Value::String(inner))
+            }
+            Ok(other) => other,
+            Err(_) => serde_json::Value::String(text),
+        };
+        let _ = response.send(McpReply::Ok(parsed));
+        Ok(())
+    }));
+
+    let result = unsafe {
+        webview
+            .controller()
+            .CoreWebView2()
+            .and_then(|core| core.ExecuteScript(&js, &handler))
+    };
+    if let Err(err) = result {
+        let _ = tx_err.send(McpReply::Err(format!(
+            "No se pudo invocar ExecuteScript en WebView2: {err}"
+        )));
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn execute_script_for_mcp(
+    _webview: &WebView,
+    _script: &str,
+    response: std::sync::mpsc::Sender<McpReply>,
+) {
+    let _ = response.send(McpReply::Err(
+        "Extracción DOM asíncrona disponible actualmente solo en Windows/WebView2".to_string(),
+    ));
 }
 
 fn ensure_profile_subdir(name: &str) -> PathBuf {

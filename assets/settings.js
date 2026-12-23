@@ -33,6 +33,10 @@ const blockLocalScanCheckbox = document.getElementById("block-local-scan");
 const httpsOnlyCheckbox = document.getElementById("https-only-mode");
 const webrtcProtectionCheckbox = document.getElementById("webrtc-ip-protection");
 const adblockEnabledCheckbox = document.getElementById("adblock-enabled");
+const mcpEnabledCheckbox = document.getElementById("mcp-enabled");
+const mcpAllowInteractionsCheckbox = document.getElementById("mcp-allow-interactions");
+const mcpPortInput = document.getElementById("mcp-port");
+const mcpTokenInput = document.getElementById("mcp-token");
 const securityExceptionsList = document.getElementById("security-exceptions-list");
 const displayAuditSummary = document.getElementById("display-audit-summary");
 const displayAuditIssues = document.getElementById("display-audit-issues");
@@ -65,8 +69,12 @@ let currentSettings = {
   block_local_network_scan: true,
   https_only_mode: true,
   webrtc_ip_protection: true,
-  file_manager_path: null
+  file_manager_path: null,
+  mcp_enabled: false,
+  mcp_allow_interactions: false,
+  mcp_port: 47891
 };
+let currentMcpToken = "";
 let passwordsState = [];
 let revealedSecrets = {};
 let copyPendingId = null;
@@ -92,6 +100,7 @@ function switchSection(name) {
     sendIpc({ type: "ListPasswords" });
   } else if (name === "security") {
     sendIpc({ type: "ListSecurityExceptions" });
+    sendIpc({ type: "GetMcpStatus" });
   }
 }
 
@@ -166,6 +175,9 @@ function applySettingsToUi(settings) {
   blockLocalScanCheckbox.checked = currentSettings.block_local_network_scan !== false;
   httpsOnlyCheckbox.checked = currentSettings.https_only_mode !== false;
   webrtcProtectionCheckbox.checked = currentSettings.webrtc_ip_protection !== false;
+  mcpEnabledCheckbox.checked = Boolean(currentSettings.mcp_enabled);
+  mcpAllowInteractionsCheckbox.checked = Boolean(currentSettings.mcp_allow_interactions);
+  mcpPortInput.value = String(currentSettings.mcp_port || 47891);
   fileManagerPathInput.value = currentSettings.file_manager_path || "";
   renderBgPreview(currentSettings);
 }
@@ -417,6 +429,13 @@ window.__rustyNavReceive = (event) => {
     case "DisplayAuditReport":
       renderDisplayAudit(event);
       break;
+    case "McpStatusUpdated":
+      mcpEnabledCheckbox.checked = Boolean(event.enabled);
+      mcpAllowInteractionsCheckbox.checked = Boolean(event.allow_interactions);
+      mcpPortInput.value = String(event.port || 47891);
+      currentMcpToken = event.token || "";
+      mcpTokenInput.value = currentMcpToken;
+      break;
   }
 };
 
@@ -597,5 +616,47 @@ document.getElementById("btn-run-display-audit").addEventListener("click", () =>
   sendIpc({ type: "RunDisplayAudit" });
 });
 
+mcpEnabledCheckbox.addEventListener("change", () => {
+  pushSettingsUpdate({ mcp_enabled: mcpEnabledCheckbox.checked });
+  showToast(mcpEnabledCheckbox.checked ? "Servidor MCP local activado" : "Servidor MCP local desactivado");
+});
+
+mcpAllowInteractionsCheckbox.addEventListener("change", () => {
+  pushSettingsUpdate({ mcp_allow_interactions: mcpAllowInteractionsCheckbox.checked });
+  showToast(mcpAllowInteractionsCheckbox.checked ? "Modo interactivo MCP activado" : "MCP en modo solo lectura");
+});
+
+mcpPortInput.addEventListener("change", () => {
+  const parsed = Math.min(65535, Math.max(1024, Number(mcpPortInput.value) || 47891));
+  mcpPortInput.value = String(parsed);
+  pushSettingsUpdate({ mcp_port: parsed });
+  showToast("Puerto MCP actualizado: " + parsed);
+});
+
+document.getElementById("btn-mcp-regenerate-token").addEventListener("click", () => {
+  sendIpc({ type: "RegenerateMcpToken" });
+  showToast("Token MCP regenerado");
+});
+
+document.getElementById("btn-mcp-copy-config").addEventListener("click", () => {
+  const port = Number(currentSettings.mcp_port || 47891);
+  const config = {
+    mcpServers: {
+      navito: {
+        command: "navito",
+        args: ["--mcp"],
+        env: {
+          NAVITO_MCP_ENDPOINT: "http://127.0.0.1:" + port + "/mcp",
+          NAVITO_MCP_TOKEN: currentMcpToken
+        }
+      }
+    }
+  };
+  const json = JSON.stringify(config, null, 2);
+  navigator.clipboard && navigator.clipboard.writeText(json).catch(() => {});
+  showToast("Configuración MCP (JSON) copiada");
+});
+
 sendIpc({ type: "GetSettings" });
 sendIpc({ type: "ListSecurityExceptions" });
+sendIpc({ type: "GetMcpStatus" });

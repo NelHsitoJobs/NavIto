@@ -15,6 +15,7 @@ const shieldBadge = document.getElementById("shield-badge");
 const btnZoomPill = document.getElementById("btn-zoom-pill");
 const btnPin = document.getElementById("btn-pin");
 const incognitoBadge = document.getElementById("incognito-badge");
+const btnMcpPill = document.getElementById("btn-mcp-pill");
 const dlWarningOverlay = document.getElementById("dl-warning-overlay");
 const dlWarningText = document.getElementById("dl-warning-text");
 const btnStar = document.getElementById("btn-star");
@@ -157,6 +158,9 @@ function applyBrowserSettings(settings) {
     if (!enableTiling && tilingOpen) {
       closeTiling();
     }
+  }
+  if (typeof settings.mcp_enabled === "boolean") {
+    btnMcpPill.classList.toggle("hidden", !settings.mcp_enabled);
   }
   document.body.classList.remove("layout-top", "layout-compact", "layout-sidebar", "sidebar-collapsed");
   if (settings.layout_mode === "sidebar_left") {
@@ -1203,7 +1207,7 @@ window.__rustyNavReceive = (event) => {
     const active = Boolean(event.global_enabled && event.site_enabled);
     btnShield.classList.toggle("active", active);
     const count = Number(event.blocked_count || 0);
-    if (count > 0) {
+    if (active && count > 0) {
       shieldBadge.textContent = count > 99 ? "99+" : String(count);
       shieldBadge.classList.remove("hidden");
     } else {
@@ -1246,6 +1250,7 @@ btnSettings.addEventListener("click", () => sendIpc({ type: "OpenSettings" }));
 btnShield.addEventListener("click", () => sendIpc({ type: "ToggleShieldsPanel" }));
 btnZoomPill.addEventListener("click", () => sendIpc({ type: "ResetZoom" }));
 btnPin.addEventListener("click", () => sendIpc({ type: "ToggleAlwaysOnTop" }));
+btnMcpPill.addEventListener("click", () => sendIpc({ type: "SetMcpEnabled", enabled: false }));
 document.getElementById("btn-dl-warn-cancel").addEventListener("click", () => {
   pendingDangerousDownloadId = null;
   dlWarningOverlay.classList.add("hidden");

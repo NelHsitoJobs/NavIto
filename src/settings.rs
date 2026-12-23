@@ -275,6 +275,9 @@ pub fn sanitize_settings(mut settings: BrowserSettings) -> BrowserSettings {
         .file_manager_path
         .map(|p| p.trim().to_string())
         .filter(|p| !p.is_empty());
+    if settings.mcp_port == 0 {
+        settings.mcp_port = crate::mcp::DEFAULT_MCP_PORT;
+    }
     settings
 }
 

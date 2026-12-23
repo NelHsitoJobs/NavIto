@@ -53,6 +53,28 @@ body {
   flex-shrink: 0;
 }
 
+.mcp-pill {
+  align-self: center;
+  margin-right: 6px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: rgba(16, 185, 129, 0.18);
+  border: 1px solid rgba(52, 211, 153, 0.45);
+  color: #a7f3d0;
+  font-size: 10.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: background 140ms ease, border-color 140ms ease;
+}
+
+.mcp-pill:hover {
+  background: rgba(239, 68, 68, 0.24);
+  border-color: rgba(248, 113, 113, 0.55);
+  color: #fecaca;
+}
+
 .close-confirm-overlay {
   position: absolute;
   inset: 0;
@@ -611,17 +633,19 @@ body.layout-compact.with-bookmarks .chrome-shell {
   border: none;
   border-radius: 999px;
   background: transparent;
-  color: rgba(232, 234, 237, 0.38);
+  color: #8b93a7;
+  opacity: 0.58;
   display: inline-flex;
   align-items: center;
   gap: 3px;
   cursor: pointer;
   flex-shrink: 0;
-  transition: color 140ms ease, background 140ms ease;
+  transition: color 140ms ease, opacity 140ms ease, background 140ms ease;
 }
 
 .shield-btn.active {
   color: #9b87f5;
+  opacity: 1;
 }
 
 .shield-btn.open {

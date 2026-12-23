@@ -340,6 +340,52 @@
         </div>
 
         <div class="card">
+          <div class="card-block">
+            <h2>Agentes IA Externos (MCP Local)</h2>
+            <p class="card-sub">NavIto no incluye IA ni telemetría. Opcionalmente expone un servidor MCP local en 127.0.0.1 para conectar tus propios agentes.</p>
+          </div>
+
+          <label class="switch-row">
+            <div class="switch-info">
+              <span class="row-label">Activar servidor MCP local</span>
+              <span class="row-hint">Apagado por defecto. Requiere token Bearer y bloquea peticiones web (CSRF/Origin)</span>
+            </div>
+            <input id="mcp-enabled" type="checkbox" />
+            <span class="switch-track"><span class="switch-thumb"></span></span>
+          </label>
+
+          <div class="card-divider"></div>
+
+          <label class="switch-row">
+            <div class="switch-info">
+              <span class="row-label">Permitir clics y escritura en páginas (Modo interactivo)</span>
+              <span class="row-hint">Apagado por defecto (solo lectura). Habilita navito_click y navito_type</span>
+            </div>
+            <input id="mcp-allow-interactions" type="checkbox" />
+            <span class="switch-track"><span class="switch-thumb"></span></span>
+          </label>
+
+          <div class="card-divider"></div>
+
+          <label class="field">
+            <span>Puerto local (127.0.0.1)</span>
+            <input id="mcp-port" type="number" min="1024" max="65535" value="47891" />
+          </label>
+
+          <label class="field">
+            <span>Token Bearer actual</span>
+            <input id="mcp-token" type="password" readonly placeholder="Se genera automáticamente al iniciar" />
+          </label>
+
+          <div class="card-divider"></div>
+
+          <div class="row-actions end">
+            <button id="btn-mcp-regenerate-token" class="btn secondary" type="button">Regenerar token</button>
+            <button id="btn-mcp-copy-config" class="btn primary" type="button">Copiar configuración MCP (JSON)</button>
+          </div>
+        </div>
+
+        <div class="card">
           <div class="card-head">
             <div class="card-block">
               <h2>Auditoría Multimonitor y DPI</h2>

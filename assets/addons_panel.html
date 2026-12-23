@@ -104,14 +104,17 @@
   </section>
 
   <section id="shield-view" class="glass shield-card hidden" role="dialog" aria-modal="true" aria-label="Escudo bloqueador">
-    <header class="panel-header">
-      <div class="header-title">
+    <header class="shield-header">
+      <div class="shield-title-row">
         <span id="shield-head-icon" class="shield-head-icon active">
-          <svg viewBox="0 0 18 18" width="16" height="16" fill="currentColor" fill-opacity="0.24" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round">
+          <svg viewBox="0 0 18 18" width="17" height="17" fill="currentColor" fill-opacity="0.22" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round">
             <path d="M9 1.8L3.2 4.1v4.4c0 3.7 2.4 6.8 5.8 7.8 3.4-1 5.8-4.1 5.8-7.8V4.1L9 1.8z" />
           </svg>
         </span>
-        <h1>Escudo NavIto</h1>
+        <div class="shield-domain-block">
+          <span id="shield-domain" class="shield-domain">Página interna</span>
+          <span class="shield-subtitle"><strong id="shield-count">0</strong> bloqueados en esta pestaña</span>
+        </div>
       </div>
       <button id="btn-shield-close" class="icon-close" type="button" title="Cerrar (Esc)" aria-label="Cerrar">
         <svg viewBox="0 0 12 12" width="11" height="11" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
@@ -120,25 +123,17 @@
       </button>
     </header>
 
-    <div class="shield-summary">
-      <div class="shield-domain-block">
-        <span class="section-label">Sitio actual</span>
-        <span id="shield-domain" class="shield-domain">Página interna</span>
-      </div>
-      <div class="shield-count-block">
-        <span id="shield-count" class="shield-count">0</span>
-        <span class="shield-count-label">bloqueados</span>
-      </div>
-    </div>
-
     <div class="shield-toggles">
-      <label class="shield-row">
-        <span>Escudo en este sitio</span>
+      <label class="shield-row shield-row-primary">
+        <div class="shield-row-meta">
+          <span class="shield-row-title">Escudo en este sitio</span>
+          <span id="shield-site-state" class="shield-row-hint">Activo</span>
+        </div>
         <input id="shield-site-toggle" type="checkbox" checked />
-        <span class="switch-track"><span class="switch-thumb"></span></span>
+        <span class="switch-track switch-lg"><span class="switch-thumb"></span></span>
       </label>
-      <label class="shield-row">
-        <span>Protección global</span>
+      <label class="shield-row shield-row-secondary">
+        <span class="shield-row-title-sm">Bloqueo global en NavIto</span>
         <input id="shield-global-toggle" type="checkbox" checked />
         <span class="switch-track"><span class="switch-thumb"></span></span>
       </label>

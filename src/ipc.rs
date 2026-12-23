@@ -158,6 +158,10 @@ pub enum AppEvent {
         host: String,
         https_ok: bool,
     },
+    McpRequest {
+        request: crate::mcp::McpCommand,
+        response: std::sync::mpsc::Sender<crate::mcp::McpReply>,
+    },
 }
 
 // --- Modelos serializables ---
@@ -357,10 +361,20 @@ pub struct BrowserSettings {
     pub webrtc_ip_protection: bool,
     #[serde(default)]
     pub file_manager_path: Option<String>,
+    #[serde(default)]
+    pub mcp_enabled: bool,
+    #[serde(default)]
+    pub mcp_allow_interactions: bool,
+    #[serde(default = "default_mcp_port")]
+    pub mcp_port: u16,
 }
 
 fn default_tiling_gap() -> u32 {
     4
+}
+
+fn default_mcp_port() -> u16 {
+    crate::mcp::DEFAULT_MCP_PORT
 }
 
 impl Default for BrowserSettings {
@@ -382,6 +396,9 @@ impl Default for BrowserSettings {
             https_only_mode: true,
             webrtc_ip_protection: true,
             file_manager_path: None,
+            mcp_enabled: false,
+            mcp_allow_interactions: false,
+            mcp_port: default_mcp_port(),
         }
     }
 }
@@ -628,6 +645,11 @@ pub enum UiCommand {
         host: String,
     },
     RunDisplayAudit,
+    GetMcpStatus,
+    RegenerateMcpToken,
+    SetMcpEnabled {
+        enabled: bool,
+    },
 }
 
 fn default_true() -> bool {
@@ -791,6 +813,12 @@ pub enum HostEvent {
         log_path: String,
         issues: Vec<String>,
         details: String,
+    },
+    McpStatusUpdated {
+        enabled: bool,
+        allow_interactions: bool,
+        port: u16,
+        token: String,
     },
 }
 
@@ -1127,6 +1155,9 @@ mod tests {
                 "RevokeSecurityException",
             ),
             (UiCommand::RunDisplayAudit, "RunDisplayAudit"),
+            (UiCommand::GetMcpStatus, "GetMcpStatus"),
+            (UiCommand::RegenerateMcpToken, "RegenerateMcpToken"),
+            (UiCommand::SetMcpEnabled { enabled: false }, "SetMcpEnabled"),
         ];
 
         for (cmd, tag) in commands {
@@ -1459,6 +1490,15 @@ mod tests {
                     details: "{}".to_string(),
                 },
                 "DisplayAuditReport",
+            ),
+            (
+                HostEvent::McpStatusUpdated {
+                    enabled: false,
+                    allow_interactions: false,
+                    port: 47891,
+                    token: "abc123".to_string(),
+                },
+                "McpStatusUpdated",
             ),
         ];
 

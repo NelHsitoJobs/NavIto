@@ -9,6 +9,7 @@ mod browser;
 mod display_audit;
 mod downloads;
 mod ipc;
+mod mcp;
 mod passwords;
 mod permissions;
 mod search;
@@ -41,6 +42,11 @@ fn show_startup_error(message: &str) {
 }
 
 fn main() {
+    if std::env::args().skip(1).any(|arg| arg == "--mcp") {
+        mcp::run_stdio_bridge();
+        return;
+    }
+
     let launch_url = single_instance::extract_launch_url_from_args();
     if matches!(
         single_instance::check_or_forward(launch_url.as_deref()),

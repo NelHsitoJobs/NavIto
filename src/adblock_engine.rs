@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use adblock::engine::Engine;
 use adblock::lists::{FilterSet, ParseOptions};
 use adblock::request::Request;
+use adblock::resources::{MimeType, PermissionMask, Resource, ResourceType};
 use tao::event_loop::EventLoopProxy;
 use wry::WebView;
 
@@ -20,7 +21,7 @@ use crate::storage::Storage;
 pub const SETTING_ADBLOCK_ENABLED: &str = "adblock_enabled";
 const ENGINE_CACHE_FILE: &str = "engine.dat";
 
-const FILTER_LISTS: [(&str, &str); 6] = [
+const FILTER_LISTS: [(&str, &str); 8] = [
     ("easylist.txt", "https://easylist.to/easylist/easylist.txt"),
     (
         "easyprivacy.txt",
@@ -29,6 +30,14 @@ const FILTER_LISTS: [(&str, &str); 6] = [
     (
         "ublock-filters.txt",
         "https://raw.githubusercontent.com/uBlockOrigin/uAssets/master/filters/filters.txt",
+    ),
+    (
+        "ublock-quick-fixes.txt",
+        "https://raw.githubusercontent.com/uBlockOrigin/uAssets/master/filters/quick-fixes.txt",
+    ),
+    (
+        "ublock-unbreak.txt",
+        "https://raw.githubusercontent.com/uBlockOrigin/uAssets/master/filters/unbreak.txt",
     ),
     (
         "peter-lowe.txt",
@@ -43,6 +52,173 @@ const FILTER_LISTS: [(&str, &str); 6] = [
         "https://phishing.army/download/phishing_army_blocklist.txt",
     ),
 ];
+
+pub const YOUTUBE_ADBLOCK_JS: &str = r#"(() => {
+  const host = (location.hostname || '').toLowerCase();
+  if (host !== 'youtube.com' && host !== 'www.youtube.com' && host !== 'm.youtube.com' && host !== 'music.youtube.com') {
+    return;
+  }
+  if (window.__navitoYtShieldLoaded) {
+    return;
+  }
+  window.__navitoYtShieldLoaded = true;
+
+  const AD_KEYS = ['adPlacements', 'playerAds', 'adSlots', 'adBreakHeartbeatParams'];
+
+  function pruneAds(obj) {
+    if (!obj || typeof obj !== 'object') {
+      return obj;
+    }
+    for (const key of AD_KEYS) {
+      if (key in obj) {
+        delete obj[key];
+      }
+    }
+    if (obj.playerResponse && typeof obj.playerResponse === 'object') {
+      pruneAds(obj.playerResponse);
+    }
+    return obj;
+  }
+
+  let currentPlayerResponse = pruneAds(window.ytInitialPlayerResponse);
+  try {
+    Object.defineProperty(window, 'ytInitialPlayerResponse', {
+      configurable: true,
+      enumerable: true,
+      get() {
+        return currentPlayerResponse;
+      },
+      set(value) {
+        currentPlayerResponse = pruneAds(value);
+      }
+    });
+  } catch (_) {}
+
+  const origFetch = window.fetch;
+  if (typeof origFetch === 'function') {
+    window.fetch = async function (...args) {
+      const req = args[0];
+      const url = typeof req === 'string' ? req : (req && req.url ? req.url : '');
+      const resp = await origFetch.apply(this, args);
+      if (url.includes('/youtubei/v1/player') || url.includes('/youtubei/v1/next')) {
+        try {
+          const cloned = resp.clone();
+          const data = await cloned.json();
+          pruneAds(data);
+          return new Response(JSON.stringify(data), {
+            status: resp.status,
+            statusText: resp.statusText,
+            headers: resp.headers
+          });
+        } catch (_) {}
+      }
+      return resp;
+    };
+  }
+
+  const origOpen = XMLHttpRequest.prototype.open;
+  const origSend = XMLHttpRequest.prototype.send;
+  XMLHttpRequest.prototype.open = function (method, url, ...rest) {
+    this.__navitoUrl = typeof url === 'string' ? url : '';
+    return origOpen.call(this, method, url, ...rest);
+  };
+  XMLHttpRequest.prototype.send = function (...args) {
+    const url = this.__navitoUrl || '';
+    if (url.includes('/youtubei/v1/player') || url.includes('/youtubei/v1/next')) {
+      this.addEventListener('readystatechange', function () {
+        if (this.readyState === 4 && this.status >= 200 && this.status < 300) {
+          try {
+            if (!this.responseType || this.responseType === 'text') {
+              const data = JSON.parse(this.responseText);
+              pruneAds(data);
+              const cleaned = JSON.stringify(data);
+              Object.defineProperty(this, 'responseText', { configurable: true, value: cleaned });
+              Object.defineProperty(this, 'response', { configurable: true, value: cleaned });
+            } else if (this.responseType === 'json' && this.response) {
+              pruneAds(this.response);
+            }
+          } catch (_) {}
+        }
+      });
+    }
+    return origSend.apply(this, args);
+  };
+
+  function injectYoutubeCss() {
+    if (document.getElementById('navito-yt-cosmetic')) {
+      return;
+    }
+    const style = document.createElement('style');
+    style.id = 'navito-yt-cosmetic';
+    style.textContent = [
+      'ytd-ad-slot-renderer',
+      'ytd-in-feed-ad-layout-renderer',
+      'ytd-promoted-sparkles-web-renderer',
+      'ytd-action-companion-ad-renderer',
+      'ytd-banner-promo-renderer',
+      'ytd-statement-banner-renderer',
+      'ytd-display-ad-renderer',
+      'ytd-engagement-panel-section-list-renderer[target-id="engagement-panel-ads"]',
+      '#player-ads',
+      '#masthead-ad',
+      '.ytp-ad-module',
+      '.ytp-ad-overlay-container',
+      '.ytd-merch-shelf-renderer'
+    ].join(', ') + ' { display: none !important; }';
+    (document.head || document.documentElement).appendChild(style);
+  }
+
+  function handlePlaybackAndEnforcement() {
+    injectYoutubeCss();
+    const player = document.getElementById('movie_player');
+    const video = document.querySelector('#movie_player video') || document.querySelector('video');
+    if (player && player.classList.contains('ad-showing')) {
+      if (video) {
+        video.muted = true;
+        if (Number.isFinite(video.duration) && video.duration > 0) {
+          video.currentTime = video.duration;
+        }
+      }
+      const skipBtn = document.querySelector('.ytp-skip-ad-button, .ytp-ad-skip-button-modern, .ytp-skip-ad-button-text');
+      if (skipBtn) {
+        skipBtn.click();
+      }
+    }
+
+    const enforcement = document.querySelectorAll('ytd-enforcement-message-view-model');
+    if (enforcement.length > 0) {
+      enforcement.forEach((el) => el.remove());
+      if (video && video.paused) {
+        video.play().catch(() => {});
+      }
+    }
+
+    const dialogs = document.querySelectorAll('tp-yt-paper-dialog');
+    for (const dlg of dialogs) {
+      const text = (dlg.innerText || '').toLowerCase();
+      if (text.includes('ad blocker') || text.includes('adblocker') || text.includes('bloqueador de anuncios')) {
+        dlg.remove();
+        if (video && video.paused) {
+          video.play().catch(() => {});
+        }
+      }
+    }
+  }
+
+  injectYoutubeCss();
+  const observer = new MutationObserver(() => handlePlaybackAndEnforcement());
+  const startObserve = () => {
+    if (document.documentElement) {
+      observer.observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] });
+    }
+    handlePlaybackAndEnforcement();
+  };
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', startObserve, { once: true });
+  } else {
+    startObserve();
+  }
+})();"#;
 
 const DEFAULT_FILTER_RULES: &[&str] = &[
     "||doubleclick.net^",
@@ -107,6 +283,7 @@ pub struct AdblockState {
 pub struct AdblockShields {
     state: Arc<RwLock<AdblockState>>,
     blocked_counts: Arc<Mutex<HashMap<TabId, u64>>>,
+    yt_script_tokens: Arc<Mutex<HashMap<TabId, String>>>,
     block_local_scan: Arc<AtomicBool>,
 }
 
@@ -131,6 +308,7 @@ impl AdblockShields {
                 whitelisted_domains,
             })),
             blocked_counts: Arc::new(Mutex::new(HashMap::new())),
+            yt_script_tokens: Arc::new(Mutex::new(HashMap::new())),
             block_local_scan: Arc::new(AtomicBool::new(true)),
         }
     }
@@ -215,6 +393,21 @@ impl AdblockShields {
         if let Ok(mut counts) = self.blocked_counts.lock() {
             counts.remove(&tab_id);
         }
+        if let Ok(mut tokens) = self.yt_script_tokens.lock() {
+            tokens.remove(&tab_id);
+        }
+    }
+
+    pub fn should_inject_youtube_adblock(&self, url: &str) -> bool {
+        let domain = extract_domain(url);
+        if !is_youtube_domain(&domain) {
+            return false;
+        }
+        self.is_global_enabled() && self.is_site_enabled(&domain)
+    }
+
+    pub fn is_youtube_shield_active(&self) -> bool {
+        self.is_global_enabled() && self.is_site_enabled("youtube.com")
     }
 
     pub fn blocked_count(&self, tab_id: TabId) -> u64 {
@@ -246,7 +439,11 @@ impl AdblockShields {
         if is_internal_or_local(url) {
             return false;
         }
+        let target_domain = extract_domain(url);
         let source_domain = extract_domain(source_url);
+        if is_netflix_drm_domain(&target_domain) || is_netflix_drm_domain(&source_domain) {
+            return false;
+        }
         let Ok(guard) = self.state.read() else {
             return false;
         };
@@ -269,6 +466,9 @@ impl AdblockShields {
             return None;
         }
         let domain = extract_domain(url);
+        if is_netflix_drm_domain(&domain) {
+            return None;
+        }
         let (css, injected_script) = {
             let guard = self.state.read().ok()?;
             if !guard.global_enabled {
@@ -339,7 +539,52 @@ impl AdblockShields {
     }
 }
 
-// --- Compilación y caché binaria ---
+// --- Compilación, recursos y caché binaria ---
+
+fn simple_resource(name: &str, kind: MimeType, content_b64: &str) -> Resource {
+    Resource {
+        name: name.to_string(),
+        aliases: Vec::new(),
+        kind: ResourceType::Mime(kind),
+        content: content_b64.to_string(),
+        dependencies: Vec::new(),
+        permission: PermissionMask::default(),
+    }
+}
+
+fn default_resources() -> Vec<Resource> {
+    vec![
+        simple_resource("noopjs", MimeType::ApplicationJavascript, ""),
+        simple_resource("noopcss", MimeType::TextCss, ""),
+        simple_resource("nooptxt", MimeType::TextPlain, ""),
+        simple_resource("noopjson", MimeType::ApplicationJson, "e30="),
+        simple_resource(
+            "1x1.gif",
+            MimeType::ImageGif,
+            "R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==",
+        ),
+        simple_resource(
+            "2x2.png",
+            MimeType::ImagePng,
+            "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAADElEQVQI12NgYGBgAAAABQABXvMqOgAAAABJRU5ErkJggg==",
+        ),
+        simple_resource(
+            "set-constant.js",
+            MimeType::ApplicationJavascript,
+            "KCgpID0+IHt9KSgpOw==",
+        ),
+        simple_resource(
+            "abort-on-property-read.js",
+            MimeType::ApplicationJavascript,
+            "KCgpID0+IHt9KSgpOw==",
+        ),
+        simple_resource(
+            "json-prune.js",
+            MimeType::ApplicationJavascript,
+            "KCgpID0+IHt9KSgpOw==",
+        ),
+    ]
+}
 
 fn load_cached_or_compile_engine() -> Engine {
     if let Some(cache_path) = engine_cache_path()
@@ -347,11 +592,13 @@ fn load_cached_or_compile_engine() -> Engine {
     {
         let mut engine = Engine::default();
         if engine.deserialize(&bytes).is_ok() {
+            engine.use_resources(default_resources());
             return engine;
         }
     }
 
-    let (engine, _) = compile_from_disk_and_baseline();
+    let (mut engine, _) = compile_from_disk_and_baseline();
+    engine.use_resources(default_resources());
     save_engine_cache(&engine);
     engine
 }
@@ -377,7 +624,9 @@ fn compile_from_disk_and_baseline() -> (Engine, usize) {
         }
     }
 
-    (Engine::new_with_filter_set(filter_set), rules_count)
+    let mut engine = Engine::new_with_filter_set(filter_set);
+    engine.use_resources(default_resources());
+    (engine, rules_count)
 }
 
 fn download_and_compile_lists() -> Result<(Engine, usize), String> {
@@ -551,7 +800,89 @@ pub fn attach_resource_blocker(
 ) {
 }
 
+// --- Sincronización de script temprano de YouTube (WebView2) ---
+
+#[cfg(target_os = "windows")]
+pub fn sync_youtube_script(webview: &WebView, tab_id: TabId, shields: &AdblockShields) {
+    use webview2_com::AddScriptToExecuteOnDocumentCreatedCompletedHandler;
+    use windows_core::HSTRING;
+    use wry::WebViewExtWindows;
+
+    let want_enabled = shields.is_youtube_shield_active();
+    let existing = shields
+        .yt_script_tokens
+        .lock()
+        .ok()
+        .and_then(|map| map.get(&tab_id).cloned());
+
+    let core_webview = webview.webview();
+    if !want_enabled {
+        if let Some(token) = existing {
+            let wide = HSTRING::from(token);
+            unsafe {
+                let _ = core_webview.RemoveScriptToExecuteOnDocumentCreated(&wide);
+            }
+            if let Ok(mut map) = shields.yt_script_tokens.lock() {
+                map.remove(&tab_id);
+            }
+        }
+        return;
+    }
+
+    if existing.is_some() {
+        return;
+    }
+
+    let script = HSTRING::from(YOUTUBE_ADBLOCK_JS);
+    let tokens_ref = Arc::clone(&shields.yt_script_tokens);
+    let handler =
+        AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(move |hr, id| {
+            if hr.is_ok()
+                && !id.is_empty()
+                && let Ok(mut map) = tokens_ref.lock()
+            {
+                map.insert(tab_id, id);
+            }
+            Ok(())
+        }));
+    unsafe {
+        let _ = core_webview.AddScriptToExecuteOnDocumentCreated(&script, &handler);
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub fn sync_youtube_script(_webview: &WebView, _tab_id: TabId, _shields: &AdblockShields) {}
+
 // --- Utilidades de dominio ---
+
+pub fn is_youtube_domain(domain: &str) -> bool {
+    let norm = normalize_domain(domain);
+    norm == "youtube.com" || norm == "m.youtube.com" || norm == "music.youtube.com"
+}
+
+pub fn is_netflix_drm_domain(domain: &str) -> bool {
+    let norm = normalize_domain(domain);
+    matches_domain_suffix(&norm, "netflix.com")
+        || matches_domain_suffix(&norm, "nflxvideo.net")
+        || matches_domain_suffix(&norm, "nflximg.net")
+        || matches_domain_suffix(&norm, "nflxext.com")
+        || matches_domain_suffix(&norm, "nflxso.net")
+}
+
+pub fn is_drm_streaming_url(url: &str) -> bool {
+    let domain = extract_domain(url);
+    is_netflix_drm_domain(&domain)
+        || matches_domain_suffix(&domain, "primevideo.com")
+        || matches_domain_suffix(&domain, "disneyplus.com")
+        || matches_domain_suffix(&domain, "max.com")
+}
+
+fn matches_domain_suffix(domain: &str, suffix: &str) -> bool {
+    domain == suffix
+        || (domain.len() > suffix.len()
+            && domain.ends_with(suffix)
+            && domain.as_bytes()[domain.len() - suffix.len() - 1] == b'.')
+}
 
 pub fn extract_domain(url: &str) -> String {
     let trimmed = url.trim();
@@ -584,4 +915,118 @@ fn is_internal_or_local(url: &str) -> bool {
         || lower.starts_with("about:")
         || lower.starts_with("data:")
         || lower.starts_with("blob:")
+}
+
+// --- Pruebas unitarias de adblock ---
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_shields() -> (Storage, AdblockShields) {
+        let storage = Storage::open_in_memory().unwrap();
+        let mut filter_set = FilterSet::new(true);
+        filter_set.add_filter_list(DEFAULT_FILTER_RULES.join("\n"), ParseOptions::default());
+        let mut engine = Engine::new_with_filter_set(filter_set);
+        engine.use_resources(default_resources());
+        let shields = AdblockShields {
+            state: Arc::new(RwLock::new(AdblockState {
+                engine,
+                global_enabled: true,
+                whitelisted_domains: HashSet::new(),
+            })),
+            blocked_counts: Arc::new(Mutex::new(HashMap::new())),
+            yt_script_tokens: Arc::new(Mutex::new(HashMap::new())),
+            block_local_scan: Arc::new(AtomicBool::new(true)),
+        };
+        (storage, shields)
+    }
+
+    #[test]
+    fn toggles_site_whitelist_and_restores() {
+        let (storage, shields) = test_shields();
+        assert!(shields.is_site_enabled("www.youtube.com"));
+        assert!(!shields.toggle_site(&storage, "www.youtube.com"));
+        assert!(!shields.is_site_enabled("youtube.com"));
+        assert!(shields.toggle_site(&storage, "youtube.com"));
+        assert!(shields.is_site_enabled("youtube.com"));
+    }
+
+    #[test]
+    fn excludes_youtube_script_when_whitelisted_or_disabled() {
+        let (storage, shields) = test_shields();
+        assert!(shields.should_inject_youtube_adblock("https://www.youtube.com/watch?v=abc"));
+        assert!(shields.should_inject_youtube_adblock("https://m.youtube.com"));
+        assert!(shields.should_inject_youtube_adblock("https://music.youtube.com"));
+        assert!(!shields.should_inject_youtube_adblock("https://github.com"));
+
+        shields.toggle_site(&storage, "youtube.com");
+        assert!(!shields.should_inject_youtube_adblock("https://www.youtube.com/watch?v=abc"));
+        assert!(!shields.is_youtube_shield_active());
+
+        shields.toggle_site(&storage, "youtube.com");
+        shields.set_global(&storage, false);
+        assert!(!shields.should_inject_youtube_adblock("https://www.youtube.com/watch?v=abc"));
+    }
+
+    #[test]
+    fn blocks_common_ad_urls_and_youtube_ads() {
+        let (storage, shields) = test_shields();
+        assert!(shields.should_block(
+            "https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js",
+            "https://example.com",
+            "script",
+            "GET"
+        ));
+        assert!(shields.should_block(
+            "https://securepubads.g.doubleclick.net/tag/js/gpt.js",
+            "https://example.com",
+            "script",
+            "GET"
+        ));
+        assert!(shields.should_block(
+            "https://www.youtube.com/api/stats/ads?adformat=15_2_1",
+            "https://www.youtube.com/watch?v=123",
+            "xmlhttprequest",
+            "GET"
+        ));
+
+        shields.toggle_site(&storage, "youtube.com");
+        assert!(!shields.should_block(
+            "https://www.youtube.com/api/stats/ads?adformat=15_2_1",
+            "https://www.youtube.com/watch?v=123",
+            "xmlhttprequest",
+            "GET"
+        ));
+    }
+
+    #[test]
+    fn preserves_netflix_drm_domains_and_skips_youtube_script() {
+        let (_storage, shields) = test_shields();
+        for url in [
+            "https://www.netflix.com/watch/80057281",
+            "https://ipv4-c001-mia001-ix.1.oca.nflxvideo.net/range/0-1000",
+            "https://occ-0-100-100.1.nflxso.net/dnm/api/v6/image.jpg",
+            "https://assets.nflxext.com/ffe/siteui/player.js",
+            "https://cdn0.nflximg.net/images/poster.jpg",
+        ] {
+            assert!(!shields.should_block(
+                url,
+                "https://www.netflix.com/watch/80057281",
+                "media",
+                "GET"
+            ));
+            assert!(!shields.should_inject_youtube_adblock(url));
+        }
+        assert!(
+            shields
+                .build_cosmetic_script("https://www.netflix.com/browse")
+                .is_none()
+        );
+        assert!(is_drm_streaming_url("https://www.netflix.com/browse"));
+        assert!(is_drm_streaming_url("https://www.primevideo.com"));
+        assert!(is_drm_streaming_url("https://www.disneyplus.com"));
+        assert!(is_drm_streaming_url("https://play.max.com"));
+        assert!(!is_drm_streaming_url("https://example.com"));
+    }
 }

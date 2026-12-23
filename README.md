@@ -41,6 +41,9 @@
   - **Anti-Local Network Scan (Anti-Ping):** Blocks public websites from probing `localhost` or private LAN ranges (`127.0.0.0/8`, `10.0.0.0/8`, `192.168.0.0/16`, etc.).
   - **HTTPS-Only & Controlled Exceptions:** Automatically upgrades external `http://` traffic and intercepts self-signed TLS certificates with an explicit warning page (`app://unsafe-warning`) supporting session-only or SQLite-persisted trust for self-hosted servers.
   - **WebRTC IP Leak Protection & Built-in Adblock:** Powered by `adblock-rust` with cosmetic filtering, phishing/malware lists, and WebRTC public-interface enforcement.
+- **Zero-AI Privacy + Optional Local MCP Server:**
+  - **Zero built-in AI or telemetry:** Passes Chromium/WebView2 hardening flags (`OptimizationHints`, `OptimizationGuideModelDownloading`, `--disable-background-networking`, `--no-pings`) with no embedded AI SDKs.
+  - **Optional local MCP (`127.0.0.1:47891`):** Off by default. Connects your own external AI agents (Claude Desktop, Cursor, LM Studio) over JSON-RPC 2.0 with Bearer token auth, `Origin`/`Sec-Fetch-Site` CSRF blocking, read-only default mode (`navito_click`/`navito_type` gated), and a top-bar kill switch.
 - **Encrypted Password Vault:** Local credential storage encrypted with **AES-GCM** and OS-native secret management (`keyring`).
 - **Native Desktop Integration:**
   - Single-instance enforcement via Windows Named Pipes / Unix sockets.
@@ -81,6 +84,25 @@ cargo run --release
 
 # Run unit tests
 cargo test
+```
+
+## External AI Agents (Optional Local MCP)
+
+Enable the local MCP server in **Settings → Security**, copy the generated JSON snippet (includes your Bearer token), and paste it into your MCP client:
+
+```json
+{
+  "mcpServers": {
+    "navito": {
+      "command": "navito",
+      "args": ["--mcp"],
+      "env": {
+        "NAVITO_MCP_ENDPOINT": "http://127.0.0.1:47891/mcp",
+        "NAVITO_MCP_TOKEN": "<generated-in-settings>"
+      }
+    }
+  }
+}
 ```
 
 ## License

@@ -5,6 +5,7 @@ const shieldHeadIcon = document.getElementById("shield-head-icon");
 const shieldDomainEl = document.getElementById("shield-domain");
 const shieldCountEl = document.getElementById("shield-count");
 const shieldSiteToggle = document.getElementById("shield-site-toggle");
+const shieldSiteState = document.getElementById("shield-site-state");
 const shieldGlobalToggle = document.getElementById("shield-global-toggle");
 const btnUpdateLists = document.getElementById("btn-update-lists");
 const shieldUpdateStatus = document.getElementById("shield-update-status");
@@ -25,6 +26,7 @@ const promptMatches = document.getElementById("prompt-matches");
 let pendingAddon = null;
 let currentShieldDomain = "";
 let toastTimer = null;
+let panelOpenedAt = 0;
 
 function sendIpc(payload) {
   window.ipc.postMessage(JSON.stringify(payload));
@@ -39,10 +41,26 @@ function showToast(message, isError) {
 }
 
 function setMode(mode) {
+  if (mode !== "closed") {
+    panelOpenedAt = Date.now();
+  }
   document.body.dataset.mode = mode;
   hubView.classList.toggle("hidden", mode !== "hub");
   promptView.classList.toggle("hidden", mode !== "prompt");
   shieldView.classList.toggle("hidden", mode !== "shield");
+}
+
+function updateShieldVisualState(globalEnabled, siteEnabled) {
+  const active = Boolean(globalEnabled && siteEnabled);
+  shieldHeadIcon.classList.toggle("active", active);
+  shieldView.classList.toggle("paused", !active);
+  if (!currentShieldDomain) {
+    shieldSiteState.textContent = "Página interna";
+  } else if (!globalEnabled) {
+    shieldSiteState.textContent = "Bloqueo global en pausa";
+  } else {
+    shieldSiteState.textContent = siteEnabled ? "Activo" : "En pausa en este sitio";
+  }
 }
 
 function renderShieldStats(event) {
@@ -52,8 +70,7 @@ function renderShieldStats(event) {
   shieldGlobalToggle.checked = Boolean(event.global_enabled);
   shieldSiteToggle.checked = Boolean(event.site_enabled);
   shieldSiteToggle.disabled = !currentShieldDomain;
-  const active = Boolean(event.global_enabled && event.site_enabled);
-  shieldHeadIcon.classList.toggle("active", active);
+  updateShieldVisualState(event.global_enabled, event.site_enabled);
 }
 
 function kindShortLabel(kind) {
@@ -198,7 +215,7 @@ window.__rustyNavReceive = (event) => {
       shieldUpdateStatus.classList.remove("hidden", "ok", "error");
       if (event.ok) {
         shieldUpdateStatus.classList.add("ok");
-        shieldUpdateStatus.textContent = "Actualizado (" + Number(event.rules_count || 0).toLocaleString() + " reglas)";
+        shieldUpdateStatus.textContent = "Listas al día (" + Number(event.rules_count || 0).toLocaleString() + " reglas)";
       } else {
         shieldUpdateStatus.classList.add("error");
         shieldUpdateStatus.textContent = event.error || "Error al actualizar listas";
@@ -254,10 +271,12 @@ shieldSiteToggle.addEventListener("change", () => {
   if (!currentShieldDomain) {
     return;
   }
+  updateShieldVisualState(shieldGlobalToggle.checked, shieldSiteToggle.checked);
   sendIpc({ type: "ToggleAdblockSite", domain: currentShieldDomain });
 });
 
 shieldGlobalToggle.addEventListener("change", () => {
+  updateShieldVisualState(shieldGlobalToggle.checked, shieldSiteToggle.checked);
   sendIpc({ type: "ToggleAdblockGlobal" });
 });
 
@@ -265,7 +284,7 @@ btnUpdateLists.addEventListener("click", () => {
   btnUpdateLists.disabled = true;
   btnUpdateLists.textContent = "Actualizando...";
   shieldUpdateStatus.classList.remove("hidden", "ok", "error");
-  shieldUpdateStatus.textContent = "Descargando EasyList, EasyPrivacy, uBlock y Peter Lowe...";
+  shieldUpdateStatus.textContent = "Descargando EasyList, EasyPrivacy y uBlock...";
   sendIpc({ type: "UpdateAdblockLists" });
 });
 
@@ -301,6 +320,12 @@ document.addEventListener("keydown", (event) => {
     } else {
       sendIpc({ type: "CloseAddonsPanel" });
     }
+  }
+});
+
+window.addEventListener("blur", () => {
+  if (document.body.dataset.mode === "shield" && Date.now() - panelOpenedAt > 180) {
+    sendIpc({ type: "CloseAddonsPanel" });
   }
 });
 

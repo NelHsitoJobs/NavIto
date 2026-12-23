@@ -281,6 +281,9 @@ pub fn is_privileged_command(command: &UiCommand) -> bool {
             | UiCommand::AllowUnsafeHost { .. }
             | UiCommand::ListSecurityExceptions
             | UiCommand::RevokeSecurityException { .. }
+            | UiCommand::GetMcpStatus
+            | UiCommand::RegenerateMcpToken
+            | UiCommand::SetMcpEnabled { .. }
     )
 }
 
@@ -366,14 +369,20 @@ pub fn build_windows_browser_args(
             parts.push(trimmed.to_string());
         }
     }
+    parts.push(
+        "--disable-features=OptimizationHints,OptimizationGuideModelDownloading,MediaRouter,DialMediaRouteProvider"
+            .to_string(),
+    );
+    parts.push(
+        "--enable-features=msPlayReady,HardwareSecureDecryption,PlatformHEVCDecoderSupport"
+            .to_string(),
+    );
+    parts.push("--disable-background-networking".to_string());
+    parts.push("--no-pings".to_string());
     if webrtc_ip_protection {
         parts.push("--force-webrtc-ip-handling-policy=default_public_interface_only".to_string());
     }
-    if parts.is_empty() {
-        None
-    } else {
-        Some(parts.join(" "))
-    }
+    Some(parts.join(" "))
 }
 
 // --- Pantalla interna de advertencia phishing / malware ---
@@ -585,6 +594,14 @@ mod tests {
             build_windows_browser_args(Some("--load-extension=foo".to_string()), true).unwrap();
         assert!(args.contains("--load-extension=foo"));
         assert!(args.contains("--force-webrtc-ip-handling-policy=default_public_interface_only"));
+        assert!(args.contains("OptimizationGuideModelDownloading"));
+        assert!(args.contains(
+            "--enable-features=msPlayReady,HardwareSecureDecryption,PlatformHEVCDecoderSupport"
+        ));
+        assert!(!args.contains("--disable-gpu"));
+        assert!(!args.contains("--disable-accelerated-video-decode"));
+        assert!(args.contains("--disable-background-networking"));
+        assert!(args.contains("--no-pings"));
     }
 
     #[test]
