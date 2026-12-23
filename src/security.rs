@@ -227,7 +227,8 @@ pub fn is_allowed_navigation_scheme(url: &str) -> bool {
     lower.starts_with("https://")
         || lower.starts_with("http://")
         || lower.starts_with("app://")
-        || lower == "about:blank"
+        || lower.starts_with("about:")
+        || lower.starts_with("data:")
         || lower.starts_with("blob:")
 }
 
@@ -377,6 +378,7 @@ pub fn build_windows_browser_args(
         "--enable-features=msPlayReady,HardwareSecureDecryption,PlatformHEVCDecoderSupport"
             .to_string(),
     );
+    parts.push("--enable-blink-features=AudioVideoTracks,PaymentRequest".to_string());
     parts.push("--disable-background-networking".to_string());
     parts.push("--no-pings".to_string());
     if webrtc_ip_protection {
@@ -567,9 +569,12 @@ mod tests {
         assert!(is_allowed_navigation_scheme("http://localhost:8080"));
         assert!(is_allowed_navigation_scheme("app://newtab"));
         assert!(is_allowed_navigation_scheme("about:blank"));
+        assert!(is_allowed_navigation_scheme("about:srcdoc"));
+        assert!(is_allowed_navigation_scheme("data:text/html,<p>ok</p>"));
         assert!(is_allowed_navigation_scheme("blob:https://example.com/1"));
         assert!(!is_allowed_navigation_scheme("file:///C:/Windows/System32"));
         assert!(!is_allowed_navigation_scheme("javascript:alert(1)"));
+        assert!(!is_allowed_navigation_scheme("ms-msdt:/id"));
         assert!(!is_allowed_navigation_scheme("ms-settings:privacy"));
         assert_eq!(
             upgrade_to_https_if_needed("http://example.com/a", true),
@@ -598,6 +603,7 @@ mod tests {
         assert!(args.contains(
             "--enable-features=msPlayReady,HardwareSecureDecryption,PlatformHEVCDecoderSupport"
         ));
+        assert!(args.contains("--enable-blink-features=AudioVideoTracks,PaymentRequest"));
         assert!(!args.contains("--disable-gpu"));
         assert!(!args.contains("--disable-accelerated-video-decode"));
         assert!(args.contains("--disable-background-networking"));

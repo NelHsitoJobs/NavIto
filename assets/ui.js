@@ -1222,8 +1222,13 @@ window.__rustyNavReceive = (event) => {
     if (paletteOpen) {
       closePalette();
     }
+    const raw = (omniboxInput.value || "").trim().toLowerCase();
     omniboxInput.focus();
-    omniboxInput.select();
+    if (!raw || raw === "app://newtab" || raw === "http://app.localhost/newtab") {
+      omniboxInput.value = "";
+    } else {
+      omniboxInput.select();
+    }
   } else if (event.type === "OpenCommandPalette") {
     openPalette();
   }

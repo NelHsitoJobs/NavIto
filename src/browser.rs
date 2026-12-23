@@ -75,6 +75,9 @@ fn initial_tab_bg(transparent: bool) -> RGBA {
 }
 
 const OPAQUE_EXTERNAL_BG_JS: &str = r#"(() => {
+  if (window.self !== window.top) {
+    return;
+  }
   if ((location.protocol !== 'http:' && location.protocol !== 'https:') || location.hostname === 'app.localhost') {
     return;
   }
@@ -85,18 +88,11 @@ const OPAQUE_EXTERNAL_BG_JS: &str = r#"(() => {
   };
   const ensureOpaqueBg = () => {
     const html = document.documentElement;
-    if (!html) return;
+    if (!html || html.style.backgroundColor) return;
     if (!isTransparentBg(html) || !isTransparentBg(document.body)) return;
-    if (document.getElementById('navito-opaque-fallback')) return;
     const cs = (getComputedStyle(html).colorScheme || '').toLowerCase();
     const useDark = cs.includes('dark') && !cs.includes('light');
-    const st = document.createElement('style');
-    st.id = 'navito-opaque-fallback';
-    st.textContent = useDark
-      ? 'html { background-color: #121216; }'
-      : 'html { background-color: #ffffff; }';
-    const target = document.head || html;
-    target.insertBefore(st, target.firstChild);
+    html.style.backgroundColor = useDark ? '#121216' : '#ffffff';
   };
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', ensureOpaqueBg, { once: true });
@@ -226,6 +222,7 @@ pub struct BrowserApp {
     main_split_dividers: Arc<Mutex<Vec<crate::tabs::SplitDivider>>>,
     main_split_handles: SplitHandlePool,
     last_reconciled: HashMap<WindowId, ReconcileSnapshot>,
+    pending_omnibox_focus: HashMap<WindowId, TabId>,
     reconcile_gen: Arc<AtomicU64>,
     proxy: EventLoopProxy<AppEvent>,
     #[cfg(target_os = "linux")]
@@ -404,6 +401,7 @@ impl BrowserApp {
             main_split_dividers,
             main_split_handles: SplitHandlePool::new(),
             last_reconciled: HashMap::new(),
+            pending_omnibox_focus: HashMap::new(),
             reconcile_gen: Arc::new(AtomicU64::new(0)),
             proxy,
             #[cfg(target_os = "linux")]
@@ -442,6 +440,7 @@ impl BrowserApp {
             self.dock_tile_target = None;
         }
         self.last_reconciled.remove(&window_id);
+        self.pending_omnibox_focus.remove(&window_id);
         self.detached_windows.remove(&window_id);
         self.main_window_hidden && self.detached_windows.is_empty()
     }
@@ -1327,7 +1326,7 @@ impl BrowserApp {
                                 &detached.chrome_ui,
                                 &HostEvent::UrlChanged {
                                     tab_id,
-                                    url: normalized,
+                                    url: normalized.clone(),
                                     title,
                                     is_transparent,
                                 },
@@ -1339,6 +1338,21 @@ impl BrowserApp {
                                     is_loading: !finished,
                                 },
                             );
+                        }
+                        if finished && self.pending_omnibox_focus.get(&window_id) == Some(&tab_id) {
+                            self.pending_omnibox_focus.remove(&window_id);
+                            if normalized == APP_NEWTAB_URL
+                                && detached.tabs.active_id() == Some(tab_id)
+                            {
+                                let _ = detached.chrome_ui.focus();
+                                let _ = detached.chrome_ui.evaluate_script(
+                                    "window.__rustyNavReceive && window.__rustyNavReceive({type:\"FocusOmnibox\"});",
+                                );
+                            }
+                        } else if normalized != APP_NEWTAB_URL
+                            && self.pending_omnibox_focus.get(&window_id) == Some(&tab_id)
+                        {
+                            self.pending_omnibox_focus.remove(&window_id);
                         }
                         self.broadcast_detached_tabs(window_id);
                     }
@@ -1499,6 +1513,18 @@ impl BrowserApp {
                         });
                         self.emit_adblock_stats(tab_id, &normalized);
                         self.emit_bookmarks();
+                    }
+                    let main_id = self.window.id();
+                    if self.pending_omnibox_focus.get(&main_id) == Some(&tab_id) {
+                        if normalized != APP_NEWTAB_URL {
+                            self.pending_omnibox_focus.remove(&main_id);
+                        } else if finished {
+                            self.pending_omnibox_focus.remove(&main_id);
+                            if self.tabs.active_id() == Some(tab_id) {
+                                let _ = self.chrome_ui.focus();
+                                self.send_ui_signal("FocusOmnibox");
+                            }
+                        }
                     }
                     self.broadcast_tabs();
                 }
@@ -1761,7 +1787,15 @@ impl BrowserApp {
                     .as_deref()
                     .map(|raw_url| self.search.resolve_input(raw_url))
                     .unwrap_or_else(|| APP_NEWTAB_URL.to_string());
-                let _ = self.create_tab(&target);
+                let is_empty_newtab = url.is_none() || target == APP_NEWTAB_URL;
+                if let Ok(tab_id) = self.create_tab(&target)
+                    && is_empty_newtab
+                {
+                    let main_id = self.window.id();
+                    self.pending_omnibox_focus.insert(main_id, tab_id);
+                    let _ = self.chrome_ui.focus();
+                    self.send_ui_signal("FocusOmnibox");
+                }
                 self.broadcast_tabs();
                 self.save_session();
             }
@@ -2527,8 +2561,12 @@ impl BrowserApp {
     ) -> FlowAction {
         match action {
             shortcuts::ShortcutAction::NewTab => {
-                let _ = self.create_tab(APP_NEWTAB_URL);
-                self.tabs.focus_active();
+                if let Ok(tab_id) = self.create_tab(APP_NEWTAB_URL) {
+                    let main_id = self.window.id();
+                    self.pending_omnibox_focus.insert(main_id, tab_id);
+                    let _ = self.chrome_ui.focus();
+                    self.send_ui_signal("FocusOmnibox");
+                }
                 self.broadcast_tabs();
                 self.save_session();
             }
@@ -4302,12 +4340,16 @@ impl BrowserApp {
     ) -> FlowAction {
         match action {
             shortcuts::ShortcutAction::NewTab => {
-                if self
-                    .create_detached_tab(window_id, APP_NEWTAB_URL)
-                    .is_some()
-                {
+                if let Some(tab_id) = self.create_detached_tab(window_id, APP_NEWTAB_URL) {
+                    self.pending_omnibox_focus.insert(window_id, tab_id);
                     self.broadcast_detached_tabs(window_id);
                     self.emit_detached_active_url(window_id);
+                    if let Some(detached) = self.detached_windows.get(&window_id) {
+                        let _ = detached.chrome_ui.focus();
+                        let _ = detached.chrome_ui.evaluate_script(
+                            "window.__rustyNavReceive && window.__rustyNavReceive({type:\"FocusOmnibox\"});",
+                        );
+                    }
                 }
             }
             shortcuts::ShortcutAction::CloseActiveTab => {
@@ -4543,8 +4585,18 @@ impl BrowserApp {
                     .as_deref()
                     .map(|raw_url| self.search.resolve_input(raw_url))
                     .unwrap_or_else(|| APP_NEWTAB_URL.to_string());
-                if self.create_detached_tab(window_id, &resolved).is_some() {
+                let is_empty_newtab = url.is_none() || resolved == APP_NEWTAB_URL;
+                if let Some(tab_id) = self.create_detached_tab(window_id, &resolved) {
                     self.broadcast_detached_tabs(window_id);
+                    if is_empty_newtab {
+                        self.pending_omnibox_focus.insert(window_id, tab_id);
+                        if let Some(detached) = self.detached_windows.get(&window_id) {
+                            let _ = detached.chrome_ui.focus();
+                            let _ = detached.chrome_ui.evaluate_script(
+                                "window.__rustyNavReceive && window.__rustyNavReceive({type:\"FocusOmnibox\"});",
+                            );
+                        }
+                    }
                 }
             }
             UiCommand::SwitchTab { id } => {

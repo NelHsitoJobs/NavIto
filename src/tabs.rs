@@ -924,7 +924,9 @@ impl TabManager {
             let _ = wv.set_visible(true);
             apply_tab_surface(wv, tab.is_transparent);
             sync_webview_position(wv);
-            let _ = wv.focus();
+            if tab.url != "app://newtab" {
+                let _ = wv.focus();
+            }
         }
         self.order.push(id);
         self.tabs.insert(id, tab);
