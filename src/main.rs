@@ -19,6 +19,7 @@ mod shortcuts;
 mod single_instance;
 mod storage;
 mod tabs;
+mod updater;
 
 use tao::dpi::LogicalSize;
 use tao::event::{Event, WindowEvent};
@@ -46,6 +47,8 @@ fn main() {
         mcp::run_stdio_bridge();
         return;
     }
+
+    updater::cleanup_old_binary();
 
     let launch_url = single_instance::extract_launch_url_from_args();
     if matches!(

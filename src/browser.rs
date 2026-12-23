@@ -42,6 +42,7 @@ use crate::settings::{PhysRect, SettingsManager};
 use crate::shortcuts;
 use crate::storage::Storage;
 use crate::tabs::{SplitDir, Tab, TabManager};
+use crate::updater;
 
 // --- Constantes y assets embebidos ---
 
@@ -223,6 +224,8 @@ pub struct BrowserApp {
     main_split_handles: SplitHandlePool,
     last_reconciled: HashMap<WindowId, ReconcileSnapshot>,
     pending_omnibox_focus: HashMap<WindowId, TabId>,
+    staged_update_path: Option<PathBuf>,
+    last_update_event: HostEvent,
     reconcile_gen: Arc<AtomicU64>,
     proxy: EventLoopProxy<AppEvent>,
     #[cfg(target_os = "linux")]
@@ -402,6 +405,14 @@ impl BrowserApp {
             main_split_handles: SplitHandlePool::new(),
             last_reconciled: HashMap::new(),
             pending_omnibox_focus: HashMap::new(),
+            staged_update_path: None,
+            last_update_event: HostEvent::UpdateStatus {
+                state: "idle".to_string(),
+                current_version: updater::CURRENT_VERSION.to_string(),
+                latest_version: None,
+                release_notes: None,
+                error: None,
+            },
             reconcile_gen: Arc::new(AtomicU64::new(0)),
             proxy,
             #[cfg(target_os = "linux")]
@@ -412,6 +423,12 @@ impl BrowserApp {
         app.reconcile_window_geometry(main_window_id);
         app.sync_mcp_server();
         app.broadcast_tabs();
+        if app.settings.get().auto_check_updates {
+            updater::spawn_delayed_update_check(
+                app.proxy.clone(),
+                std::time::Duration::from_secs(5),
+            );
+        }
         Ok(app)
     }
 
@@ -1760,6 +1777,30 @@ impl BrowserApp {
                 self.handle_mcp_request(request, response);
                 FlowAction::Continue
             }
+            AppEvent::UpdateStatusChanged {
+                state,
+                current_version,
+                latest_version,
+                release_notes,
+                error,
+                staged_path,
+            } => {
+                if let Some(path) = staged_path {
+                    self.staged_update_path = Some(path);
+                } else if matches!(state.as_str(), "checking" | "up_to_date" | "error") {
+                    self.staged_update_path = None;
+                }
+                let event = HostEvent::UpdateStatus {
+                    state,
+                    current_version,
+                    latest_version,
+                    release_notes,
+                    error,
+                };
+                self.last_update_event = event.clone();
+                self.send_to_active_and_chrome(&event);
+                FlowAction::Continue
+            }
         }
     }
 
@@ -2106,6 +2147,7 @@ impl BrowserApp {
                         enabled: self.shields.is_global_enabled(),
                     },
                 );
+                self.send_to_source(source, &self.last_update_event);
             }
             UiCommand::UpdateSettings { settings } => {
                 let updated = self.settings.update(&self.storage, settings);
@@ -2534,6 +2576,39 @@ impl BrowserApp {
                 self.sync_mcp_server();
                 self.broadcast_settings(&updated);
                 self.send_mcp_status(source);
+            }
+            UiCommand::CheckForUpdates => {
+                updater::spawn_update_check(self.proxy.clone(), true);
+            }
+            UiCommand::ApplyUpdateAndRestart => {
+                let Some(staged) = self.staged_update_path.clone() else {
+                    let event = HostEvent::UpdateStatus {
+                        state: "error".to_string(),
+                        current_version: updater::CURRENT_VERSION.to_string(),
+                        latest_version: None,
+                        release_notes: None,
+                        error: Some("No hay ninguna actualización lista para aplicar".to_string()),
+                    };
+                    self.last_update_event = event.clone();
+                    self.send_to_active_and_chrome(&event);
+                    return FlowAction::Continue;
+                };
+                self.save_session();
+                match updater::apply_staged_update_and_restart(&staged) {
+                    Ok(true) => return FlowAction::Exit,
+                    Ok(false) => {}
+                    Err(err) => {
+                        let event = HostEvent::UpdateStatus {
+                            state: "error".to_string(),
+                            current_version: updater::CURRENT_VERSION.to_string(),
+                            latest_version: None,
+                            release_notes: None,
+                            error: Some(err),
+                        };
+                        self.last_update_event = event.clone();
+                        self.send_to_active_and_chrome(&event);
+                    }
+                }
             }
         }
 

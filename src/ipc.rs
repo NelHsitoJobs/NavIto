@@ -162,6 +162,14 @@ pub enum AppEvent {
         request: crate::mcp::McpCommand,
         response: std::sync::mpsc::Sender<crate::mcp::McpReply>,
     },
+    UpdateStatusChanged {
+        state: String,
+        current_version: String,
+        latest_version: Option<String>,
+        release_notes: Option<String>,
+        error: Option<String>,
+        staged_path: Option<std::path::PathBuf>,
+    },
 }
 
 // --- Modelos serializables ---
@@ -367,6 +375,8 @@ pub struct BrowserSettings {
     pub mcp_allow_interactions: bool,
     #[serde(default = "default_mcp_port")]
     pub mcp_port: u16,
+    #[serde(default = "default_true")]
+    pub auto_check_updates: bool,
 }
 
 fn default_tiling_gap() -> u32 {
@@ -399,6 +409,7 @@ impl Default for BrowserSettings {
             mcp_enabled: false,
             mcp_allow_interactions: false,
             mcp_port: default_mcp_port(),
+            auto_check_updates: true,
         }
     }
 }
@@ -650,6 +661,8 @@ pub enum UiCommand {
     SetMcpEnabled {
         enabled: bool,
     },
+    CheckForUpdates,
+    ApplyUpdateAndRestart,
 }
 
 fn default_true() -> bool {
@@ -819,6 +832,13 @@ pub enum HostEvent {
         allow_interactions: bool,
         port: u16,
         token: String,
+    },
+    UpdateStatus {
+        state: String,
+        current_version: String,
+        latest_version: Option<String>,
+        release_notes: Option<String>,
+        error: Option<String>,
     },
 }
 
@@ -1158,6 +1178,8 @@ mod tests {
             (UiCommand::GetMcpStatus, "GetMcpStatus"),
             (UiCommand::RegenerateMcpToken, "RegenerateMcpToken"),
             (UiCommand::SetMcpEnabled { enabled: false }, "SetMcpEnabled"),
+            (UiCommand::CheckForUpdates, "CheckForUpdates"),
+            (UiCommand::ApplyUpdateAndRestart, "ApplyUpdateAndRestart"),
         ];
 
         for (cmd, tag) in commands {
@@ -1499,6 +1521,16 @@ mod tests {
                     token: "abc123".to_string(),
                 },
                 "McpStatusUpdated",
+            ),
+            (
+                HostEvent::UpdateStatus {
+                    state: "ready".to_string(),
+                    current_version: "0.1.4".to_string(),
+                    latest_version: Some("v0.1.5".to_string()),
+                    release_notes: Some("Notas".to_string()),
+                    error: None,
+                },
+                "UpdateStatus",
             ),
         ];
 

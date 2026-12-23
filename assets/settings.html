@@ -273,6 +273,27 @@
             <button id="btn-pick-file-manager" class="btn primary" type="button">Elegir .exe...</button>
           </div>
         </div>
+
+        <div class="card">
+          <div class="card-head">
+            <div class="card-block">
+              <h2>Acerca de NavIto y Actualizaciones</h2>
+              <p class="card-sub">Versión instalada: <strong id="about-version">v0.1.4</strong></p>
+            </div>
+            <button id="btn-check-updates" class="btn primary" type="button">Buscar actualizaciones</button>
+          </div>
+          <div class="card-divider"></div>
+          <div id="update-status-text" class="empty-note">NavIto está actualizado</div>
+          <div class="card-divider"></div>
+          <label class="switch-row">
+            <div class="switch-info">
+              <span class="row-label">Buscar actualizaciones automáticamente</span>
+              <span class="row-hint">Consulta GitHub Releases con verificación SHA-256 al iniciar</span>
+            </div>
+            <input id="auto-check-updates" type="checkbox" checked />
+            <span class="switch-track"><span class="switch-thumb"></span></span>
+          </label>
+        </div>
       </section>
 
       <section id="sec-security" class="panel-section hidden">

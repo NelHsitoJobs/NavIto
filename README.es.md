@@ -44,6 +44,11 @@
 - **Privacidad Zero-AI + Servidor MCP Local Opcional:**
   - **Cero IA integrada ni telemetría:** Añade flags de endurecimiento en Chromium/WebView2 (`OptimizationHints`, `OptimizationGuideModelDownloading`, `--disable-background-networking`, `--no-pings`) sin SDKs de IA embebidos.
   - **MCP local opcional (`127.0.0.1:47891`):** Desactivado por defecto. Permite conectar tus propios agentes externos (Claude Desktop, Cursor, LM Studio) vía JSON-RPC 2.0 con token Bearer, bloqueo CSRF (`Origin`/`Sec-Fetch-Site`), modo solo lectura por defecto (`navito_click`/`navito_type` bloqueados) y botón de apagado rápido (*Kill Switch*) en la barra superior.
+- **Actualizaciones Integradas estilo Chrome (Auto-Updater):**
+  - Comprobación automática en segundo plano mediante **GitHub Releases**.
+  - Descarga silenciosa y **verificación criptográfica SHA-256** (`SHA256SUMS.txt`) antes de aplicar cualquier binario.
+  - Actualización **in-place** sin desinstalar, conservando intactos el perfil, contraseñas y marcadores en `~/.navito/`.
+  - Notificación integrada (banner y píldora discreta en la barra superior) y control manual desde `app://settings`.
 - **Bóveda de Contraseñas Cifrada:** Almacenamiento local cifrado con **AES-GCM** apoyado en el llavero nativo del sistema operativo (`keyring`).
 - **Integración Nativa con el Sistema:**
   - Instancia única mediante Named Pipes (Windows) / sockets Unix (Linux).

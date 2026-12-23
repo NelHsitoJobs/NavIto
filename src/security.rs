@@ -285,6 +285,8 @@ pub fn is_privileged_command(command: &UiCommand) -> bool {
             | UiCommand::GetMcpStatus
             | UiCommand::RegenerateMcpToken
             | UiCommand::SetMcpEnabled { .. }
+            | UiCommand::CheckForUpdates
+            | UiCommand::ApplyUpdateAndRestart
     )
 }
 

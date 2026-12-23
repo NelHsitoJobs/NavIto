@@ -29,6 +29,10 @@ const enableTilingCheckbox = document.getElementById("enable-tiling");
 const tilingGapInput = document.getElementById("tiling-gap");
 const gapVal = document.getElementById("gap-val");
 const fileManagerPathInput = document.getElementById("file-manager-path");
+const autoCheckUpdatesCheckbox = document.getElementById("auto-check-updates");
+const aboutVersionEl = document.getElementById("about-version");
+const updateStatusText = document.getElementById("update-status-text");
+const btnCheckUpdates = document.getElementById("btn-check-updates");
 const blockLocalScanCheckbox = document.getElementById("block-local-scan");
 const httpsOnlyCheckbox = document.getElementById("https-only-mode");
 const webrtcProtectionCheckbox = document.getElementById("webrtc-ip-protection");
@@ -72,9 +76,11 @@ let currentSettings = {
   file_manager_path: null,
   mcp_enabled: false,
   mcp_allow_interactions: false,
-  mcp_port: 47891
+  mcp_port: 47891,
+  auto_check_updates: true
 };
 let currentMcpToken = "";
+let currentUpdateState = "idle";
 let passwordsState = [];
 let revealedSecrets = {};
 let copyPendingId = null;
@@ -178,6 +184,7 @@ function applySettingsToUi(settings) {
   mcpEnabledCheckbox.checked = Boolean(currentSettings.mcp_enabled);
   mcpAllowInteractionsCheckbox.checked = Boolean(currentSettings.mcp_allow_interactions);
   mcpPortInput.value = String(currentSettings.mcp_port || 47891);
+  autoCheckUpdatesCheckbox.checked = currentSettings.auto_check_updates !== false;
   fileManagerPathInput.value = currentSettings.file_manager_path || "";
   renderBgPreview(currentSettings);
 }
@@ -436,6 +443,9 @@ window.__rustyNavReceive = (event) => {
       currentMcpToken = event.token || "";
       mcpTokenInput.value = currentMcpToken;
       break;
+    case "UpdateStatus":
+      renderUpdateStatus(event);
+      break;
   }
 };
 
@@ -655,6 +665,60 @@ document.getElementById("btn-mcp-copy-config").addEventListener("click", () => {
   const json = JSON.stringify(config, null, 2);
   navigator.clipboard && navigator.clipboard.writeText(json).catch(() => {});
   showToast("Configuración MCP (JSON) copiada");
+});
+
+function renderUpdateStatus(event) {
+  currentUpdateState = event.state || "idle";
+  if (event.current_version) {
+    aboutVersionEl.textContent = "v" + event.current_version.replace(/^v/i, "");
+  }
+  const latest = event.latest_version ? event.latest_version : "";
+  switch (currentUpdateState) {
+    case "checking":
+      updateStatusText.textContent = "Buscando actualizaciones...";
+      btnCheckUpdates.textContent = "Buscando...";
+      btnCheckUpdates.disabled = true;
+      break;
+    case "downloading":
+      updateStatusText.textContent = "Descargando " + latest + " y verificando SHA-256...";
+      btnCheckUpdates.textContent = "Descargando...";
+      btnCheckUpdates.disabled = true;
+      break;
+    case "ready":
+      updateStatusText.textContent = "Listo para reiniciar y actualizar a " + latest;
+      btnCheckUpdates.textContent = "Reiniciar para actualizar";
+      btnCheckUpdates.disabled = false;
+      break;
+    case "up_to_date":
+    case "idle":
+      updateStatusText.textContent = "NavIto está actualizado";
+      btnCheckUpdates.textContent = "Buscar actualizaciones";
+      btnCheckUpdates.disabled = false;
+      break;
+    case "error":
+      updateStatusText.textContent = event.error || "Error al comprobar actualizaciones";
+      btnCheckUpdates.textContent = "Buscar actualizaciones";
+      btnCheckUpdates.disabled = false;
+      break;
+    default:
+      updateStatusText.textContent = "NavIto está actualizado";
+      btnCheckUpdates.textContent = "Buscar actualizaciones";
+      btnCheckUpdates.disabled = false;
+      break;
+  }
+}
+
+autoCheckUpdatesCheckbox.addEventListener("change", () => {
+  pushSettingsUpdate({ auto_check_updates: autoCheckUpdatesCheckbox.checked });
+  showToast(autoCheckUpdatesCheckbox.checked ? "Actualizaciones automáticas activadas" : "Actualizaciones automáticas desactivadas");
+});
+
+btnCheckUpdates.addEventListener("click", () => {
+  if (currentUpdateState === "ready") {
+    sendIpc({ type: "ApplyUpdateAndRestart" });
+  } else {
+    sendIpc({ type: "CheckForUpdates" });
+  }
 });
 
 sendIpc({ type: "GetSettings" });
