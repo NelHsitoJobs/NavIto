@@ -1,7 +1,3 @@
-
-
-https://github.com/user-attachments/assets/8ff576d2-eafb-4957-94dd-e0f07250a674
-
 <div align="center">
 
 # NavIto Browser
