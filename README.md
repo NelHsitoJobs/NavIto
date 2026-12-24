@@ -49,7 +49,7 @@ https://github.com/user-attachments/assets/8564cc55-ba59-4eec-a609-d47adbc1e826
 
 | New Tab & Quick Access | Live Theme & Layout Settings |
 | :---: | :---: |
-| <img src="docs/media/newtab.jpg" alt="NavIto New Tab" width="100%" /> | <img src="docs/media/settings.jpg" alt="NavIto Settings" width="100%" /> |
+| <img src="docs/media/newtab.png" alt="NavIto New Tab" width="100%" /> | <img src="docs/media/settings.png" alt="NavIto Settings" width="100%" /> |
 
 ---
 
