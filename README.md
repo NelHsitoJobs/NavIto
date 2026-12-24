@@ -1,115 +1,69 @@
 <div align="center">
-  <img src="assets/icon.png" alt="NavIto Logo" width="84" />
-  <h1>NavIto Browser</h1>
-  <p><strong>A lightweight, privacy-focused desktop web browser built with Rust, WebView2/WebKit, and Win32 native integration.</strong></p>
 
-  <p>
-    <a href="README.es.md">🇪🇸 Leer en Español</a> •
-    <a href="#key-features">Features</a> •
-    <a href="#technical-challenges-solved">Engineering Highlights</a> •
-    <a href="#building-from-source">Build</a>
-  </p>
+# NavIto Browser
 
-  <p>
-    <img src="https://img.shields.io/badge/Status-Alpha%20%28v0.2.1%29-yellow" alt="Status: Alpha" />
-    <img src="https://img.shields.io/badge/Rust-2024%20Edition-orange?logo=rust" alt="Rust" />
-    <img src="https://img.shields.io/badge/Platform-Windows%2011%20%7C%20Linux-blue" alt="Platform" />
-    <img src="https://img.shields.io/badge/License-MIT-green" alt="License" />
-  </p>
+**A lightweight, privacy-focused desktop web browser engineered in Rust, WebView2, and Win32.**  
+Combining low memory overhead, Hyprland-inspired BSP tiling, and a tactile *Dark Frosted* interface.
+
+[![Latest Release](https://img.shields.io/github/v/release/NelHsitoJobs/NavIto?style=flat-square&color=e11d48)](https://github.com/NelHsitoJobs/NavIto/releases/latest)
+[![Built with Rust](https://img.shields.io/badge/Rust-1.80+-orange?style=flat-square&logo=rust)](https://www.rust-lang.org/)
+[![Platform](https://img.shields.io/badge/Platform-Windows%2011%20x64-0078D4?style=flat-square&logo=windows)](https://github.com/NelHsitoJobs/NavIto/releases)
+[![Engine](https://img.shields.io/badge/Engine-WebView2%20Evergreen-4f46e5?style=flat-square)](#architecture)
+
+<br />
+
+<img src="docs/media/tiling_hero.jpg" alt="NavIto Browser BSP Tiling Workspace" width="92%" />
+
 </div>
 
 ---
 
-<!-- Reemplaza esta línea con un GIF o captura real de NavIto (ej: assets/demo.gif) -->
-<!-- ![NavIto Demo](assets/demo.gif) -->
+## Live Demo (v0.2.1)
 
-## Overview
+<!-- Reemplaza la línea de abajo con la URL https://github.com/user-attachments/assets/... que genera GitHub al arrastrar navito_v021_demo.mp4 -->
+https://github.com/user-attachments/assets/PEGA-AQUI-TU-URL-DEL-MP4
 
-**NavIto** is a custom desktop browser engineered in **Rust** (`tao` + `wry`) with a zero-framework vanilla HTML/CSS/JS chrome UI. It combines native OS performance, transparent frameless aesthetics, Hyprland-inspired BSP tab tiling, and a hardened security layer designed for everyday browsing and self-hosted local networks.
-
-## Project Status
-
-> **Early Alpha (`v0.2.1`) — Active Development & Testing**
->
-> NavIto is an early-stage, experimental browser currently under active testing. Core features compile and pass automated unit tests, and primary development/testing takes place on **Windows 11**. Some workflows—such as edge cases in multi-monitor tiling, hardware acceleration, extension/CRX loading, and **Linux (WebKitGTK)** support—have not been exhaustively tested yet. Expect rough edges and breaking changes as development continues.
+---
 
 ## Key Features
 
-- **Hyprland-Style BSP Tiling & Chrome Tab Docking:** Drag tabs onto viewport edges to split panes dynamically with configurable gaps, or drag them outside the window to detach and re-dock across multiple monitors.
-- **Hardened Security & Privacy:**
-  - **Origin-Isolated IPC:** Privileged commands (password vault, downloads, settings, security exceptions) are strictly restricted to internal `app://` origins; external web pages are silently blocked from invoking them.
-  - **Anti-Local Network Scan (Anti-Ping):** Blocks public websites from probing `localhost` or private LAN ranges (`127.0.0.0/8`, `10.0.0.0/8`, `192.168.0.0/16`, etc.).
-  - **HTTPS-Only & Controlled Exceptions:** Automatically upgrades external `http://` traffic and intercepts self-signed TLS certificates with an explicit warning page (`app://unsafe-warning`) supporting session-only or SQLite-persisted trust for self-hosted servers.
-  - **WebRTC IP Leak Protection & Built-in Adblock:** Powered by `adblock-rust` with cosmetic filtering, phishing/malware lists, and WebRTC public-interface enforcement.
-- **Zero-AI Privacy + Optional Local MCP Server:**
-  - **Zero built-in AI or telemetry:** Passes Chromium/WebView2 hardening flags (`OptimizationHints`, `OptimizationGuideModelDownloading`, `--disable-background-networking`, `--no-pings`) with no embedded AI SDKs.
-  - **Optional local MCP (`127.0.0.1:47891`):** Off by default. Connects your own external AI agents (Claude Desktop, Cursor, LM Studio) over JSON-RPC 2.0 with Bearer token auth, `Origin`/`Sec-Fetch-Site` CSRF blocking, read-only default mode (`navito_click`/`navito_type` gated), and a top-bar kill switch.
-- **Chrome-Style Integrated Auto-Updater:**
-  - Automatic background checks via **GitHub Releases**.
-  - Silent download with **SHA-256 cryptographic verification** (`SHA256SUMS.txt`) before applying any binary.
-  - Seamless **in-place updates** without uninstalling, preserving your profile, passwords, and bookmarks in `~/.navito/`.
-  - Built-in notification banner with top-bar quick pill and manual controls in `app://settings`.
-- **Encrypted Password Vault:** Local credential storage encrypted with **AES-GCM** and OS-native secret management (`keyring`).
-- **Native Desktop Integration:**
-  - Single-instance enforcement via Windows Named Pipes / Unix sockets.
-  - Frameless translucent UI with DWM integration (`PerMonitorV2` DPI awareness).
-  - Direct integration with external file managers (e.g., **Arke**) for the download manager.
-  - Session persistence, bookmarks, per-domain zoom, tab hibernation, and resource monitor backed by **SQLite** (`rusqlite`).
+### Visual System ("Dark Frosted Tactile")
+- **Unified Design Tokens (`tokens.css`):** Consistent specular `1px` glass borders, dynamic `--accent` focus rings, tactile toggles, and instant switching between **Frosted Glass** (Windows DWM Acrylic) and **Solid Dark** modes.
+- **Equal-Width Tabs & Clean Chrome:** Symmetrical tab distribution (`flex: 1 1 0`) with clean ellipsis truncation and minimal floating popovers for **Downloads** and **Adblock Shield**.
+- **Live Internationalization (i18n):** English-first UI with instant live switching between **English** and **Español** across chrome, popovers, and internal pages without restarting.
 
-## Tech Stack
+### Hyprland-Inspired BSP Tiling
+- **Zero-Overhead Split Panes:** Divide tabs horizontally or vertically with automatic same-axis ratio rebalancing (`1/N`).
+- **Direct Micro-Header Gestures (`24px`):** Drag any tiled pane by its micro-header to **untile** back to the tab bar, **swap** with another pane, **re-split** on edges, or **detach** into an independent floating window.
+- **Active Focus Sync:** Active panes highlight with a `1.5px` accent glow and sync seamlessly with the global Omnibox.
 
-| Layer | Technologies |
-| :--- | :--- |
-| **Core & Windowing** | Rust (2024 Edition), `tao`, `wry`, Win32 API (`windows`, `webview2-com`) |
-| **UI Layer** | Vanilla HTML5, CSS3, JavaScript served via custom `app://` protocol |
-| **Storage & Security** | SQLite (`rusqlite`), `aes-gcm`, `keyring`, `adblock-rust` |
-| **Packaging** | `winresource`, `cargo-packager` (NSIS / WiX / DEB / AppImage) |
+### Memory & Process Optimization
+- **Single Shared `WebContext`:** All tabs, detached windows, and internal views share one WebView2 profile (`~/.navito/webview2_profile`).
+- **Lazy & Suspended Tabs:** Background tabs defer WebView instantiation until focused; hidden non-tiled tabs leverage native `ICoreWebView2_3::TrySuspend` on Windows.
+- **Win32 Job Object Management:** Clean process-tree lifecycle (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) ensuring zero orphaned background processes on exit.
+- **Atomic Auto-Updater:** Fetches GitHub Releases, verifies `SHA256SUMS.txt`, and performs safe in-place binary replacement with diagnostic logging.
 
-## Technical Challenges Solved
+---
 
-1. **Multi-Monitor Geometry & DWM Composition on Windows 11:** Resolved cross-monitor hit-testing drift and opaque gray DWM fallback artifacts by embedding a `PerMonitorV2` manifest, bypassing `wry::set_bounds` in favor of direct `ICoreWebView2Controller::SetBounds` with `COREWEBVIEW2_BOUNDS_MODE_USE_RAW_PIXELS`, and clearing alpha explicitly in `WM_ERASEBKGND`.
-2. **Native Window Drag & Re-Docking:** Overcame Windows' modal `WM_ENTERSIZEMOVE` loop blocking JS `pointerup` events by subclassing each `HWND` (`SetWindowSubclass`) to intercept `WM_EXITSIZEMOVE` and compute physical cursor hit-testing across open windows.
-3. **IPC Privilege Separation:** Designed a strict origin-verification boundary in Rust so untrusted web content cannot trigger privileged host operations even if a page attempts to call `window.ipc.postMessage`.
+## Interface Gallery
 
-## Building from Source
+| New Tab & Quick Access | Live Theme & Layout Settings |
+| :---: | :---: |
+| <img src="docs/media/newtab.jpg" alt="NavIto New Tab" width="100%" /> | <img src="docs/media/settings.jpg" alt="NavIto Settings" width="100%" /> |
 
-### Prerequisites
-- [Rust](https://www.rust-lang.org/tools/install) `1.92+`
-- **Windows:** Microsoft Edge WebView2 Runtime (pre-installed on Windows 11)
-- **Linux:** WebKitGTK (`libwebkit2gtk-4.1-dev`, `libgtk-3-dev`)
+---
 
-### Run & Build
-```bash
-# Clone the repository
-git clone https://github.com/NelHsitoJobs/NavIto.git
+## Installation
+
+### Prebuilt Binary (Windows x64)
+1. Download `navito-windows-x64.zip` from the [**Latest Release**](https://github.com/NelHsitoJobs/NavIto/releases/latest).
+2. Extract `navito.exe` anywhere and run it (requires Microsoft Edge WebView2 Evergreen Runtime, preinstalled on Windows 11).
+3. Future updates are handled automatically inside `app://settings`.
+
+### Build from Source
+Requires **Rust (stable)** and the **MSVC Build Tools** on Windows:
+
+```powershell
+git clone [https://github.com/NelHsitoJobs/NavIto.git](https://github.com/NelHsitoJobs/NavIto.git)
 cd NavIto
-
-# Run in release mode (recommended)
 cargo run --release
-
-# Run unit tests
-cargo test
-```
-
-## External AI Agents (Optional Local MCP)
-
-Enable the local MCP server in **Settings → Security**, copy the generated JSON snippet (includes your Bearer token), and paste it into your MCP client:
-
-```json
-{
-  "mcpServers": {
-    "navito": {
-      "command": "navito",
-      "args": ["--mcp"],
-      "env": {
-        "NAVITO_MCP_ENDPOINT": "http://127.0.0.1:47891/mcp",
-        "NAVITO_MCP_TOKEN": "<generated-in-settings>"
-      }
-    }
-  }
-}
-```
-
-## License
-
-This project is licensed under the [MIT License](LICENSE).
