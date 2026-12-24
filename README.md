@@ -1,3 +1,7 @@
+
+
+https://github.com/user-attachments/assets/8ff576d2-eafb-4957-94dd-e0f07250a674
+
 <div align="center">
 
 # NavIto Browser
@@ -20,8 +24,8 @@ Combining low memory overhead, Hyprland-inspired BSP tiling, and a tactile *Dark
 
 ## Live Demo (v0.2.1)
 
-<!-- Reemplaza la línea de abajo con la URL https://github.com/user-attachments/assets/... que genera GitHub al arrastrar navito_v021_demo.mp4 -->
-https://github.com/user-attachments/assets/PEGA-AQUI-TU-URL-DEL-MP4
+https://github.com/user-attachments/assets/8564cc55-ba59-4eec-a609-d47adbc1e826
+
 
 ---
 
