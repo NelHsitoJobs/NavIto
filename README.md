@@ -45,6 +45,22 @@ https://github.com/user-attachments/assets/8564cc55-ba59-4eec-a609-d47adbc1e826
 
 ---
 
+## Roadmap
+
+### `v0.2.x` — Daily Browsing, Performance & Power-User Core
+- [x] **v0.2.1** — *Dark Frosted Tactile* redesign, DWM Acrylic backdrop, equal-width tabs, BSP rebalancing, and live EN/ES i18n.
+- [ ] **v0.2.2** — Daily browsing & OAuth: per-domain Adblock whitelist & YouTube player resilience, SPA URL sync (`SourceChanged`), focus recovery, native WebView2 favicons (`ICoreWebView2_15`), clean tab titles, OAuth pop-out windows preserving `window.opener`, and clean URL copy (`Ctrl + Shift + C` tracking stripper).
+- [ ] **v0.2.3** — Win32 & system performance: *Pure Transparent* mode (Wallpaper Engine `WorkerW`) separated from *Frosted Acrylic*, internal Task Manager (`Shift + Esc`) via Job Objects, 1-click *Gaming/Eco Mode*, and smart tab auto-hibernation.
+- [ ] **v0.2.4** — Migration & chrome polish: Chrome/Edge importers (Windows DPAPI-encrypted `.csv` passwords & `.html` bookmarks), vertical main menu, dedicated Extensions toolbar button, and compact top-left floating permission/notification cards.
+- [ ] **v0.2.5** — Power-user & tiling workflow: Command Palette (`Ctrl + K`), *Peek / Glance* (`Shift + Click` floating link preview), and 1-click BSP Workspace Snapshots.
+- [ ] **v0.2.6** — Profiles & smart New Tab: top-right quick bar (links, customizable 9-dot app grid, profile avatar), isolated multi-profile `WebContext` support, and local SQLite *"Continue where you left off"* card.
+- [ ] **v0.2.7** — Local knowledge & site control: private full-text history search (SQLite `FTS5`), per-domain sticky notes scratchpad, and lightweight per-site visual scriptlets (e.g., hide Shorts, force dark mode).
+- [ ] **v0.2.8** — Selective AI & layout expansion: local MCP server with per-pane privacy toggles (expose only chosen BSP panes to AI agents) and vertical tabs polish.
+- [ ] **v0.2.9** — Stabilization & performance tuning ahead of `v0.3.0`.
+
+### `v0.3.0` — Modular Bento Dashboard
+- [ ] **v0.3.0** — *Minimal* vs *Bento Dashboard* toggle in `app://newtab`, customizable CSS Grid widgets (privacy-first RSS reader, SQLite tasks/notes, live Job Object metrics), iOS-style notification stack, and floating workspace dock linked to BSP Snapshots.
+
 ## Interface Gallery
 
 | New Tab & Quick Access | Live Theme & Layout Settings |
