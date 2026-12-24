@@ -1,4 +1,4 @@
-<div align="center">
+﻿<div align="center">
 
 # NavIto Browser
 
@@ -12,7 +12,7 @@ Combining low memory overhead, Hyprland-inspired BSP tiling, and a tactile *Dark
 
 <br />
 
-<img src="docs/media/tiling_hero.jpg" alt="NavIto Browser BSP Tiling Workspace" width="92%" />
+<img src="docs/media/tiling_hero.png" alt="NavIto Browser BSP Tiling Workspace" width="92%" />
 
 </div>
 
@@ -30,7 +30,7 @@ https://github.com/user-attachments/assets/8564cc55-ba59-4eec-a609-d47adbc1e826
 ### Visual System ("Dark Frosted Tactile")
 - **Unified Design Tokens (`tokens.css`):** Consistent specular `1px` glass borders, dynamic `--accent` focus rings, tactile toggles, and instant switching between **Frosted Glass** (Windows DWM Acrylic) and **Solid Dark** modes.
 - **Equal-Width Tabs & Clean Chrome:** Symmetrical tab distribution (`flex: 1 1 0`) with clean ellipsis truncation and minimal floating popovers for **Downloads** and **Adblock Shield**.
-- **Live Internationalization (i18n):** English-first UI with instant live switching between **English** and **Español** across chrome, popovers, and internal pages without restarting.
+- **Live Internationalization (i18n):** English-first UI with instant live switching between **English** and **EspaÃ±ol** across chrome, popovers, and internal pages without restarting.
 
 ### Hyprland-Inspired BSP Tiling
 - **Zero-Overhead Split Panes:** Divide tabs horizontally or vertically with automatic same-axis ratio rebalancing (`1/N`).
