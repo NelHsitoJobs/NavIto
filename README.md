@@ -9,8 +9,7 @@ Combining low memory overhead, Hyprland-inspired BSP tiling, and a tactile *Dark
 [![Built with Rust](https://img.shields.io/badge/Rust-1.80+-orange?style=flat-square&logo=rust)](https://www.rust-lang.org/)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2011%20x64-0078D4?style=flat-square&logo=windows)](https://github.com/NelHsitoJobs/NavIto/releases)
 [![Engine](https://img.shields.io/badge/Engine-WebView2%20Evergreen-4f46e5?style=flat-square)](#architecture)
-[![Buy Me a Coffee on Ko-fi](https://shields.io)](https://ko-fi.com/nelhsito)
-
+[![Support on Ko-fi](https://img.shields.io/badge/Ko--fi-Support%20Me-FF5E5B?style=flat-square&logo=ko-fi&logoColor=white)](https://ko-fi.com/nelhsito)
 
 
 
