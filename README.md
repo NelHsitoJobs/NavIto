@@ -1,4 +1,4 @@
-﻿<div align="center">
+<div align="center">
 
 # NavIto Browser
 
@@ -9,6 +9,7 @@ Combining low memory overhead, Hyprland-inspired BSP tiling, and a tactile *Dark
 [![Built with Rust](https://img.shields.io/badge/Rust-1.80+-orange?style=flat-square&logo=rust)](https://www.rust-lang.org/)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2011%20x64-0078D4?style=flat-square&logo=windows)](https://github.com/NelHsitoJobs/NavIto/releases)
 [![Engine](https://img.shields.io/badge/Engine-WebView2%20Evergreen-4f46e5?style=flat-square)](#architecture)
+[![Support on Ko-fi](https://shields.io)](https://ko-fi.com)
 
 <br />
 
@@ -22,7 +23,6 @@ Combining low memory overhead, Hyprland-inspired BSP tiling, and a tactile *Dark
 
 https://github.com/user-attachments/assets/8564cc55-ba59-4eec-a609-d47adbc1e826
 
-
 ---
 
 ## Key Features
@@ -30,7 +30,7 @@ https://github.com/user-attachments/assets/8564cc55-ba59-4eec-a609-d47adbc1e826
 ### Visual System ("Dark Frosted Tactile")
 - **Unified Design Tokens (`tokens.css`):** Consistent specular `1px` glass borders, dynamic `--accent` focus rings, tactile toggles, and instant switching between **Frosted Glass** (Windows DWM Acrylic) and **Solid Dark** modes.
 - **Equal-Width Tabs & Clean Chrome:** Symmetrical tab distribution (`flex: 1 1 0`) with clean ellipsis truncation and minimal floating popovers for **Downloads** and **Adblock Shield**.
-- **Live Internationalization (i18n):** English-first UI with instant live switching between **English** and **EspaÃ±ol** across chrome, popovers, and internal pages without restarting.
+- **Live Internationalization (i18n):** English-first UI with instant live switching between **English** and **Español** across chrome, popovers, and internal pages without restarting.
 
 ### Hyprland-Inspired BSP Tiling
 - **Zero-Overhead Split Panes:** Divide tabs horizontally or vertically with automatic same-axis ratio rebalancing (`1/N`).
@@ -80,6 +80,6 @@ https://github.com/user-attachments/assets/8564cc55-ba59-4eec-a609-d47adbc1e826
 Requires **Rust (stable)** and the **MSVC Build Tools** on Windows:
 
 ```powershell
-git clone [https://github.com/NelHsitoJobs/NavIto.git](https://github.com/NelHsitoJobs/NavIto.git)
+git clone https://github.com/NelHsitoJobs/NavIto.git
 cd NavIto
 cargo run --release
