@@ -56,7 +56,7 @@ impl PasswordVault {
         let cipher = self
             .cipher
             .as_ref()
-            .ok_or_else(|| "Bóveda de contraseñas no disponible".to_string())?;
+            .ok_or_else(|| "Password vault unavailable".to_string())?;
         let (nonce, ciphertext) = encrypt_secret(cipher, plaintext)?;
         storage
             .save_encrypted_password(origin, username, &nonce, &ciphertext)
@@ -73,11 +73,11 @@ impl PasswordVault {
         let cipher = self
             .cipher
             .as_ref()
-            .ok_or_else(|| "Bóveda de contraseñas no disponible".to_string())?;
+            .ok_or_else(|| "Password vault unavailable".to_string())?;
         let (nonce, ciphertext) = storage
             .get_encrypted_password(id)
             .map_err(|err| err.to_string())?
-            .ok_or_else(|| "Credencial no encontrada".to_string())?;
+            .ok_or_else(|| "Credential not found".to_string())?;
         decrypt_secret(cipher, &nonce, &ciphertext)
     }
 
@@ -90,11 +90,11 @@ impl PasswordVault {
         let cipher = self
             .cipher
             .as_ref()
-            .ok_or_else(|| "Bóveda de contraseñas no disponible".to_string())?;
+            .ok_or_else(|| "Password vault unavailable".to_string())?;
         let (nonce, ciphertext) = storage
             .get_encrypted_password_by_origin_user(origin, username)
             .map_err(|err| err.to_string())?
-            .ok_or_else(|| "Credencial no encontrada".to_string())?;
+            .ok_or_else(|| "Credential not found".to_string())?;
         let password = decrypt_secret(cipher, &nonce, &ciphertext)?;
         let user_json = serde_json::to_string(username).map_err(|err| err.to_string())?;
         let pass_json = serde_json::to_string(&password).map_err(|err| err.to_string())?;
@@ -138,17 +138,17 @@ fn encrypt_secret(cipher: &Aes256Gcm, plaintext: &str) -> Result<(Vec<u8>, Vec<u
     let nonce = Aes256Gcm::generate_nonce(&mut OsRng);
     let ciphertext = cipher
         .encrypt(&nonce, plaintext.as_bytes())
-        .map_err(|_| "Error cifrando contraseña".to_string())?;
+        .map_err(|_| "Error encrypting password".to_string())?;
     Ok((nonce.to_vec(), ciphertext))
 }
 
 fn decrypt_secret(cipher: &Aes256Gcm, nonce: &[u8], ciphertext: &[u8]) -> Result<String, String> {
     if nonce.len() != 12 {
-        return Err("Nonce inválido".to_string());
+        return Err("Invalid nonce".to_string());
     }
     let plaintext = cipher
         .decrypt(Nonce::from_slice(nonce), ciphertext)
-        .map_err(|_| "Error descifrando contraseña".to_string())?;
+        .map_err(|_| "Error decrypting password".to_string())?;
     String::from_utf8(plaintext).map_err(|err| err.to_string())
 }
 

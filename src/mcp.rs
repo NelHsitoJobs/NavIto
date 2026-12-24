@@ -350,7 +350,7 @@ fn validate_http_security(req: &HttpRequest, expected_token: &str) -> Option<Htt
         return Some(HttpResponse {
             status: 401,
             reason: "Unauthorized",
-            body: json!({ "error": "Token Bearer inválido o ausente" }).to_string(),
+            body: json!({ "error": "Invalid or missing Bearer token" }).to_string(),
         });
     }
     None
@@ -404,7 +404,7 @@ where
             return HttpResponse {
                 status: 400,
                 reason: "Bad Request",
-                body: jsonrpc_error(Value::Null, -32700, "JSON inválido").to_string(),
+                body: jsonrpc_error(Value::Null, -32700, "Invalid JSON").to_string(),
             };
         }
     };
@@ -431,13 +431,11 @@ fn dispatch_to_browser(proxy: &EventLoopProxy<AppEvent>, command: McpCommand) ->
         })
         .is_err()
     {
-        return McpReply::Err("NavIto no está disponible".to_string());
+        return McpReply::Err("NavIto is not available".to_string());
     }
     match rx.recv_timeout(Duration::from_secs(10)) {
         Ok(reply) => reply,
-        Err(_) => {
-            McpReply::Err("Tiempo de espera agotado esperando respuesta del navegador".to_string())
-        }
+        Err(_) => McpReply::Err("Timed out waiting for browser response".to_string()),
     }
 }
 
@@ -478,7 +476,7 @@ fn tools_schema() -> Value {
         "tools": [
             {
                 "name": "navito_list_tabs",
-                "description": "Lista pestañas normales abiertas (excluye incógnito y páginas internas app://).",
+                "description": "Lists open normal tabs (excludes incognito and internal app:// pages).",
                 "inputSchema": {
                     "type": "object",
                     "properties": {},
@@ -487,7 +485,7 @@ fn tools_schema() -> Value {
             },
             {
                 "name": "navito_open_tab",
-                "description": "Abre una nueva pestaña con esquema http:// o https:// aplicando Anti-Ping, Adblock y HTTPS-Only.",
+                "description": "Opens a new http:// or https:// tab applying Anti-Ping, Adblock, and HTTPS-Only.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -498,7 +496,7 @@ fn tools_schema() -> Value {
             },
             {
                 "name": "navito_navigate",
-                "description": "Navega una pestaña normal existente hacia una URL http:// o https://.",
+                "description": "Navigates an existing normal tab to an http:// or https:// URL.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -510,7 +508,7 @@ fn tools_schema() -> Value {
             },
             {
                 "name": "navito_get_page_content",
-                "description": "Extrae texto visible limpio y enlaces principales del DOM de una pestaña web.",
+                "description": "Extracts clean visible text and main links from a web tab DOM.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -522,7 +520,7 @@ fn tools_schema() -> Value {
             },
             {
                 "name": "navito_click",
-                "description": "Hace clic en el primer elemento coincidente con un selector CSS (requiere modo interactivo).",
+                "description": "Clicks the first element matching a CSS selector (requires interactive mode).",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -534,7 +532,7 @@ fn tools_schema() -> Value {
             },
             {
                 "name": "navito_type",
-                "description": "Escribe texto en un campo coincidente con un selector CSS (requiere modo interactivo).",
+                "description": "Types text into an input matching a CSS selector (requires interactive mode).",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -547,7 +545,7 @@ fn tools_schema() -> Value {
             },
             {
                 "name": "navito_close_tab",
-                "description": "Cierra una pestaña normal por su tab_id (no cierra pestañas fijadas).",
+                "description": "Closes a normal tab by tab_id (does not close pinned tabs).",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -597,11 +595,7 @@ where
             let name = match params.get("name").and_then(Value::as_str) {
                 Some(n) => n,
                 None => {
-                    return Some(jsonrpc_error(
-                        req_id,
-                        -32602,
-                        "Falta el nombre de la herramienta",
-                    ));
+                    return Some(jsonrpc_error(req_id, -32602, "Missing tool name"));
                 }
             };
             let args = params
@@ -626,7 +620,7 @@ where
                 )),
             }
         }
-        _ => Some(jsonrpc_error(req_id, -32601, "Método no soportado")),
+        _ => Some(jsonrpc_error(req_id, -32601, "Unsupported method")),
     }
 }
 
@@ -641,7 +635,7 @@ fn parse_tool_call(
             let raw_url = args
                 .get("url")
                 .and_then(Value::as_str)
-                .ok_or_else(|| "Falta el parámetro 'url'".to_string())?;
+                .ok_or_else(|| "Missing 'url' parameter".to_string())?;
             let url = validate_mcp_web_url(raw_url)?;
             Ok(McpCommand::OpenTab { url })
         }
@@ -649,11 +643,11 @@ fn parse_tool_call(
             let tab_id = args
                 .get("tab_id")
                 .and_then(Value::as_u64)
-                .ok_or_else(|| "Falta el parámetro 'tab_id'".to_string())?;
+                .ok_or_else(|| "Missing 'tab_id' parameter".to_string())?;
             let raw_url = args
                 .get("url")
                 .and_then(Value::as_str)
-                .ok_or_else(|| "Falta el parámetro 'url'".to_string())?;
+                .ok_or_else(|| "Missing 'url' parameter".to_string())?;
             let url = validate_mcp_web_url(raw_url)?;
             Ok(McpCommand::Navigate { tab_id, url })
         }
@@ -661,7 +655,7 @@ fn parse_tool_call(
             let tab_id = args
                 .get("tab_id")
                 .and_then(Value::as_u64)
-                .ok_or_else(|| "Falta el parámetro 'tab_id'".to_string())?;
+                .ok_or_else(|| "Missing 'tab_id' parameter".to_string())?;
             let max_chars = args
                 .get("max_chars")
                 .and_then(Value::as_u64)
@@ -672,19 +666,19 @@ fn parse_tool_call(
         "navito_click" => {
             if !allow_interactions {
                 return Err(
-                    "Modo solo lectura activo: activa 'Permitir clics y escritura' en Ajustes -> Seguridad"
+                    "Read-only mode is active: enable 'Allow clicks and typing' in Settings -> Security"
                         .to_string(),
                 );
             }
             let tab_id = args
                 .get("tab_id")
                 .and_then(Value::as_u64)
-                .ok_or_else(|| "Falta el parámetro 'tab_id'".to_string())?;
+                .ok_or_else(|| "Missing 'tab_id' parameter".to_string())?;
             let selector = args
                 .get("selector")
                 .and_then(Value::as_str)
                 .filter(|s| !s.trim().is_empty())
-                .ok_or_else(|| "Falta el parámetro 'selector'".to_string())?;
+                .ok_or_else(|| "Missing 'selector' parameter".to_string())?;
             Ok(McpCommand::Click {
                 tab_id,
                 selector: selector.to_string(),
@@ -693,23 +687,23 @@ fn parse_tool_call(
         "navito_type" => {
             if !allow_interactions {
                 return Err(
-                    "Modo solo lectura activo: activa 'Permitir clics y escritura' en Ajustes -> Seguridad"
+                    "Read-only mode is active: enable 'Allow clicks and typing' in Settings -> Security"
                         .to_string(),
                 );
             }
             let tab_id = args
                 .get("tab_id")
                 .and_then(Value::as_u64)
-                .ok_or_else(|| "Falta el parámetro 'tab_id'".to_string())?;
+                .ok_or_else(|| "Missing 'tab_id' parameter".to_string())?;
             let selector = args
                 .get("selector")
                 .and_then(Value::as_str)
                 .filter(|s| !s.trim().is_empty())
-                .ok_or_else(|| "Falta el parámetro 'selector'".to_string())?;
+                .ok_or_else(|| "Missing 'selector' parameter".to_string())?;
             let text = args
                 .get("text")
                 .and_then(Value::as_str)
-                .ok_or_else(|| "Falta el parámetro 'text'".to_string())?;
+                .ok_or_else(|| "Missing 'text' parameter".to_string())?;
             Ok(McpCommand::Type {
                 tab_id,
                 selector: selector.to_string(),
@@ -720,10 +714,10 @@ fn parse_tool_call(
             let tab_id = args
                 .get("tab_id")
                 .and_then(Value::as_u64)
-                .ok_or_else(|| "Falta el parámetro 'tab_id'".to_string())?;
+                .ok_or_else(|| "Missing 'tab_id' parameter".to_string())?;
             Ok(McpCommand::CloseTab { tab_id })
         }
-        _ => Err(format!("Herramienta MCP desconocida: {name}")),
+        _ => Err(format!("Unknown MCP tool: {name}")),
     }
 }
 
@@ -862,7 +856,7 @@ pub fn run_stdio_bridge() {
                     req_id,
                     -32001,
                     &format!(
-                        "No se pudo conectar con NavIto MCP en {endpoint} (¿está activado en Ajustes -> Seguridad?): {err}"
+                        "Could not connect to NavIto MCP at {endpoint} (is it enabled in Settings -> Security?): {err}"
                     ),
                 );
                 let _ = writeln!(stdout, "{err_json}");

@@ -161,7 +161,7 @@ pub fn evaluate_invariants(report: &mut DisplayAuditReport) {
             severity: "error".to_string(),
             code: "CHROME_Z_ORDER_BELOW_CONTENT".to_string(),
             message: format!(
-                "chrome_ui z={} quedó debajo de pestaña visible z={}",
+                "chrome_ui z={} is below visible tab z={}",
                 chrome.z_index, tab_z
             ),
         });
@@ -172,14 +172,14 @@ pub fn evaluate_invariants(report: &mut DisplayAuditReport) {
             issues.push(AuditIssue {
                 severity: "error".to_string(),
                 code: "EXPECTED_VISIBLE_HIDDEN".to_string(),
-                message: format!("{} debería ser visible pero está oculto", entry.role),
+                message: format!("{} should be visible but is hidden", entry.role),
             });
         }
         if !entry.expected_visible && entry.visible {
             issues.push(AuditIssue {
                 severity: "error".to_string(),
                 code: "HIDDEN_TAB_VISIBLE".to_string(),
-                message: format!("{} debería estar oculto pero sigue visible", entry.role),
+                message: format!("{} should be hidden but is still visible", entry.role),
             });
         }
 

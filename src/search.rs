@@ -198,7 +198,7 @@ impl SearchEngine {
         if has_scheme(query) || looks_like_url(query) {
             let url = self.resolve_input(query);
             return Some(SearchResult {
-                title: format!("Ir a {query}"),
+                title: format!("Go to {query}"),
                 url,
                 source: SearchSource::WebSuggestion,
                 score: 8.0,
@@ -206,7 +206,7 @@ impl SearchEngine {
         }
         let target_url = self.build_search_url(query);
         Some(SearchResult {
-            title: format!("Buscar en Google: {query}"),
+            title: format!("Search Google: {query}"),
             url: target_url,
             source: SearchSource::WebSuggestion,
             score: 0.2,
@@ -253,9 +253,9 @@ fn resolve_bang(input: &str) -> Option<(String, String)> {
 
     if rest.is_empty() || entry.trigger == "!tg" {
         let label = if rest.is_empty() {
-            format!("Abrir {}", entry.label)
+            format!("Open {}", entry.label)
         } else {
-            format!("Abrir {} ({rest})", entry.label)
+            format!("Open {} ({rest})", entry.label)
         };
         return Some((label, entry.home_url.to_string()));
     }

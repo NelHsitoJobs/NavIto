@@ -79,16 +79,16 @@ impl AddonManager {
         let (dir, ext) = match meta.kind {
             AddonKind::UserScript => (
                 userscripts_dir()
-                    .ok_or_else(|| "No se pudo resolver ~/.navito/userscripts".to_string())?,
+                    .ok_or_else(|| "Could not resolve ~/.navito/userscripts".to_string())?,
                 "user.js",
             ),
             AddonKind::UserStyle => (
                 userstyles_dir()
-                    .ok_or_else(|| "No se pudo resolver ~/.navito/userstyles".to_string())?,
+                    .ok_or_else(|| "Could not resolve ~/.navito/userstyles".to_string())?,
                 "user.css",
             ),
             AddonKind::Crx => {
-                return Err("Las extensiones CRX se instalan vía InstallCrx".to_string());
+                return Err("CRX extensions are installed via InstallCrx".to_string());
             }
         };
 
@@ -120,7 +120,7 @@ impl AddonManager {
             kind: AddonKind::Crx,
             name: id.to_string(),
             version: "0.0.0".to_string(),
-            description: "Extensión CRX desempaquetada".to_string(),
+            description: "Unpacked CRX extension".to_string(),
             match_patterns: Vec::new(),
             source_url: String::new(),
             file_path: path.to_string(),
@@ -413,8 +413,7 @@ pub fn spawn_crx_install(raw_id_or_url: String, proxy: EventLoopProxy<AppEvent>)
 pub fn spawn_crx_install(raw_id_or_url: String, proxy: EventLoopProxy<AppEvent>) {
     let _ = proxy.send_event(AppEvent::AddonError {
         source_url: raw_id_or_url,
-        error: "La instalación de extensiones .crx solo está soportada en Windows/WebView2"
-            .to_string(),
+        error: "Installing .crx extensions is only supported on Windows/WebView2".to_string(),
     });
 }
 
@@ -423,7 +422,7 @@ fn install_crx_sync(raw_id_or_url: &str) -> Result<(String, String), String> {
     use std::io::Cursor;
 
     let (ext_id, is_edge) = extract_extension_id(raw_id_or_url)
-        .ok_or_else(|| "ID de extensión CRX inválido".to_string())?;
+        .ok_or_else(|| "Invalid CRX extension ID".to_string())?;
 
     let download_url = if is_edge {
         format!(
@@ -446,10 +445,10 @@ fn install_crx_sync(raw_id_or_url: &str) -> Result<(String, String), String> {
         .map_err(|err| err.to_string())?;
 
     let zip_start = find_zip_magic(&bytes)
-        .ok_or_else(|| "El archivo descargado no contiene un paquete ZIP válido".to_string())?;
+        .ok_or_else(|| "Downloaded file does not contain a valid ZIP archive".to_string())?;
 
     let dest_dir = extensions_dir()
-        .ok_or_else(|| "No se pudo resolver ~/.navito/extensions".to_string())?
+        .ok_or_else(|| "Could not resolve ~/.navito/extensions".to_string())?
         .join(&ext_id);
     fs::create_dir_all(&dest_dir).map_err(|err| err.to_string())?;
 

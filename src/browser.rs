@@ -109,6 +109,7 @@ const SETTING_CLEAN_EXIT: &str = "session_clean_exit";
 const APP_ICON_PNG: &[u8] = include_bytes!("../assets/icon.png");
 
 const UI_HTML: &str = include_str!("../assets/ui.html");
+const TOKENS_CSS: &str = include_str!("../assets/tokens.css");
 const UI_CSS: &str = include_str!("../assets/ui.css");
 const UI_JS: &str = include_str!("../assets/ui.js");
 const I18N_JS: &str = include_str!("../assets/i18n.js");
@@ -182,6 +183,13 @@ struct DetachedWindow {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PaneDragDrop {
+    Untile,
+    Swap(TabId),
+    Split(TabId, crate::ipc::DockZone),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct ReconcileSnapshot {
     size: (u32, u32),
     dpi: u32,
@@ -227,6 +235,7 @@ pub struct BrowserApp {
     dock_preview_target: Option<(WindowId, usize)>,
     tile_drag_target: Option<(WindowId, TabId, crate::ipc::DockZone)>,
     dock_tile_target: Option<(WindowId, TabId, crate::ipc::DockZone)>,
+    pane_drag_target: Option<(WindowId, TabId, PaneDragDrop)>,
     main_split_dividers: Arc<Mutex<Vec<crate::tabs::SplitDivider>>>,
     main_split_handles: SplitHandlePool,
     last_reconciled: HashMap<WindowId, ReconcileSnapshot>,
@@ -237,6 +246,7 @@ pub struct BrowserApp {
     shared_browser_args: Option<String>,
     downloads_anchor: Option<(f64, f64)>,
     downloads_panel_height: f64,
+    last_panel_blur_close: Option<(PanelMode, std::time::Instant)>,
     last_dl_progress_emit: HashMap<String, (u64, std::time::Instant)>,
     suspend_gens: HashMap<TabId, u64>,
     reconcile_gen: Arc<AtomicU64>,
@@ -252,6 +262,7 @@ impl BrowserApp {
         });
         let settings = SettingsManager::load(&storage);
         let initial_bg_mode = settings.get().newtab_bg_type;
+        let initial_transparent = settings.get().transparent_mode;
         let initial_bg_path = {
             let raw = settings.get().newtab_bg_value.trim();
             if raw.is_empty() {
@@ -263,7 +274,7 @@ impl BrowserApp {
         let custom_bg_path = Arc::new(RwLock::new(initial_bg_path));
 
         #[cfg(target_os = "windows")]
-        apply_window_background(&window, initial_bg_mode);
+        apply_window_background(&window, initial_transparent, initial_bg_mode);
 
         #[cfg(target_os = "linux")]
         let fixed_container = {
@@ -416,6 +427,7 @@ impl BrowserApp {
             dock_preview_target: None,
             tile_drag_target: None,
             dock_tile_target: None,
+            pane_drag_target: None,
             main_split_dividers,
             main_split_handles: SplitHandlePool::new(),
             last_reconciled: HashMap::new(),
@@ -432,6 +444,7 @@ impl BrowserApp {
             shared_browser_args,
             downloads_anchor: None,
             downloads_panel_height: 196.0,
+            last_panel_blur_close: None,
             last_dl_progress_emit: HashMap::new(),
             suspend_gens: HashMap::new(),
             reconcile_gen: Arc::new(AtomicU64::new(0)),
@@ -485,6 +498,9 @@ impl BrowserApp {
         if self.dock_tile_target.map(|(id, _, _)| id) == Some(window_id) {
             self.dock_tile_target = None;
         }
+        if self.pane_drag_target.map(|(id, _, _)| id) == Some(window_id) {
+            self.pane_drag_target = None;
+        }
         self.last_reconciled.remove(&window_id);
         self.pending_omnibox_focus.remove(&window_id);
         self.detached_windows.remove(&window_id);
@@ -536,15 +552,16 @@ impl BrowserApp {
                 || monitor_changed
                 || prev_snap.map(|prev| prev.dpi != snap.dpi).unwrap_or(false);
             let bg_mode = self.settings.get().newtab_bg_type;
+            let transparent_mode = self.settings.get().transparent_mode;
             #[cfg(target_os = "windows")]
             let backdrop_mode = if monitor_changed || force_dpi_log {
                 use tao::platform::windows::WindowExtWindows;
                 let hwnd = self.window.hwnd();
-                let label = apply_window_backdrop(hwnd, bg_mode);
+                let label = apply_window_backdrop(hwnd, transparent_mode, bg_mode);
                 win32_frame_changed(hwnd);
                 label
             } else {
-                backdrop_label(bg_mode)
+                backdrop_label(transparent_mode, bg_mode)
             };
             #[cfg(not(target_os = "windows"))]
             let backdrop_mode = {
@@ -629,15 +646,16 @@ impl BrowserApp {
             || monitor_changed
             || prev_snap.map(|prev| prev.dpi != snap.dpi).unwrap_or(false);
         let bg_mode = self.settings.get().newtab_bg_type;
+        let transparent_mode = self.settings.get().transparent_mode;
         #[cfg(target_os = "windows")]
         let backdrop_mode = if monitor_changed || force_dpi_log {
             use tao::platform::windows::WindowExtWindows;
             let hwnd = detached.window.hwnd();
-            let label = apply_window_backdrop(hwnd, bg_mode);
+            let label = apply_window_backdrop(hwnd, transparent_mode, bg_mode);
             win32_frame_changed(hwnd);
             label
         } else {
-            backdrop_label(bg_mode)
+            backdrop_label(transparent_mode, bg_mode)
         };
         #[cfg(not(target_os = "windows"))]
         let backdrop_mode = {
@@ -957,7 +975,7 @@ impl BrowserApp {
                                 created_ids.push(id);
                             }
                             Err(err) => {
-                                eprintln!("[NavIto] Error creando pestaña activa inicial: {err}");
+                                eprintln!("[NavIto] Error creating initial active tab: {err}");
                             }
                         }
                     } else {
@@ -1171,6 +1189,18 @@ impl BrowserApp {
         );
         apply_tab_surface(panel, true);
         sync_webview_position(panel);
+    }
+
+    fn should_suppress_blur_reopen(&mut self, target: PanelMode) -> bool {
+        if self.panel_mode == PanelMode::Closed
+            && let Some((prev, at)) = self.last_panel_blur_close.take()
+            && prev == target
+            && at.elapsed() < std::time::Duration::from_millis(300)
+        {
+            return true;
+        }
+        self.last_panel_blur_close = None;
+        false
     }
 
     fn set_panel_mode(&mut self, mode: PanelMode) {
@@ -1401,9 +1431,9 @@ impl BrowserApp {
         apply_tab_surface(&webview, transparent);
 
         let title = if canonical == APP_NEWTAB_URL {
-            "Nueva pestaña".to_string()
+            "New Tab".to_string()
         } else if canonical == APP_SETTINGS_URL {
-            "Configuración".to_string()
+            "Settings".to_string()
         } else if canonical == APP_DOWNLOADS_URL {
             "Downloads".to_string()
         } else {
@@ -1498,6 +1528,7 @@ impl BrowserApp {
                 };
                 if let Some(detached) = self.detached_windows.get(&window_id) {
                     send_event_to_webview(&detached.chrome_ui, &settings_event);
+                    send_event_to_webview(&detached.tile_overlay, &settings_event);
                     send_event_to_webview(&detached.chrome_ui, &self.last_update_status);
                     send_event_to_webview(
                         &detached.chrome_ui,
@@ -1540,6 +1571,18 @@ impl BrowserApp {
                         }
                         if finished && !is_internal_url(&normalized) && !detached.is_incognito {
                             let _ = self.storage.record_visit(&normalized, &title);
+                        }
+                        if finished
+                            && is_unsafe_warning_url(&normalized)
+                            && let Some(wv) =
+                                detached.tabs.get(tab_id).and_then(|t| t.webview.as_ref())
+                        {
+                            send_event_to_webview(
+                                wv,
+                                &HostEvent::SettingsUpdated {
+                                    settings: self.settings.get().clone(),
+                                },
+                            );
                         }
                         if detached.tabs.active_id() == Some(tab_id) {
                             send_event_to_webview(
@@ -1637,10 +1680,12 @@ impl BrowserApp {
                 FlowAction::Continue
             }
             AppEvent::ChromeReady => {
-                self.broadcast_tabs();
-                self.send_to_chrome(&HostEvent::SettingsUpdated {
+                let settings_event = HostEvent::SettingsUpdated {
                     settings: self.settings.get().clone(),
-                });
+                };
+                self.broadcast_tabs();
+                self.send_to_chrome(&settings_event);
+                send_event_to_webview(&self.tile_overlay, &settings_event);
                 self.send_to_chrome(&HostEvent::WindowModeChanged {
                     is_incognito: false,
                     always_on_top: self.is_always_on_top,
@@ -1745,6 +1790,16 @@ impl BrowserApp {
                                 wv,
                                 &HostEvent::DownloadsList {
                                     items: self.downloads.all_sorted(),
+                                },
+                            );
+                        }
+                        if is_unsafe_warning_url(&normalized)
+                            && let Some(wv) = self.tabs.get(tab_id).and_then(|t| t.webview.as_ref())
+                        {
+                            send_event_to_webview(
+                                wv,
+                                &HostEvent::SettingsUpdated {
+                                    settings: self.settings.get().clone(),
                                 },
                             );
                         }
@@ -1998,7 +2053,11 @@ impl BrowserApp {
                     *bg_lock = Some(PathBuf::from(path));
                 }
                 #[cfg(target_os = "windows")]
-                apply_window_background(&self.window, updated.newtab_bg_type);
+                apply_window_background(
+                    &self.window,
+                    updated.transparent_mode,
+                    updated.newtab_bg_type,
+                );
                 self.broadcast_settings(&updated);
                 FlowAction::Continue
             }
@@ -2367,6 +2426,9 @@ impl BrowserApp {
                 if let (Some(right), Some(bottom)) = (anchor_right, anchor_bottom) {
                     self.downloads_anchor = Some((right, bottom));
                 }
+                if self.should_suppress_blur_reopen(PanelMode::Downloads) {
+                    return FlowAction::Continue;
+                }
                 if self.panel_mode == PanelMode::Downloads {
                     self.set_panel_mode(PanelMode::Closed);
                 } else {
@@ -2438,6 +2500,16 @@ impl BrowserApp {
                             items: self.downloads.all_sorted(),
                         },
                     );
+                }
+                if kind == "panel" {
+                    self.send_to_panel(&HostEvent::PanelMode {
+                        mode: self.panel_mode.as_str().to_string(),
+                    });
+                    if let Some(active) = self.tabs.active_tab() {
+                        self.emit_adblock_stats(active.id, &active.url);
+                    }
+                    self.send_addons_list();
+                    self.emit_downloads_list();
                 }
                 if kind == "chrome" {
                     self.emit_downloads_list();
@@ -2543,9 +2615,17 @@ impl BrowserApp {
                 }
                 #[cfg(target_os = "windows")]
                 {
-                    apply_window_background(&self.window, updated.newtab_bg_type);
+                    apply_window_background(
+                        &self.window,
+                        updated.transparent_mode,
+                        updated.newtab_bg_type,
+                    );
                     for detached in self.detached_windows.values() {
-                        apply_window_background(&detached.window, updated.newtab_bg_type);
+                        apply_window_background(
+                            &detached.window,
+                            updated.transparent_mode,
+                            updated.newtab_bg_type,
+                        );
                     }
                 }
                 self.tabs.set_tile_gap(updated.tiling_gap_px as f64);
@@ -2567,7 +2647,10 @@ impl BrowserApp {
                 let pick_proxy = self.proxy.clone();
                 std::thread::spawn(move || {
                     if let Some(path) = rfd::FileDialog::new()
-                        .add_filter("Fondos", &["png", "jpg", "jpeg", "webp", "mp4", "webm"])
+                        .add_filter(
+                            "Backgrounds",
+                            &["png", "jpg", "jpeg", "webp", "mp4", "webm"],
+                        )
                         .pick_file()
                     {
                         let _ = pick_proxy.send_event(AppEvent::BackgroundFilePicked {
@@ -2581,7 +2664,7 @@ impl BrowserApp {
                 std::thread::spawn(move || {
                     #[cfg(target_os = "windows")]
                     let picked = rfd::FileDialog::new()
-                        .add_filter("Ejecutable", &["exe"])
+                        .add_filter("Executable", &["exe"])
                         .pick_file();
                     #[cfg(not(target_os = "windows"))]
                     let picked = rfd::FileDialog::new().pick_file();
@@ -2708,6 +2791,9 @@ impl BrowserApp {
                 addons::spawn_crx_install(id, self.proxy.clone());
             }
             UiCommand::ToggleAddonsPanel => {
+                if self.should_suppress_blur_reopen(PanelMode::Hub) {
+                    return FlowAction::Continue;
+                }
                 if self.panel_mode == PanelMode::Hub {
                     self.set_panel_mode(PanelMode::Closed);
                 } else {
@@ -2716,6 +2802,9 @@ impl BrowserApp {
                 }
             }
             UiCommand::ToggleShieldsPanel => {
+                if self.should_suppress_blur_reopen(PanelMode::Shield) {
+                    return FlowAction::Continue;
+                }
                 if self.panel_mode == PanelMode::Shield {
                     self.set_panel_mode(PanelMode::Closed);
                 } else {
@@ -2725,7 +2814,12 @@ impl BrowserApp {
                     self.set_panel_mode(PanelMode::Shield);
                 }
             }
-            UiCommand::CloseAddonsPanel => {
+            UiCommand::CloseAddonsPanel { blur } => {
+                if blur && self.panel_mode != PanelMode::Closed {
+                    self.last_panel_blur_close = Some((self.panel_mode, std::time::Instant::now()));
+                } else if !blur {
+                    self.last_panel_blur_close = None;
+                }
                 self.set_panel_mode(PanelMode::Closed);
             }
             UiCommand::GetAddons => {
@@ -2835,6 +2929,29 @@ impl BrowserApp {
                 screen_y,
             } => {
                 self.handle_tab_drag_end(self.window.id(), tab_id, screen_x, screen_y);
+            }
+            UiCommand::SwapTiledPanes {
+                source_tab_id,
+                target_tab_id,
+            } => {
+                self.handle_swap_tiled_panes(self.window.id(), source_tab_id, target_tab_id);
+            }
+            UiCommand::PaneDragMove {
+                tab_id,
+                screen_x,
+                screen_y,
+            } => {
+                self.handle_pane_drag_move(self.window.id(), tab_id, screen_x, screen_y, target);
+            }
+            UiCommand::PaneDragEnd {
+                tab_id,
+                screen_x,
+                screen_y,
+            } => {
+                self.handle_pane_drag_end(self.window.id(), tab_id, screen_x, screen_y);
+            }
+            UiCommand::PaneDragCancel { tab_id } => {
+                self.handle_pane_drag_cancel(self.window.id(), tab_id);
             }
             UiCommand::TileGrid2x2 => {
                 if self.settings.get().enable_tiling {
@@ -2994,8 +3111,7 @@ impl BrowserApp {
                         latest_version: None,
                         release_notes: None,
                         error: Some(
-                            "No se encontró ninguna actualización descargada en ~/.navito/updates/"
-                                .to_string(),
+                            "No downloaded update was found in ~/.navito/updates/".to_string(),
                         ),
                     };
                     self.last_update_status = event.clone();
@@ -3049,7 +3165,11 @@ impl BrowserApp {
                 next.startup_mode = startup_mode;
                 let updated = self.settings.update(&self.storage, next);
                 #[cfg(target_os = "windows")]
-                apply_window_background(&self.window, updated.newtab_bg_type);
+                apply_window_background(
+                    &self.window,
+                    updated.transparent_mode,
+                    updated.newtab_bg_type,
+                );
                 self.broadcast_settings(&updated);
             }
             UiCommand::OpenDefaultBrowserSettings => {
@@ -3298,25 +3418,24 @@ impl BrowserApp {
                         ));
                     }
                     Err(err) => {
-                        let _ = response
-                            .send(McpReply::Err(format!("No se pudo abrir la pestaña: {err}")));
+                        let _ = response.send(McpReply::Err(format!("Failed to open tab: {err}")));
                     }
                 }
             }
             McpCommand::Navigate { tab_id, url } => {
                 let Ok(valid_url) = mcp::validate_mcp_web_url(&url) else {
                     let _ = response.send(McpReply::Err(
-                        "Solo se permiten URLs con esquema http:// o https://".to_string(),
+                        "Only http:// or https:// URLs are allowed".to_string(),
                     ));
                     return;
                 };
                 let Some(tab) = self.tabs.get(tab_id) else {
-                    let _ = response.send(McpReply::Err("Pestaña no encontrada".to_string()));
+                    let _ = response.send(McpReply::Err("Tab not found".to_string()));
                     return;
                 };
                 if !mcp::is_tab_accessible_to_mcp(&tab.url, false) {
                     let _ = response.send(McpReply::Err(
-                        "No se permite controlar pestañas internas o incógnito".to_string(),
+                        "Controlling internal or incognito tabs is not allowed".to_string(),
                     ));
                     return;
                 }
@@ -3332,17 +3451,17 @@ impl BrowserApp {
             }
             McpCommand::GetPageContent { tab_id, max_chars } => {
                 let Some(tab) = self.tabs.get(tab_id) else {
-                    let _ = response.send(McpReply::Err("Pestaña no encontrada".to_string()));
+                    let _ = response.send(McpReply::Err("Tab not found".to_string()));
                     return;
                 };
                 if !mcp::is_tab_accessible_to_mcp(&tab.url, false) {
                     let _ = response.send(McpReply::Err(
-                        "No se permite leer pestañas internas o incógnito".to_string(),
+                        "Reading internal or incognito tabs is not allowed".to_string(),
                     ));
                     return;
                 }
                 let Some(wv) = tab.webview.as_ref() else {
-                    let _ = response.send(McpReply::Err("La pestaña está hibernada".to_string()));
+                    let _ = response.send(McpReply::Err("Tab is hibernated".to_string()));
                     return;
                 };
                 let script = mcp::extract_content_script(max_chars);
@@ -3350,21 +3469,21 @@ impl BrowserApp {
             }
             McpCommand::Click { tab_id, selector } => {
                 if !self.settings.get().mcp_allow_interactions {
-                    let _ = response.send(McpReply::Err("Modo solo lectura activo".to_string()));
+                    let _ = response.send(McpReply::Err("Read-only mode is active".to_string()));
                     return;
                 }
                 let Some(tab) = self.tabs.get(tab_id) else {
-                    let _ = response.send(McpReply::Err("Pestaña no encontrada".to_string()));
+                    let _ = response.send(McpReply::Err("Tab not found".to_string()));
                     return;
                 };
                 if !mcp::is_tab_accessible_to_mcp(&tab.url, false) {
                     let _ = response.send(McpReply::Err(
-                        "No se permite interactuar con pestañas internas o incógnito".to_string(),
+                        "Interacting with internal or incognito tabs is not allowed".to_string(),
                     ));
                     return;
                 }
                 let Some(wv) = tab.webview.as_ref() else {
-                    let _ = response.send(McpReply::Err("La pestaña está hibernada".to_string()));
+                    let _ = response.send(McpReply::Err("Tab is hibernated".to_string()));
                     return;
                 };
                 let script = mcp::click_element_script(&selector);
@@ -3376,21 +3495,21 @@ impl BrowserApp {
                 text,
             } => {
                 if !self.settings.get().mcp_allow_interactions {
-                    let _ = response.send(McpReply::Err("Modo solo lectura activo".to_string()));
+                    let _ = response.send(McpReply::Err("Read-only mode is active".to_string()));
                     return;
                 }
                 let Some(tab) = self.tabs.get(tab_id) else {
-                    let _ = response.send(McpReply::Err("Pestaña no encontrada".to_string()));
+                    let _ = response.send(McpReply::Err("Tab not found".to_string()));
                     return;
                 };
                 if !mcp::is_tab_accessible_to_mcp(&tab.url, false) {
                     let _ = response.send(McpReply::Err(
-                        "No se permite interactuar con pestañas internas o incógnito".to_string(),
+                        "Interacting with internal or incognito tabs is not allowed".to_string(),
                     ));
                     return;
                 }
                 let Some(wv) = tab.webview.as_ref() else {
-                    let _ = response.send(McpReply::Err("La pestaña está hibernada".to_string()));
+                    let _ = response.send(McpReply::Err("Tab is hibernated".to_string()));
                     return;
                 };
                 let script = mcp::type_element_script(&selector, &text);
@@ -3398,18 +3517,18 @@ impl BrowserApp {
             }
             McpCommand::CloseTab { tab_id } => {
                 let Some(tab) = self.tabs.get(tab_id) else {
-                    let _ = response.send(McpReply::Err("Pestaña no encontrada".to_string()));
+                    let _ = response.send(McpReply::Err("Tab not found".to_string()));
                     return;
                 };
                 if tab.pinned {
                     let _ = response.send(McpReply::Err(
-                        "No se pueden cerrar pestañas fijadas vía MCP".to_string(),
+                        "Pinned tabs cannot be closed via MCP".to_string(),
                     ));
                     return;
                 }
                 if !mcp::is_tab_accessible_to_mcp(&tab.url, false) {
                     let _ = response.send(McpReply::Err(
-                        "No se permite cerrar pestañas internas vía MCP".to_string(),
+                        "Internal tabs cannot be closed via MCP".to_string(),
                     ));
                     return;
                 }
@@ -3945,14 +4064,29 @@ impl BrowserApp {
         let event = HostEvent::SettingsUpdated {
             settings: settings.clone(),
         };
-        self.send_to_active_and_chrome(&event);
+        self.send_to_chrome(&event);
         self.send_to_panel(&event);
         send_event_to_webview(&self.tile_overlay, &event);
-        for detached in self.detached_windows.values() {
-            send_event_to_webview(&detached.chrome_ui, &event);
-            send_event_to_webview(&detached.tile_overlay, &event);
-            if let Some(wv) = detached.tabs.active_tab().and_then(|t| t.webview.as_ref()) {
-                send_event_to_webview(wv, &event);
+        if let Ok(script) = event.to_script() {
+            let active_id = self.tabs.active_id();
+            for tab in self.tabs.all_tabs() {
+                if (active_id == Some(tab.id) || is_internal_url(&tab.url))
+                    && let Some(wv) = tab.webview.as_ref()
+                {
+                    let _ = wv.evaluate_script(&script);
+                }
+            }
+            for detached in self.detached_windows.values() {
+                let _ = detached.chrome_ui.evaluate_script(&script);
+                let _ = detached.tile_overlay.evaluate_script(&script);
+                let d_active = detached.tabs.active_id();
+                for tab in detached.tabs.all_tabs() {
+                    if (d_active == Some(tab.id) || is_internal_url(&tab.url))
+                        && let Some(wv) = tab.webview.as_ref()
+                    {
+                        let _ = wv.evaluate_script(&script);
+                    }
+                }
             }
         }
     }
@@ -4120,7 +4254,7 @@ impl BrowserApp {
         is_incognito: bool,
     ) -> Option<WindowId> {
         let title = if is_incognito {
-            "NavIto Incógnito"
+            "NavIto Incognito"
         } else {
             "NavIto"
         };
@@ -4147,7 +4281,11 @@ impl BrowserApp {
         attach_exit_sizemove_subclass(&new_window, self.proxy.clone(), Arc::clone(&split_dividers));
 
         #[cfg(target_os = "windows")]
-        apply_window_background(&new_window, self.settings.get().newtab_bg_type);
+        apply_window_background(
+            &new_window,
+            self.settings.get().transparent_mode,
+            self.settings.get().newtab_bg_type,
+        );
 
         #[cfg(target_os = "linux")]
         let fixed_container = {
@@ -4432,9 +4570,9 @@ impl BrowserApp {
         apply_tab_surface(&webview, transparent);
 
         let title = if canonical == APP_NEWTAB_URL {
-            "Nueva pestaña".to_string()
+            "New Tab".to_string()
         } else if canonical == APP_SETTINGS_URL {
-            "Configuración".to_string()
+            "Settings".to_string()
         } else if canonical == APP_DOWNLOADS_URL {
             "Downloads".to_string()
         } else {
@@ -4557,7 +4695,7 @@ impl BrowserApp {
                 let right_reserve = (178.0 * scale).round() as i32;
                 let usable_w = (bar_w - left_pad - right_reserve).max(1) as f64;
                 let denom = tab_count.max(1) as f64;
-                let tab_w = (usable_w / denom).clamp(108.0 * scale, 224.0 * scale);
+                let tab_w = (usable_w / denom).clamp(72.0 * scale, 240.0 * scale);
                 let rel = (px - (origin.x + left_pad)) as f64;
                 let idx = (rel / tab_w).round().clamp(0.0, tab_count as f64) as usize;
                 Some(idx)
@@ -4632,7 +4770,7 @@ impl BrowserApp {
         hit: crate::tabs::TilePreviewHit,
         scale: f64,
     ) {
-        let label = crate::tabs::zone_label_es(hit.zone);
+        let label = crate::tabs::zone_label(hit.zone, &self.settings.get().language);
         if window_id == self.window.id() {
             show_tile_overlay(
                 &self.tile_overlay,
@@ -4941,6 +5079,427 @@ impl BrowserApp {
                 }
             }
         }
+    }
+
+    fn clear_pane_tab_bar_preview(&self, window_id: WindowId) {
+        self.send_to_window_chrome(
+            window_id,
+            &HostEvent::DockPreview {
+                active: false,
+                insert_index: 0,
+            },
+        );
+        self.send_to_window_chrome(window_id, &HostEvent::DropTargetHighlight { active: false });
+    }
+
+    fn show_pane_drag_overlay_for_window(
+        &self,
+        window_id: WindowId,
+        content: PhysRect,
+        preview: Option<(PhysRect, &str)>,
+        scale: f64,
+    ) {
+        if window_id == self.window.id() {
+            show_pane_drag_overlay(&self.tile_overlay, &self.chrome_ui, content, preview, scale);
+        } else if let Some(detached) = self.detached_windows.get(&window_id) {
+            show_pane_drag_overlay(
+                &detached.tile_overlay,
+                &detached.chrome_ui,
+                content,
+                preview,
+                scale,
+            );
+        }
+    }
+
+    fn handle_swap_tiled_panes(
+        &mut self,
+        window_id: WindowId,
+        source_tab_id: TabId,
+        target_tab_id: TabId,
+    ) {
+        if source_tab_id == target_tab_id || !self.settings.get().enable_tiling {
+            return;
+        }
+        if window_id == self.window.id() {
+            let area = self.current_content_area();
+            if self
+                .tabs
+                .swap_tiled_panes(source_tab_id, target_tab_id, area)
+            {
+                self.broadcast_tabs();
+                self.broadcast_tile_layout();
+                self.save_session();
+            }
+        } else if let Some(detached) = self.detached_windows.get_mut(&window_id) {
+            let (size, _, scale) = win32_client_size_dpi_scale(&detached.window);
+            let area = self.settings.content_area_physical(size, scale);
+            if detached
+                .tabs
+                .swap_tiled_panes(source_tab_id, target_tab_id, area)
+            {
+                self.broadcast_detached_tabs(window_id);
+                self.emit_detached_active_url(window_id);
+                self.sync_dividers_for_window(window_id);
+                self.sync_tiled_panes_overlay(window_id);
+                if let Some(d) = self.detached_windows.get(&window_id) {
+                    send_event_to_webview(
+                        &d.chrome_ui,
+                        &HostEvent::TileLayoutUpdated {
+                            root: d.tabs.tile_layout_json(),
+                            active_id: d.tabs.active_id(),
+                        },
+                    );
+                }
+            }
+        }
+    }
+
+    fn handle_pane_drag_move(
+        &mut self,
+        window_id: WindowId,
+        tab_id: TabId,
+        fallback_sx: f64,
+        fallback_sy: f64,
+        target: &EventLoopWindowTarget<AppEvent>,
+    ) {
+        let is_tiled_multi = if window_id == self.window.id() {
+            let (size, _, scale) = win32_client_size_dpi_scale(&self.window);
+            let (_, content) = self.settings.window_rects_physical(size, scale);
+            self.tabs.raw_visible_pane_rects(content).len() > 1 && self.tabs.get(tab_id).is_some()
+        } else if let Some(detached) = self.detached_windows.get(&window_id) {
+            let (size, _, scale) = win32_client_size_dpi_scale(&detached.window);
+            let (_, content) = self.settings.window_rects_physical(size, scale);
+            detached.tabs.raw_visible_pane_rects(content).len() > 1
+                && detached.tabs.get(tab_id).is_some()
+        } else {
+            false
+        };
+        if !is_tiled_multi {
+            self.handle_pane_drag_cancel(window_id, tab_id);
+            return;
+        }
+
+        #[cfg(target_os = "windows")]
+        let (cx, cy) =
+            win32_cursor_pos().unwrap_or((fallback_sx.round() as i32, fallback_sy.round() as i32));
+        #[cfg(not(target_os = "windows"))]
+        let (cx, cy) = (fallback_sx.round() as i32, fallback_sy.round() as i32);
+
+        let (origin, outer_size, content, scale, dock_idx, pane_hit) = if window_id
+            == self.window.id()
+        {
+            let Ok(origin) = self.window.outer_position() else {
+                return;
+            };
+            let outer_size = self.window.outer_size();
+            let (size, _, scale) = win32_client_size_dpi_scale(&self.window);
+            let (_, content) = self.settings.window_rects_physical(size, scale);
+            let dock_idx = self.dock_hit_for_window(&self.window, self.tabs.len(), cx, cy);
+            let screen_rect = screen_content_rect(&self.window, content);
+            let hit = if dock_idx.is_none()
+                && self.settings.get().enable_tiling
+                && cx >= screen_rect.x
+                && cx < screen_rect.x + screen_rect.width as i32
+                && cy >= screen_rect.y
+                && cy < screen_rect.y + screen_rect.height as i32
+            {
+                let lx = content.x + (cx - screen_rect.x);
+                let ly = content.y + (cy - screen_rect.y);
+                self.tabs.preview_pane_drop_hit(content, lx, ly, tab_id)
+            } else {
+                None
+            };
+            (origin, outer_size, content, scale, dock_idx, hit)
+        } else if let Some(detached) = self.detached_windows.get(&window_id) {
+            let Ok(origin) = detached.window.outer_position() else {
+                return;
+            };
+            let outer_size = detached.window.outer_size();
+            let (size, _, scale) = win32_client_size_dpi_scale(&detached.window);
+            let (_, content) = self.settings.window_rects_physical(size, scale);
+            let dock_idx = self.dock_hit_for_window(&detached.window, detached.tabs.len(), cx, cy);
+            let screen_rect = screen_content_rect(&detached.window, content);
+            let hit = if dock_idx.is_none()
+                && self.settings.get().enable_tiling
+                && cx >= screen_rect.x
+                && cx < screen_rect.x + screen_rect.width as i32
+                && cy >= screen_rect.y
+                && cy < screen_rect.y + screen_rect.height as i32
+            {
+                let lx = content.x + (cx - screen_rect.x);
+                let ly = content.y + (cy - screen_rect.y);
+                detached.tabs.preview_pane_drop_hit(content, lx, ly, tab_id)
+            } else {
+                None
+            };
+            (origin, outer_size, content, scale, dock_idx, hit)
+        } else {
+            return;
+        };
+
+        let margin = 12_i32;
+        let outside_window = cx < origin.x - margin
+            || cx > origin.x + outer_size.width as i32 + margin
+            || cy < origin.y - margin
+            || cy > origin.y + outer_size.height as i32 + margin;
+        if outside_window && self.settings.get().enable_tab_detach {
+            self.pane_drag_target = None;
+            self.clear_pane_tab_bar_preview(window_id);
+            self.hide_tile_overlay_for_window(window_id);
+            win32_release_capture();
+            if window_id == self.window.id() {
+                self.detach_tab_from_main(tab_id, target, true);
+            } else {
+                self.detach_tab_from_detached(window_id, tab_id, target, true);
+            }
+            return;
+        }
+
+        let prev_was_untile = matches!(
+            self.pane_drag_target,
+            Some((prev_win, _, PaneDragDrop::Untile)) if prev_win == window_id
+        );
+
+        if let Some(insert_index) = dock_idx {
+            self.pane_drag_target = Some((window_id, tab_id, PaneDragDrop::Untile));
+            self.send_to_window_chrome(
+                window_id,
+                &HostEvent::DockPreview {
+                    active: true,
+                    insert_index,
+                },
+            );
+            self.send_to_window_chrome(window_id, &HostEvent::DropTargetHighlight { active: true });
+            self.show_pane_drag_overlay_for_window(window_id, content, None, scale);
+            return;
+        }
+
+        if prev_was_untile {
+            self.clear_pane_tab_bar_preview(window_id);
+        }
+
+        match pane_hit {
+            Some(crate::tabs::PaneDropHit::Swap {
+                target_tab_id,
+                preview,
+            }) => {
+                self.pane_drag_target =
+                    Some((window_id, tab_id, PaneDragDrop::Swap(target_tab_id)));
+                self.show_pane_drag_overlay_for_window(
+                    window_id,
+                    content,
+                    Some((preview, "swap")),
+                    scale,
+                );
+            }
+            Some(crate::tabs::PaneDropHit::Split {
+                target_tab_id,
+                zone,
+                preview,
+            }) => {
+                self.pane_drag_target =
+                    Some((window_id, tab_id, PaneDragDrop::Split(target_tab_id, zone)));
+                let label = crate::tabs::zone_label(zone, &self.settings.get().language);
+                self.show_pane_drag_overlay_for_window(
+                    window_id,
+                    content,
+                    Some((preview, label)),
+                    scale,
+                );
+            }
+            None => {
+                self.pane_drag_target = None;
+                self.show_pane_drag_overlay_for_window(window_id, content, None, scale);
+            }
+        }
+    }
+
+    fn handle_pane_drag_end(
+        &mut self,
+        window_id: WindowId,
+        tab_id: TabId,
+        fallback_sx: f64,
+        fallback_sy: f64,
+    ) {
+        self.clear_pane_tab_bar_preview(window_id);
+        self.hide_tile_overlay_for_window(window_id);
+        let pending = self.pane_drag_target.take();
+
+        #[cfg(target_os = "windows")]
+        let (cx, cy) =
+            win32_cursor_pos().unwrap_or((fallback_sx.round() as i32, fallback_sy.round() as i32));
+        #[cfg(not(target_os = "windows"))]
+        let (cx, cy) = (fallback_sx.round() as i32, fallback_sy.round() as i32);
+
+        let drop_action = if let Some((target_win, src_id, action)) = pending
+            && target_win == window_id
+            && src_id == tab_id
+        {
+            Some(action)
+        } else if window_id == self.window.id() {
+            if self
+                .dock_hit_for_window(&self.window, self.tabs.len(), cx, cy)
+                .is_some()
+            {
+                Some(PaneDragDrop::Untile)
+            } else {
+                let (size, _, scale) = win32_client_size_dpi_scale(&self.window);
+                let (_, content) = self.settings.window_rects_physical(size, scale);
+                let screen_rect = screen_content_rect(&self.window, content);
+                if cx >= screen_rect.x
+                    && cx < screen_rect.x + screen_rect.width as i32
+                    && cy >= screen_rect.y
+                    && cy < screen_rect.y + screen_rect.height as i32
+                {
+                    let lx = content.x + (cx - screen_rect.x);
+                    let ly = content.y + (cy - screen_rect.y);
+                    self.tabs
+                        .preview_pane_drop_hit(content, lx, ly, tab_id)
+                        .map(|h| match h {
+                            crate::tabs::PaneDropHit::Swap { target_tab_id, .. } => {
+                                PaneDragDrop::Swap(target_tab_id)
+                            }
+                            crate::tabs::PaneDropHit::Split {
+                                target_tab_id,
+                                zone,
+                                ..
+                            } => PaneDragDrop::Split(target_tab_id, zone),
+                        })
+                } else {
+                    None
+                }
+            }
+        } else if let Some(detached) = self.detached_windows.get(&window_id) {
+            if self
+                .dock_hit_for_window(&detached.window, detached.tabs.len(), cx, cy)
+                .is_some()
+            {
+                Some(PaneDragDrop::Untile)
+            } else {
+                let (size, _, scale) = win32_client_size_dpi_scale(&detached.window);
+                let (_, content) = self.settings.window_rects_physical(size, scale);
+                let screen_rect = screen_content_rect(&detached.window, content);
+                if cx >= screen_rect.x
+                    && cx < screen_rect.x + screen_rect.width as i32
+                    && cy >= screen_rect.y
+                    && cy < screen_rect.y + screen_rect.height as i32
+                {
+                    let lx = content.x + (cx - screen_rect.x);
+                    let ly = content.y + (cy - screen_rect.y);
+                    detached
+                        .tabs
+                        .preview_pane_drop_hit(content, lx, ly, tab_id)
+                        .map(|h| match h {
+                            crate::tabs::PaneDropHit::Swap { target_tab_id, .. } => {
+                                PaneDragDrop::Swap(target_tab_id)
+                            }
+                            crate::tabs::PaneDropHit::Split {
+                                target_tab_id,
+                                zone,
+                                ..
+                            } => PaneDragDrop::Split(target_tab_id, zone),
+                        })
+                } else {
+                    None
+                }
+            }
+        } else {
+            None
+        };
+
+        let Some(action) = drop_action else {
+            return;
+        };
+
+        match action {
+            PaneDragDrop::Untile => {
+                if window_id == self.window.id() {
+                    self.ensure_tab_webview_loaded(tab_id);
+                    self.resume_and_cancel_suspend(tab_id);
+                    let area = self.current_content_area();
+                    if self.tabs.untile_tab(tab_id, area) {
+                        if let Some(active) = self.tabs.active_tab() {
+                            self.send_to_chrome(&HostEvent::UrlChanged {
+                                tab_id: active.id,
+                                url: active.url.clone(),
+                                title: active.title.clone(),
+                                is_transparent: active.is_transparent,
+                            });
+                            self.emit_adblock_stats(active.id, &active.url);
+                        }
+                        self.schedule_suspend_for_hidden_tabs();
+                        self.broadcast_tabs();
+                        self.broadcast_tile_layout();
+                        self.save_session();
+                    }
+                } else {
+                    let area = {
+                        let Some(detached) = self.detached_windows.get(&window_id) else {
+                            return;
+                        };
+                        let (size, _, scale) = win32_client_size_dpi_scale(&detached.window);
+                        self.settings.content_area_physical(size, scale)
+                    };
+                    if let Some(detached) = self.detached_windows.get_mut(&window_id)
+                        && detached.tabs.untile_tab(tab_id, area)
+                    {
+                        self.broadcast_detached_tabs(window_id);
+                        self.emit_detached_active_url(window_id);
+                        self.sync_dividers_for_window(window_id);
+                        self.sync_tiled_panes_overlay(window_id);
+                    }
+                }
+            }
+            PaneDragDrop::Swap(target_tab_id) => {
+                self.handle_swap_tiled_panes(window_id, tab_id, target_tab_id);
+            }
+            PaneDragDrop::Split(target_tab_id, zone) => {
+                if !self.settings.get().enable_tiling {
+                    return;
+                }
+                if window_id == self.window.id() {
+                    let area = self.current_content_area();
+                    if self
+                        .tabs
+                        .attach_tab_to_panel_zone(tab_id, target_tab_id, zone, area)
+                    {
+                        self.broadcast_tabs();
+                        self.broadcast_tile_layout();
+                        self.save_session();
+                    }
+                } else if let Some(detached) = self.detached_windows.get_mut(&window_id) {
+                    let (size, _, scale) = win32_client_size_dpi_scale(&detached.window);
+                    let area = self.settings.content_area_physical(size, scale);
+                    if detached
+                        .tabs
+                        .attach_tab_to_panel_zone(tab_id, target_tab_id, zone, area)
+                    {
+                        self.broadcast_detached_tabs(window_id);
+                        self.emit_detached_active_url(window_id);
+                        self.sync_dividers_for_window(window_id);
+                        self.sync_tiled_panes_overlay(window_id);
+                        if let Some(d) = self.detached_windows.get(&window_id) {
+                            send_event_to_webview(
+                                &d.chrome_ui,
+                                &HostEvent::TileLayoutUpdated {
+                                    root: d.tabs.tile_layout_json(),
+                                    active_id: d.tabs.active_id(),
+                                },
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn handle_pane_drag_cancel(&mut self, window_id: WindowId, _tab_id: TabId) {
+        if self.pane_drag_target.map(|(w, _, _)| w) == Some(window_id) {
+            self.pane_drag_target = None;
+        }
+        self.clear_pane_tab_bar_preview(window_id);
+        self.hide_tile_overlay_for_window(window_id);
     }
 
     fn reattach_window_tab_in_tile(
@@ -5535,6 +6094,29 @@ impl BrowserApp {
             } => {
                 self.handle_tab_drag_end(window_id, tab_id, screen_x, screen_y);
             }
+            UiCommand::SwapTiledPanes {
+                source_tab_id,
+                target_tab_id,
+            } => {
+                self.handle_swap_tiled_panes(window_id, source_tab_id, target_tab_id);
+            }
+            UiCommand::PaneDragMove {
+                tab_id,
+                screen_x,
+                screen_y,
+            } => {
+                self.handle_pane_drag_move(window_id, tab_id, screen_x, screen_y, target);
+            }
+            UiCommand::PaneDragEnd {
+                tab_id,
+                screen_x,
+                screen_y,
+            } => {
+                self.handle_pane_drag_end(window_id, tab_id, screen_x, screen_y);
+            }
+            UiCommand::PaneDragCancel { tab_id } => {
+                self.handle_pane_drag_cancel(window_id, tab_id);
+            }
             UiCommand::TileAttachTab { tab_id, zone } => {
                 if self.settings.get().enable_tiling
                     && let Some(detached) = self.detached_windows.get_mut(&window_id)
@@ -5716,7 +6298,7 @@ fn handle_app_protocol(
         let target = query
             .split('&')
             .find_map(|pair| pair.strip_prefix("url="))
-            .unwrap_or("sitio desconocido");
+            .unwrap_or("unknown site");
         let html = security::blocked_page_html(&percent_decode_simple(target));
         return Response::builder()
             .status(StatusCode::OK)
@@ -5733,12 +6315,33 @@ fn handle_app_protocol(
         ),
         (
             _,
-            "/i18n.js" | "/ui/i18n.js" | "/newtab/i18n.js" | "/settings/i18n.js"
-            | "/addons/i18n.js" | "/downloads/i18n.js",
+            "/i18n.js"
+            | "/ui/i18n.js"
+            | "/newtab/i18n.js"
+            | "/settings/i18n.js"
+            | "/addons/i18n.js"
+            | "/downloads/i18n.js"
+            | "/tile-overlay/i18n.js"
+            | "/unsafe-warning/i18n.js",
         ) => (
             StatusCode::OK,
             "text/javascript; charset=utf-8",
             I18N_JS.as_bytes(),
+        ),
+        (
+            _,
+            "/tokens.css"
+            | "/ui/tokens.css"
+            | "/newtab/tokens.css"
+            | "/settings/tokens.css"
+            | "/addons/tokens.css"
+            | "/downloads/tokens.css"
+            | "/tile-overlay/tokens.css"
+            | "/unsafe-warning/tokens.css",
+        ) => (
+            StatusCode::OK,
+            "text/css; charset=utf-8",
+            TOKENS_CSS.as_bytes(),
         ),
         (_, "/ui.css" | "/ui/ui.css") => {
             (StatusCode::OK, "text/css; charset=utf-8", UI_CSS.as_bytes())
@@ -6961,6 +7564,20 @@ pub fn is_downloads_url(url: &str) -> bool {
     )
 }
 
+pub fn is_unsafe_warning_url(url: &str) -> bool {
+    let lower = url.trim().to_ascii_lowercase();
+    let base = lower.split(['?', '#']).next().unwrap_or(&lower);
+    matches!(
+        base,
+        "app://unsafe-warning"
+            | "app://unsafe-warning/"
+            | "app://localhost/unsafe-warning"
+            | "app://localhost/unsafe-warning/"
+            | "http://app.localhost/unsafe-warning"
+            | "http://app.localhost/unsafe-warning/"
+    )
+}
+
 pub fn is_transparent_url(url: &str) -> bool {
     is_newtab_url(url) || is_settings_url(url) || is_downloads_url(url)
 }
@@ -7115,11 +7732,10 @@ fn addons_shield_rect_physical(size: PhysicalSize<u32>, scale: f64) -> Rect {
     let bar_h = (CHROME_HEIGHT * s).round() as i32;
     let w = size.width as i32;
     let h = size.height as i32;
-    let panel_w = ((324.0 * s).round() as i32).min((w - (20.0 * s).round() as i32).max(200));
+    let panel_w = ((356.0 * s).round() as i32).min((w - (20.0 * s).round() as i32).max(200));
     let panel_h =
-        ((286.0 * s).round() as i32).min((h - bar_h - (16.0 * s).round() as i32).max(160));
-    let span = ((760.0 * s).round() as i32).min((w - (180.0 * s).round() as i32).max(100));
-    let right_anchor = ((w + span) / 2).min(w - (12.0 * s).round() as i32);
+        ((296.0 * s).round() as i32).min((h - bar_h - (16.0 * s).round() as i32).max(160));
+    let right_anchor = (w - (112.0 * s).round() as i32).max(panel_w + (10.0 * s).round() as i32);
     let x = (right_anchor - panel_w).max((10.0 * s).round() as i32);
     PhysRect {
         x,
@@ -7146,7 +7762,7 @@ fn downloads_panel_rect_physical(
     let w = size.width as i32;
     let h = size.height as i32;
     let margin = (10.0 * s).round() as i32;
-    let panel_w = ((360.0 * s).round() as i32).min((w - margin * 2).max(220));
+    let panel_w = ((376.0 * s).round() as i32).min((w - margin * 2).max(220));
     let base_bar_h = match layout_mode {
         UiLayoutMode::TopBar => crate::settings::TOP_BAR_HEIGHT + bookmarks_extra,
         UiLayoutMode::CompactTop => crate::settings::COMPACT_TOP_HEIGHT + bookmarks_extra,
@@ -7205,7 +7821,7 @@ fn execute_script_for_mcp(
     let handler = ExecuteScriptCompletedHandler::create(Box::new(move |hr, raw| {
         if hr.is_err() {
             let _ = response.send(McpReply::Err(format!(
-                "Error ejecutando script DOM: {hr:?}"
+                "DOM script execution failed: {hr:?}"
             )));
             return Ok(());
         }
@@ -7230,7 +7846,7 @@ fn execute_script_for_mcp(
     };
     if let Err(err) = result {
         let _ = tx_err.send(McpReply::Err(format!(
-            "No se pudo invocar ExecuteScript en WebView2: {err}"
+            "Failed to invoke ExecuteScript on WebView2: {err}"
         )));
     }
 }
@@ -7242,7 +7858,7 @@ fn execute_script_for_mcp(
     response: std::sync::mpsc::Sender<McpReply>,
 ) {
     let _ = response.send(McpReply::Err(
-        "Extracción DOM asíncrona disponible actualmente solo en Windows/WebView2".to_string(),
+        "Async DOM extraction is currently available only on Windows/WebView2".to_string(),
     ));
 }
 
@@ -7621,19 +8237,89 @@ fn win32_os_build() -> u32 {
 }
 
 #[cfg(target_os = "windows")]
-fn backdrop_label(_mode: BackgroundMode) -> &'static str {
+fn backdrop_label(transparent_mode: bool, mode: BackgroundMode) -> &'static str {
+    let use_acrylic =
+        transparent_mode && !matches!(mode, BackgroundMode::Solid | BackgroundMode::Gradient);
+    if !use_acrylic {
+        return "dwm_none";
+    }
     if win32_os_build() >= 22621 {
-        "dwm_none"
+        "dwm_acrylic"
     } else {
-        "dwm_frame"
+        "accent_acrylic"
     }
 }
 
 #[cfg(target_os = "windows")]
-fn apply_window_backdrop(hwnd: isize, mode: BackgroundMode) -> &'static str {
+unsafe fn set_win32_accent_policy(hwnd: isize, enable_acrylic: bool) {
+    #[repr(C)]
+    struct AccentPolicy {
+        accent_state: u32,
+        accent_flags: u32,
+        gradient_color: u32,
+        animation_id: u32,
+    }
+
+    #[repr(C)]
+    struct WindowCompositionAttribData {
+        attribute: u32,
+        data: *mut std::ffi::c_void,
+        size_of_data: usize,
+    }
+
+    type SetWcaFn = unsafe extern "system" fn(isize, *mut WindowCompositionAttribData) -> i32;
+
+    const WCA_ACCENT_POLICY: u32 = 19;
+    const ACCENT_DISABLED: u32 = 0;
+    const ACCENT_ENABLE_ACRYLICBLURBEHIND: u32 = 4;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetModuleHandleA(module_name: *const u8) -> isize;
+        fn GetProcAddress(module: isize, proc_name: *const u8) -> *const std::ffi::c_void;
+    }
+
+    let user32 = unsafe { GetModuleHandleA(b"user32.dll\0".as_ptr()) };
+    if user32 == 0 {
+        return;
+    }
+    let proc = unsafe { GetProcAddress(user32, b"SetWindowCompositionAttribute\0".as_ptr()) };
+    if proc.is_null() {
+        return;
+    }
+    let set_wca: SetWcaFn = unsafe { std::mem::transmute(proc) };
+    let mut policy = AccentPolicy {
+        accent_state: if enable_acrylic {
+            ACCENT_ENABLE_ACRYLICBLURBEHIND
+        } else {
+            ACCENT_DISABLED
+        },
+        accent_flags: if enable_acrylic { 2 } else { 0 },
+        gradient_color: if enable_acrylic { 0xA81A_110E } else { 0 },
+        animation_id: 0,
+    };
+    let mut attrib = WindowCompositionAttribData {
+        attribute: WCA_ACCENT_POLICY,
+        data: (&mut policy as *mut AccentPolicy).cast(),
+        size_of_data: std::mem::size_of::<AccentPolicy>(),
+    };
+    unsafe {
+        let _ = set_wca(hwnd, &mut attrib);
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn apply_window_backdrop(
+    hwnd: isize,
+    transparent_mode: bool,
+    mode: BackgroundMode,
+) -> &'static str {
     const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
+    const DWMWA_BORDER_COLOR: u32 = 34;
     const DWMWA_SYSTEMBACKDROP_TYPE: u32 = 38;
+    const DWMWA_COLOR_NONE: i32 = 0xFFFF_FFFE_u32 as i32;
     const DWMSBT_NONE: i32 = 1;
+    const DWMSBT_TRANSIENTWINDOW: i32 = 3;
 
     #[repr(C)]
     struct Margins {
@@ -7654,13 +8340,26 @@ fn apply_window_backdrop(hwnd: isize, mode: BackgroundMode) -> &'static str {
         fn DwmExtendFrameIntoClientArea(hwnd: isize, p_mar_inset: *const Margins) -> i32;
     }
 
+    let use_acrylic =
+        transparent_mode && !matches!(mode, BackgroundMode::Solid | BackgroundMode::Gradient);
+    let build = win32_os_build();
     let dark_enabled: i32 = 1;
-    let margins = Margins {
-        cx_left_width: -1,
-        cx_right_width: -1,
-        cy_top_height: -1,
-        cy_bottom_height: -1,
+    let margins = if use_acrylic {
+        Margins {
+            cx_left_width: -1,
+            cx_right_width: -1,
+            cy_top_height: -1,
+            cy_bottom_height: -1,
+        }
+    } else {
+        Margins {
+            cx_left_width: 0,
+            cx_right_width: 0,
+            cy_top_height: 0,
+            cy_bottom_height: 0,
+        }
     };
+
     unsafe {
         let _ = DwmSetWindowAttribute(
             hwnd,
@@ -7668,18 +8367,39 @@ fn apply_window_backdrop(hwnd: isize, mode: BackgroundMode) -> &'static str {
             &dark_enabled,
             std::mem::size_of::<i32>() as u32,
         );
-        let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
-        if win32_os_build() >= 22621 {
-            let backdrop = DWMSBT_NONE;
+        if build >= 22000 {
+            let border_color = DWMWA_COLOR_NONE;
             let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_BORDER_COLOR,
+                &border_color,
+                std::mem::size_of::<i32>() as u32,
+            );
+        }
+        let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
+        if build >= 22621 {
+            let backdrop = if use_acrylic {
+                DWMSBT_TRANSIENTWINDOW
+            } else {
+                DWMSBT_NONE
+            };
+            let hr = DwmSetWindowAttribute(
                 hwnd,
                 DWMWA_SYSTEMBACKDROP_TYPE,
                 &backdrop,
                 std::mem::size_of::<i32>() as u32,
             );
+            if !use_acrylic {
+                set_win32_accent_policy(hwnd, false);
+            } else if hr != 0 {
+                set_win32_accent_policy(hwnd, true);
+                return "accent_acrylic";
+            }
+        } else {
+            set_win32_accent_policy(hwnd, use_acrylic);
         }
     }
-    backdrop_label(mode)
+    backdrop_label(transparent_mode, mode)
 }
 
 #[cfg(target_os = "windows")]
@@ -7754,10 +8474,13 @@ fn win32_release_capture() {
 fn win32_release_capture() {}
 
 #[cfg(target_os = "windows")]
-fn apply_window_background(window: &Window, mode: BackgroundMode) {
+fn apply_window_background(window: &Window, transparent_mode: bool, mode: BackgroundMode) {
     use tao::platform::windows::WindowExtWindows;
 
-    let _ = apply_window_backdrop(window.hwnd(), mode);
+    let hwnd = window.hwnd();
+    let _ = apply_window_backdrop(hwnd, transparent_mode, mode);
+    win32_frame_changed(hwnd);
+    win32_redraw_window(hwnd);
 }
 
 fn clamp_window_width_to_monitor(window: &Window) -> bool {
@@ -7975,10 +8698,10 @@ fn open_default_browser_settings() {
 fn short_domain_for_pane(url: &str) -> String {
     let lower = url.trim().to_ascii_lowercase();
     if lower.starts_with(APP_NEWTAB_URL) || lower.starts_with("http://app.localhost/newtab") {
-        return "Nueva pestaña".to_string();
+        return "New Tab".to_string();
     }
     if lower.starts_with(APP_SETTINGS_URL) || lower.starts_with("http://app.localhost/settings") {
-        return "Ajustes".to_string();
+        return "Settings".to_string();
     }
     if lower.starts_with(APP_DOWNLOADS_URL) || lower.starts_with("http://app.localhost/downloads") {
         return "Downloads".to_string();
@@ -8197,6 +8920,51 @@ fn show_tile_overlay(
             zone_label: zone_label.to_string(),
         },
     );
+}
+
+fn show_pane_drag_overlay(
+    overlay: &WebView,
+    chrome_ui: &WebView,
+    content: PhysRect,
+    preview: Option<(PhysRect, &str)>,
+    scale: f64,
+) {
+    let s = if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    };
+    apply_webview_bounds_with_scale(overlay, content, s);
+    apply_tab_surface(overlay, true);
+    win32_clear_webview_region(overlay);
+    win32_set_webview_visible_no_activate(overlay, true);
+    win32_bring_chrome_webview_to_top(overlay);
+    win32_bring_chrome_webview_to_top(chrome_ui);
+    if let Some((rect, label)) = preview {
+        send_event_to_webview(
+            overlay,
+            &HostEvent::TilePreview {
+                visible: true,
+                x: (rect.x - content.x) as f64 / s,
+                y: (rect.y - content.y) as f64 / s,
+                width: rect.width as f64 / s,
+                height: rect.height as f64 / s,
+                zone_label: label.to_string(),
+            },
+        );
+    } else {
+        send_event_to_webview(
+            overlay,
+            &HostEvent::TilePreview {
+                visible: false,
+                x: 0.0,
+                y: 0.0,
+                width: 0.0,
+                height: 0.0,
+                zone_label: String::new(),
+            },
+        );
+    }
 }
 
 fn hide_tile_overlay(overlay: &WebView) {

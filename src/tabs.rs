@@ -78,12 +78,25 @@ pub struct TilePreviewHit {
     pub preview: PhysRect,
 }
 
-pub fn zone_label_es(zone: DockZone) -> &'static str {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PaneDropHit {
+    Swap {
+        target_tab_id: TabId,
+        preview: PhysRect,
+    },
+    Split {
+        target_tab_id: TabId,
+        zone: DockZone,
+        preview: PhysRect,
+    },
+}
+
+pub fn zone_label(zone: DockZone, _language: &str) -> &'static str {
     match zone {
-        DockZone::Left => "Izquierda",
-        DockZone::Right => "Derecha",
-        DockZone::Top => "Arriba",
-        DockZone::Bottom => "Abajo",
+        DockZone::Left => "Left",
+        DockZone::Right => "Right",
+        DockZone::Top => "Top",
+        DockZone::Bottom => "Bottom",
     }
 }
 
@@ -203,47 +216,45 @@ impl TileNode {
         }
     }
 
-    pub fn split_leaf(
+    pub fn axis_weight(&self, axis: SplitDir) -> usize {
+        match self {
+            Self::Split {
+                direction,
+                first,
+                second,
+                ..
+            } if *direction == axis => first.axis_weight(axis) + second.axis_weight(axis),
+            _ => 1,
+        }
+    }
+
+    pub fn rebalance_axis_run(&mut self, axis: SplitDir) {
+        if let Self::Split {
+            direction,
+            ratio,
+            first,
+            second,
+            ..
+        } = self
+            && *direction == axis
+        {
+            first.rebalance_axis_run(axis);
+            second.rebalance_axis_run(axis);
+            let w1 = first.axis_weight(axis) as f32;
+            let w2 = second.axis_weight(axis) as f32;
+            *ratio = clamp_split_ratio(w1 / (w1 + w2));
+        }
+    }
+
+    fn split_leaf_inner(
         &mut self,
         target: TabId,
         new_tab: TabId,
         split_id: u64,
         direction: SplitDir,
         ratio: f32,
-    ) -> bool {
-        match self {
-            Self::Leaf { tab_id } if *tab_id == target => {
-                *self = Self::Split {
-                    id: split_id,
-                    direction,
-                    ratio: clamp_split_ratio(ratio),
-                    first: Box::new(Self::Leaf { tab_id: target }),
-                    second: Box::new(Self::Leaf { tab_id: new_tab }),
-                };
-                true
-            }
-            Self::Leaf { .. } => false,
-            Self::Split { first, second, .. } => {
-                first.split_leaf(target, new_tab, split_id, direction, ratio)
-                    || second.split_leaf(target, new_tab, split_id, direction, ratio)
-            }
-        }
-    }
-
-    pub fn split_leaf_in_zone(
-        &mut self,
-        target: TabId,
-        new_tab: TabId,
-        split_id: u64,
-        zone: DockZone,
-        ratio: f32,
-    ) -> bool {
-        let (direction, put_first) = match zone {
-            DockZone::Left => (SplitDir::Horizontal, true),
-            DockZone::Right => (SplitDir::Horizontal, false),
-            DockZone::Top => (SplitDir::Vertical, true),
-            DockZone::Bottom => (SplitDir::Vertical, false),
-        };
+        put_first: bool,
+    ) -> (bool, bool) {
         match self {
             Self::Leaf { tab_id } if *tab_id == target => {
                 let target_leaf = Box::new(Self::Leaf { tab_id: target });
@@ -260,14 +271,86 @@ impl TileNode {
                     first,
                     second,
                 };
-                true
+                (true, true)
             }
-            Self::Leaf { .. } => false,
-            Self::Split { first, second, .. } => {
-                first.split_leaf_in_zone(target, new_tab, split_id, zone, ratio)
-                    || second.split_leaf_in_zone(target, new_tab, split_id, zone, ratio)
+            Self::Leaf { .. } => (false, false),
+            Self::Split {
+                direction: node_dir,
+                first,
+                second,
+                ..
+            } => {
+                let left =
+                    first.split_leaf_inner(target, new_tab, split_id, direction, ratio, put_first);
+                let (changed, prop) = if left.0 {
+                    left
+                } else {
+                    second.split_leaf_inner(target, new_tab, split_id, direction, ratio, put_first)
+                };
+                if !changed {
+                    return (false, false);
+                }
+                if prop && *node_dir == direction {
+                    self.rebalance_axis_run(direction);
+                    (true, true)
+                } else {
+                    (true, false)
+                }
             }
         }
+    }
+
+    pub fn split_leaf(
+        &mut self,
+        target: TabId,
+        new_tab: TabId,
+        split_id: u64,
+        direction: SplitDir,
+        ratio: f32,
+    ) -> bool {
+        self.split_leaf_inner(target, new_tab, split_id, direction, ratio, false)
+            .0
+    }
+
+    pub fn split_leaf_in_zone(
+        &mut self,
+        target: TabId,
+        new_tab: TabId,
+        split_id: u64,
+        zone: DockZone,
+        ratio: f32,
+    ) -> bool {
+        let (direction, put_first) = match zone {
+            DockZone::Left => (SplitDir::Horizontal, true),
+            DockZone::Right => (SplitDir::Horizontal, false),
+            DockZone::Top => (SplitDir::Vertical, true),
+            DockZone::Bottom => (SplitDir::Vertical, false),
+        };
+        self.split_leaf_inner(target, new_tab, split_id, direction, ratio, put_first)
+            .0
+    }
+
+    pub fn swap_leaves(&mut self, a: TabId, b: TabId) -> bool {
+        if a == b || !self.contains_tab(a) || !self.contains_tab(b) {
+            return false;
+        }
+        fn swap_inner(node: &mut TileNode, a: TabId, b: TabId) {
+            match node {
+                TileNode::Leaf { tab_id } => {
+                    if *tab_id == a {
+                        *tab_id = b;
+                    } else if *tab_id == b {
+                        *tab_id = a;
+                    }
+                }
+                TileNode::Split { first, second, .. } => {
+                    swap_inner(first, a, b);
+                    swap_inner(second, a, b);
+                }
+            }
+        }
+        swap_inner(self, a, b);
+        true
     }
 
     pub fn replace_leaf(&mut self, target: TabId, replacement: TabId) -> bool {
@@ -283,6 +366,63 @@ impl TileNode {
         }
     }
 
+    fn remove_leaf_inner(self, target: TabId) -> (Option<Self>, Option<SplitDir>) {
+        match self {
+            Self::Leaf { tab_id } => {
+                if tab_id == target {
+                    (None, None)
+                } else {
+                    (Some(self), None)
+                }
+            }
+            Self::Split {
+                id,
+                direction,
+                ratio,
+                first,
+                second,
+            } => {
+                if let Self::Leaf { tab_id } = *first
+                    && tab_id == target
+                {
+                    return (Some(*second), Some(direction));
+                }
+                if let Self::Leaf { tab_id } = *second
+                    && tab_id == target
+                {
+                    return (Some(*first), Some(direction));
+                }
+                let (next_first, dir_first) = first.remove_leaf_inner(target);
+                let Some(next_first) = next_first else {
+                    return (None, None);
+                };
+                let (next_second, dir_second) = second.remove_leaf_inner(target);
+                let Some(next_second) = next_second else {
+                    return (None, None);
+                };
+                let mut node = Self::Split {
+                    id,
+                    direction,
+                    ratio,
+                    first: Box::new(next_first),
+                    second: Box::new(next_second),
+                };
+                let removed_dir = dir_first.or(dir_second);
+                if removed_dir == Some(direction) {
+                    node.rebalance_axis_run(direction);
+                    (Some(node), Some(direction))
+                } else {
+                    (Some(node), None)
+                }
+            }
+        }
+    }
+
+    pub fn remove_leaf_rebalanced(self, target: TabId) -> Option<Self> {
+        self.remove_leaf_inner(target).0
+    }
+
+    #[cfg(test)]
     pub fn remove_leaf(self, target: TabId) -> Option<Self> {
         match self {
             Self::Leaf { tab_id } => {
@@ -688,7 +828,7 @@ impl TabManager {
         let existing = self
             .tile_root
             .take()
-            .and_then(|root| root.remove_leaf(tab_id));
+            .and_then(|root| root.remove_leaf_rebalanced(tab_id));
         match existing {
             Some(mut base) => {
                 if target_tab_id != tab_id
@@ -709,13 +849,15 @@ impl TabManager {
                     } else {
                         (other, leaf)
                     };
-                    self.tile_root = Some(TileNode::Split {
+                    let mut wrapped = TileNode::Split {
                         id: split_id,
                         direction,
                         ratio: DEFAULT_SPLIT_RATIO,
                         first,
                         second,
-                    });
+                    };
+                    wrapped.rebalance_axis_run(direction);
+                    self.tile_root = Some(wrapped);
                 }
             }
             None => {
@@ -743,6 +885,60 @@ impl TabManager {
         self.resize_layout(area.0, area.1, area.2, area.3);
         self.focus_active();
         true
+    }
+
+    pub fn swap_tiled_panes(
+        &mut self,
+        source_tab_id: TabId,
+        target_tab_id: TabId,
+        area: (f64, f64, f64, f64),
+    ) -> bool {
+        let Some(root) = self.tile_root.as_mut() else {
+            return false;
+        };
+        if !root.swap_leaves(source_tab_id, target_tab_id) {
+            return false;
+        }
+        self.active_id = Some(source_tab_id);
+        self.resize_layout(area.0, area.1, area.2, area.3);
+        self.focus_active();
+        true
+    }
+
+    pub fn preview_pane_drop_hit(
+        &self,
+        area: PhysRect,
+        px: i32,
+        py: i32,
+        source_tab_id: TabId,
+    ) -> Option<PaneDropHit> {
+        let rects = self.raw_visible_pane_rects(area);
+        if rects.len() <= 1 {
+            return None;
+        }
+        for (tab_id, rect) in rects {
+            if tab_id == source_tab_id {
+                continue;
+            }
+            let x2 = rect.x + rect.width as i32;
+            let y2 = rect.y + rect.height as i32;
+            if px < rect.x || px >= x2 || py < rect.y || py >= y2 {
+                continue;
+            }
+            if let Some(zone) = detect_tile_zone(rect, px, py) {
+                let preview = compute_zone_preview_rect(rect, zone, self.effective_tile_gap());
+                return Some(PaneDropHit::Split {
+                    target_tab_id: tab_id,
+                    zone,
+                    preview,
+                });
+            }
+            return Some(PaneDropHit::Swap {
+                target_tab_id: tab_id,
+                preview: rect,
+            });
+        }
+        None
     }
 
     pub fn preview_tile_hit(
@@ -809,7 +1005,7 @@ impl TabManager {
         let existing = self
             .tile_root
             .take()
-            .and_then(|root| root.remove_leaf(tab_id));
+            .and_then(|root| root.remove_leaf_rebalanced(tab_id));
         match existing {
             Some(base) => {
                 let leaf = Box::new(TileNode::leaf(tab_id));
@@ -819,13 +1015,15 @@ impl TabManager {
                 } else {
                     (other, leaf)
                 };
-                self.tile_root = Some(TileNode::Split {
+                let mut wrapped = TileNode::Split {
                     id: split_id,
                     direction,
                     ratio: DEFAULT_SPLIT_RATIO,
                     first,
                     second,
-                });
+                };
+                wrapped.rebalance_axis_run(direction);
+                self.tile_root = Some(wrapped);
             }
             None => {
                 self.tile_root = Some(TileNode::leaf(tab_id));
@@ -959,9 +1157,9 @@ impl TabManager {
         let canonical = canonical_url(raw_url);
         let is_transparent = is_transparent_url(&canonical);
         let title = if canonical == "app://newtab" {
-            "Nueva pestaña".to_string()
+            "New Tab".to_string()
         } else if canonical == "app://settings" {
-            "Configuración".to_string()
+            "Settings".to_string()
         } else if canonical == "app://downloads" {
             "Downloads".to_string()
         } else {
@@ -1002,7 +1200,7 @@ impl TabManager {
                 let _ = wv.set_visible(false);
             }
         }
-        let remaining = root.remove_leaf(id);
+        let remaining = root.remove_leaf_rebalanced(id);
         self.saved_tile_root = match remaining {
             Some(node @ TileNode::Split { .. }) => Some(node),
             _ => None,
@@ -1206,12 +1404,15 @@ impl TabManager {
         }
         drop(removed);
 
-        let next_root = self.tile_root.take().and_then(|root| root.remove_leaf(id));
+        let next_root = self
+            .tile_root
+            .take()
+            .and_then(|root| root.remove_leaf_rebalanced(id));
         self.tile_root = next_root;
         let next_saved = self
             .saved_tile_root
             .take()
-            .and_then(|root| root.remove_leaf(id));
+            .and_then(|root| root.remove_leaf_rebalanced(id));
         self.saved_tile_root = match next_saved {
             Some(node @ TileNode::Split { .. }) => Some(node),
             _ => None,
@@ -1465,9 +1666,9 @@ impl TabManager {
             }
         }
         if normalized == "app://newtab" {
-            tab.title = "Nueva pestaña".to_string();
+            tab.title = "New Tab".to_string();
         } else if normalized == "app://settings" {
-            tab.title = "Configuración".to_string();
+            tab.title = "Settings".to_string();
         } else if normalized == "app://downloads" {
             tab.title = "Downloads".to_string();
         }
@@ -1982,5 +2183,112 @@ mod tests {
         assert_eq!(rects[0].1.width, 250);
         assert_eq!(rects[1].0, 2);
         assert_eq!(rects[1].1.width, 750);
+    }
+
+    #[test]
+    fn swaps_tiled_panes_and_detects_center_vs_edge() {
+        let mut mgr = TabManager::new();
+        for id in [1_u64, 2_u64] {
+            mgr.order.push(id);
+            mgr.tabs.insert(
+                id,
+                Tab {
+                    id,
+                    title: format!("T{id}"),
+                    url: "https://example.com".to_string(),
+                    is_transparent: false,
+                    is_playing_audio: false,
+                    is_muted: false,
+                    pinned: false,
+                    hibernated: false,
+                    zoom_factor: 1.0,
+                    webview: None,
+                },
+            );
+        }
+        mgr.active_id = Some(1);
+        mgr.tile_root = Some(TileNode::Split {
+            id: 1,
+            direction: SplitDir::Horizontal,
+            ratio: 0.3,
+            first: Box::new(TileNode::leaf(1)),
+            second: Box::new(TileNode::leaf(2)),
+        });
+        let area = PhysRect {
+            x: 0,
+            y: 78,
+            width: 1000,
+            height: 700,
+        };
+        assert!(matches!(
+            mgr.preview_pane_drop_hit(area, 650, 400, 1),
+            Some(PaneDropHit::Swap {
+                target_tab_id: 2,
+                ..
+            })
+        ));
+        assert!(matches!(
+            mgr.preview_pane_drop_hit(area, 960, 400, 1),
+            Some(PaneDropHit::Split {
+                target_tab_id: 2,
+                zone: DockZone::Right,
+                ..
+            })
+        ));
+        assert!(mgr.swap_tiled_panes(1, 2, (0.0, 78.0, 1000.0, 700.0)));
+        let rects = mgr.raw_visible_pane_rects(area);
+        assert_eq!(rects[0].0, 2);
+        assert_eq!(rects[0].1.width, 300);
+        assert_eq!(rects[1].0, 1);
+        assert_eq!(rects[1].1.width, 700);
+    }
+
+    #[test]
+    fn rebalances_same_axis_splits_evenly_and_preserves_orthogonal_ratio() {
+        let mut root = TileNode::leaf(1);
+        assert!(root.split_leaf(1, 2, 1, SplitDir::Horizontal, 0.5));
+        assert!(root.split_leaf(2, 3, 2, SplitDir::Horizontal, 0.5));
+
+        let mut rects = Vec::new();
+        root.compute_rects(0.0, 0.0, 1200.0, 600.0, 0.0, &mut rects);
+        assert_eq!(rects.len(), 3);
+        assert_eq!(rects[0].width, 400.0);
+        assert_eq!(rects[1].width, 400.0);
+        assert_eq!(rects[2].width, 400.0);
+
+        let after_close_mid = root.remove_leaf_rebalanced(2).unwrap();
+        let mut rects2 = Vec::new();
+        after_close_mid.compute_rects(0.0, 0.0, 1200.0, 600.0, 0.0, &mut rects2);
+        assert_eq!(rects2.len(), 2);
+        assert_eq!(rects2[0].width, 600.0);
+        assert_eq!(rects2[1].width, 600.0);
+
+        let mut mixed = TileNode::Split {
+            id: 10,
+            direction: SplitDir::Horizontal,
+            ratio: 0.3,
+            first: Box::new(TileNode::leaf(1)),
+            second: Box::new(TileNode::Split {
+                id: 11,
+                direction: SplitDir::Vertical,
+                ratio: 0.5,
+                first: Box::new(TileNode::leaf(2)),
+                second: Box::new(TileNode::leaf(3)),
+            }),
+        };
+        assert!(mixed.split_leaf(3, 4, 12, SplitDir::Vertical, 0.5));
+        let mut mixed_rects = Vec::new();
+        mixed.compute_rects(0.0, 0.0, 1000.0, 900.0, 0.0, &mut mixed_rects);
+        assert_eq!(mixed_rects[0].width, 300.0);
+        assert_eq!(mixed_rects[1].height, 300.0);
+        assert_eq!(mixed_rects[2].height, 300.0);
+        assert_eq!(mixed_rects[3].height, 300.0);
+
+        let mixed_after = mixed.remove_leaf_rebalanced(2).unwrap();
+        let mut mixed_after_rects = Vec::new();
+        mixed_after.compute_rects(0.0, 0.0, 1000.0, 900.0, 0.0, &mut mixed_after_rects);
+        assert_eq!(mixed_after_rects[0].width, 300.0);
+        assert_eq!(mixed_after_rects[1].height, 450.0);
+        assert_eq!(mixed_after_rects[2].height, 450.0);
     }
 }

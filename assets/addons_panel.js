@@ -30,12 +30,45 @@ let currentShieldDomain = "";
 let toastTimer = null;
 let panelOpenedAt = 0;
 let recentDownloads = [];
+let lastAddons = [];
 
 function tr(key, vars) {
   if (typeof window.t === "function") {
     return window.t(key, vars);
   }
   return key;
+}
+
+function hexToRgbTriplet(hex) {
+  const match = /^#?([0-9a-f]{6})$/i.exec(String(hex || "").trim());
+  if (!match) {
+    return null;
+  }
+  const num = parseInt(match[1], 16);
+  return ((num >> 16) & 255) + ", " + ((num >> 8) & 255) + ", " + (num & 255);
+}
+
+function applyPanelTheme(settings) {
+  if (!settings || typeof settings !== "object") {
+    return;
+  }
+  const root = document.documentElement;
+  const accent = settings.accent_color || settings.theme_accent;
+  if (accent) {
+    root.style.setProperty("--accent", accent);
+    const rgb = hexToRgbTriplet(accent);
+    if (rgb) {
+      root.style.setProperty("--accent-rgb", rgb);
+    }
+  }
+  document.body.classList.toggle("solid-mode", settings.transparent_mode === false);
+  if (typeof settings.glass_opacity === "number" && Number.isFinite(settings.glass_opacity)) {
+    const frosted = Math.min(0.95, Math.max(0.76, settings.glass_opacity));
+    root.style.setProperty("--glass-opacity", frosted.toFixed(2));
+  }
+  if (typeof settings.glass_blur_px === "number" && Number.isFinite(settings.glass_blur_px)) {
+    root.style.setProperty("--glass-blur", Math.max(0, Math.min(32, settings.glass_blur_px)) + "px");
+  }
 }
 
 function sendIpc(payload) {
@@ -66,22 +99,24 @@ function reportDownloadsHeight() {
   requestAnimationFrame(() => {
     const header = downloadsView.querySelector(".dl-pop-header");
     const footer = downloadsView.querySelector(".dl-pop-footer");
-    const headerH = header ? header.offsetHeight : 38;
+    const headerH = header ? header.offsetHeight : 44;
     const footerH = footer ? footer.offsetHeight : 38;
-    const listH = Math.min(324, Math.max(76, dlPopListEl.scrollHeight + 2));
-    const total = Math.min(420, Math.max(158, headerH + footerH + listH + 18));
+    const listH = Math.min(316, Math.max(84, dlPopListEl.scrollHeight + 2));
+    const total = Math.min(420, Math.max(168, headerH + footerH + listH + 18));
     sendIpc({ type: "SetDownloadsPanelHeight", height: total });
   });
 }
 
 function renderRecentDownloads() {
-  const items = Array.isArray(recentDownloads) ? recentDownloads.slice(0, 5) : [];
+  const items = Array.isArray(recentDownloads)
+    ? recentDownloads.filter((item) => item && typeof item === "object").slice(0, 5)
+    : [];
   dlPopListEl.innerHTML = "";
 
   if (!items.length) {
     const empty = document.createElement("div");
     empty.className = "dl-empty";
-    empty.innerHTML = `<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" opacity="0.65"><path d="M12 4v11M7.5 11L12 15.5l4.5-4.5M4 19h16"/></svg>`;
+    empty.innerHTML = `<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" opacity="0.65"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>`;
     const title = document.createElement("span");
     title.className = "dl-empty-title";
     title.textContent = tr("dl.empty_title");
@@ -96,12 +131,15 @@ function renderRecentDownloads() {
   }
 
   for (const item of items) {
+    const status = String(item.status || "in_progress");
     const row = document.createElement("div");
     row.className = "dl-pop-item";
 
     const icon = document.createElement("span");
-    icon.className = "dl-file-icon " + item.status;
-    icon.innerHTML = `<svg viewBox="0 0 18 18" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M10.5 2.5H5a1.5 1.5 0 0 0-1.5 1.5v10A1.5 1.5 0 0 0 5 15.5h8a1.5 1.5 0 0 0 1.5-1.5V6.5z"/><path d="M10.5 2.5v4h4"/></svg>`;
+    icon.className = "dl-file-icon " + status;
+    icon.innerHTML = status === "completed"
+      ? `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>`
+      : `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>`;
 
     const meta = document.createElement("div");
     meta.className = "dl-pop-meta";
@@ -112,11 +150,11 @@ function renderRecentDownloads() {
     name.textContent = item.name || "file";
 
     const sub = document.createElement("span");
-    sub.className = "dl-pop-sub " + item.status;
+    sub.className = "dl-pop-sub " + status;
     const received = Number(item.received_bytes || 0);
     const total = item.total_bytes ? Number(item.total_bytes) : 0;
 
-    if (item.status === "in_progress") {
+    if (status === "in_progress") {
       if (total > 0) {
         const pct = Math.max(0, Math.min(100, Math.round((received / total) * 100)));
         sub.textContent = pct + "% · " + formatBytes(received) + " / " + formatBytes(total);
@@ -125,7 +163,7 @@ function renderRecentDownloads() {
       } else {
         sub.textContent = tr("dl.in_progress");
       }
-    } else if (item.status === "completed") {
+    } else if (status === "completed") {
       const sizeText = formatBytes(total > 0 ? total : received);
       sub.textContent = sizeText !== tr("dl.unknown_size")
         ? tr("dl.completed") + " · " + sizeText
@@ -135,7 +173,7 @@ function renderRecentDownloads() {
     }
 
     meta.appendChild(name);
-    if (item.status === "in_progress") {
+    if (status === "in_progress") {
       const track = document.createElement("div");
       track.className = "dl-progress-track";
       const fill = document.createElement("div");
@@ -154,13 +192,13 @@ function renderRecentDownloads() {
     const actions = document.createElement("div");
     actions.className = "dl-pop-actions";
 
-    if (item.status === "completed") {
+    if (status === "completed") {
       const openBtn = document.createElement("button");
       openBtn.type = "button";
       openBtn.className = "dl-icon-btn";
       openBtn.title = tr("dl.open");
       openBtn.setAttribute("aria-label", tr("dl.open"));
-      openBtn.innerHTML = `<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M9.5 2.5h4v4M13.5 2.5L7.5 8.5"/><path d="M12.5 9.2v3.3a1 1 0 0 1-1 1h-7a1 1 0 0 1-1-1v-7a1 1 0 0 1 1-1h3.3"/></svg>`;
+      openBtn.innerHTML = `<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>`;
       openBtn.addEventListener("click", () => {
         sendIpc({ type: "OpenDownloadedFile", id: item.id });
         sendIpc({ type: "CloseAddonsPanel" });
@@ -173,7 +211,7 @@ function renderRecentDownloads() {
     folderBtn.className = "dl-icon-btn";
     folderBtn.title = tr("dl.show_folder");
     folderBtn.setAttribute("aria-label", tr("dl.show_folder"));
-    folderBtn.innerHTML = `<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 4.5a1 1 0 0 1 1-1h3.2l1.3 1.5H13a1 1 0 0 1 1 1v5.8a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1z"/></svg>`;
+    folderBtn.innerHTML = `<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>`;
     folderBtn.addEventListener("click", () => {
       sendIpc({ type: "ShowDownloadInFolder", id: item.id });
       sendIpc({ type: "CloseAddonsPanel" });
@@ -215,17 +253,20 @@ function updateShieldVisualState(globalEnabled, siteEnabled) {
   shieldHeadIcon.classList.toggle("active", active);
   shieldView.classList.toggle("paused", !active);
   if (!currentShieldDomain) {
-    shieldSiteState.textContent = window.t("add.internal");
+    shieldSiteState.textContent = tr("add.internal");
   } else if (!globalEnabled) {
-    shieldSiteState.textContent = window.t("add.paused_global");
+    shieldSiteState.textContent = tr("add.paused_global");
   } else {
-    shieldSiteState.textContent = siteEnabled ? window.t("add.active") : window.t("add.paused_site");
+    shieldSiteState.textContent = siteEnabled ? tr("add.active") : tr("add.paused_site");
   }
 }
 
 function renderShieldStats(event) {
+  if (!event || typeof event !== "object") {
+    return;
+  }
   currentShieldDomain = event.domain || "";
-  shieldDomainEl.textContent = currentShieldDomain || "Página interna";
+  shieldDomainEl.textContent = currentShieldDomain || tr("add.internal");
   shieldCountEl.textContent = String(event.blocked_count || 0);
   shieldGlobalToggle.checked = Boolean(event.global_enabled);
   shieldSiteToggle.checked = Boolean(event.site_enabled);
@@ -251,19 +292,22 @@ function kindFullLabel(kind) {
     case "user_style":
       return "Userstyle";
     default:
-      return "Extensión CRX";
+      return tr("add.kind_ext");
   }
 }
 
 function renderAddons(items) {
-  const list = Array.isArray(items) ? items : [];
+  const list = Array.isArray(items)
+    ? items.filter((addon) => addon && typeof addon === "object")
+    : [];
+  lastAddons = list;
   addonsCountEl.textContent = String(list.length);
   addonsListEl.innerHTML = "";
 
   if (!list.length) {
     const empty = document.createElement("li");
     empty.className = "empty-state";
-    empty.textContent = "No hay scripts, estilos ni extensiones instaladas. Explora las tiendas compatibles arriba.";
+    empty.textContent = tr("add.empty");
     addonsListEl.appendChild(empty);
     return;
   }
@@ -279,20 +323,22 @@ function renderAddons(items) {
     titleRow.className = "addon-title-row";
 
     const pill = document.createElement("span");
-    pill.className = "kind-pill " + addon.kind;
+    pill.className = "kind-pill " + String(addon.kind || "crx");
     pill.textContent = kindShortLabel(addon.kind);
 
     const name = document.createElement("span");
     name.className = "addon-name";
-    name.textContent = addon.name;
+    name.textContent = addon.name || "Addon";
 
     titleRow.appendChild(pill);
     titleRow.appendChild(name);
 
     const sub = document.createElement("span");
     sub.className = "addon-sub";
-    const matchInfo = addon.match_patterns && addon.match_patterns.length ? addon.match_patterns[0] : "Local";
-    sub.textContent = "v" + addon.version + " · " + matchInfo;
+    const matchInfo = Array.isArray(addon.match_patterns) && addon.match_patterns.length
+      ? addon.match_patterns[0]
+      : "Local";
+    sub.textContent = "v" + (addon.version || "1.0.0") + " · " + matchInfo;
 
     meta.appendChild(titleRow);
     meta.appendChild(sub);
@@ -302,7 +348,7 @@ function renderAddons(items) {
 
     const toggleLabel = document.createElement("label");
     toggleLabel.className = "item-toggle";
-    toggleLabel.title = addon.enabled ? "Desactivar" : "Activar";
+    toggleLabel.title = addon.enabled ? tr("add.disable") : tr("add.enable");
 
     const checkbox = document.createElement("input");
     checkbox.type = "checkbox";
@@ -323,8 +369,8 @@ function renderAddons(items) {
     const delBtn = document.createElement("button");
     delBtn.type = "button";
     delBtn.className = "btn-delete";
-    delBtn.title = "Eliminar";
-    delBtn.setAttribute("aria-label", "Eliminar");
+    delBtn.title = tr("add.delete");
+    delBtn.setAttribute("aria-label", tr("add.delete"));
     delBtn.innerHTML = `<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M3 4.5h10M6 4.5V3h4v1.5M5 4.5l.6 8.2a1 1 0 0 0 1 .9h2.8a1 1 0 0 0 1-.9l.6-8.2" /></svg>`;
     delBtn.addEventListener("click", () => {
       sendIpc({ type: "DeleteAddon", id: addon.id });
@@ -340,19 +386,24 @@ function renderAddons(items) {
 }
 
 function renderPrompt(addon) {
+  if (!addon || typeof addon !== "object") {
+    return;
+  }
   pendingAddon = addon;
-  promptKind.className = "kind-pill " + addon.kind;
+  promptKind.className = "kind-pill " + String(addon.kind || "crx");
   promptKind.textContent = kindFullLabel(addon.kind);
   promptVersion.textContent = "v" + (addon.version || "1.0.0");
   promptName.textContent = addon.name || "Addon";
-  promptDesc.textContent = addon.description || "Sin descripción proporcionada.";
+  promptDesc.textContent = addon.description || tr("add.no_desc");
   promptMatches.innerHTML = "";
 
-  const patterns = Array.isArray(addon.match_patterns) && addon.match_patterns.length ? addon.match_patterns : ["*://*/*"];
+  const patterns = Array.isArray(addon.match_patterns) && addon.match_patterns.length
+    ? addon.match_patterns
+    : ["*://*/*"];
   for (const pattern of patterns) {
     const chip = document.createElement("span");
     chip.className = "match-chip";
-    chip.textContent = pattern;
+    chip.textContent = String(pattern);
     promptMatches.appendChild(chip);
   }
 
@@ -360,23 +411,33 @@ function renderPrompt(addon) {
 }
 
 window.__rustyNavReceive = (event) => {
+  if (!event || typeof event !== "object") {
+    return;
+  }
   switch (event.type) {
     case "PanelMode":
       if (
         event.mode === "hub" ||
         event.mode === "prompt" ||
         event.mode === "shield" ||
-        event.mode === "downloads"
+        event.mode === "downloads" ||
+        event.mode === "closed"
       ) {
         setMode(event.mode);
       }
       break;
     case "SettingsUpdated":
-      if (event.settings && typeof event.settings.language === "string" && window.applyLanguage) {
-        window.applyLanguage(event.settings.language);
+      if (event.settings && typeof event.settings === "object") {
+        applyPanelTheme(event.settings);
+        if (typeof event.settings.language === "string" && window.applyLanguage) {
+          window.applyLanguage(event.settings.language);
+        }
       }
+      updateShieldVisualState(shieldGlobalToggle.checked, shieldSiteToggle.checked);
       if (document.body.dataset.mode === "downloads") {
         renderRecentDownloads();
+      } else if (document.body.dataset.mode === "hub") {
+        renderAddons(lastAddons);
       }
       break;
     case "DownloadsList":
@@ -390,14 +451,16 @@ window.__rustyNavReceive = (event) => {
       break;
     case "AdblockListsUpdated":
       btnUpdateLists.disabled = false;
-      btnUpdateLists.textContent = "Actualizar listas";
+      btnUpdateLists.textContent = tr("add.update_lists");
       shieldUpdateStatus.classList.remove("hidden", "ok", "error");
       if (event.ok) {
         shieldUpdateStatus.classList.add("ok");
-        shieldUpdateStatus.textContent = "Listas al día (" + Number(event.rules_count || 0).toLocaleString() + " reglas)";
+        shieldUpdateStatus.textContent = tr("add.lists_ok", {
+          count: Number(event.rules_count || 0).toLocaleString()
+        });
       } else {
         shieldUpdateStatus.classList.add("error");
-        shieldUpdateStatus.textContent = event.error || "Error al actualizar listas";
+        shieldUpdateStatus.textContent = event.error || tr("add.lists_err");
       }
       break;
     case "AddonsList":
@@ -413,13 +476,15 @@ window.__rustyNavReceive = (event) => {
       renderPrompt(event.addon);
       break;
     case "AddonInstalled":
-      showToast("Instalado: " + event.addon.name, false);
+      if (event.addon && event.addon.name) {
+        showToast(tr("add.installed_toast", { name: event.addon.name }), false);
+      }
       break;
     case "CrxInstalled":
-      showToast("CRX desempaquetada: " + event.id, false);
+      showToast(tr("add.crx_toast", { id: event.id || "" }), false);
       break;
     case "AddonError":
-      showToast(event.error || "Error procesando addon", true);
+      showToast(event.error || tr("add.error_toast"), true);
       break;
   }
 };
@@ -469,9 +534,9 @@ shieldGlobalToggle.addEventListener("change", () => {
 
 btnUpdateLists.addEventListener("click", () => {
   btnUpdateLists.disabled = true;
-  btnUpdateLists.textContent = "Actualizando...";
+  btnUpdateLists.textContent = tr("add.updating_btn");
   shieldUpdateStatus.classList.remove("hidden", "ok", "error");
-  shieldUpdateStatus.textContent = "Descargando EasyList, EasyPrivacy y uBlock...";
+  shieldUpdateStatus.textContent = tr("add.updating_status");
   sendIpc({ type: "UpdateAdblockLists" });
 });
 
@@ -499,6 +564,14 @@ document.getElementById("btn-prompt-cancel").addEventListener("click", () => {
   }
 });
 
+document.addEventListener("click", (event) => {
+  if (event.target === document.body || event.target === document.documentElement) {
+    if (document.body.dataset.mode !== "prompt") {
+      sendIpc({ type: "CloseAddonsPanel" });
+    }
+  }
+});
+
 document.addEventListener("keydown", (event) => {
   if (event.key === "Escape") {
     if (document.body.dataset.mode === "prompt" && pendingAddon) {
@@ -511,13 +584,15 @@ document.addEventListener("keydown", (event) => {
 });
 
 window.addEventListener("blur", () => {
+  const mode = document.body.dataset.mode;
   if (
-    (document.body.dataset.mode === "shield" || document.body.dataset.mode === "downloads") &&
+    (mode === "shield" || mode === "downloads" || mode === "hub") &&
     Date.now() - panelOpenedAt > 180
   ) {
-    sendIpc({ type: "CloseAddonsPanel" });
+    sendIpc({ type: "CloseAddonsPanel", blur: true });
   }
 });
 
+sendIpc({ type: "UiReady", surface: "panel" });
 sendIpc({ type: "GetAddons" });
 sendIpc({ type: "GetDownloads" });

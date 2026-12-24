@@ -1,15 +1,12 @@
 <!DOCTYPE html>
-<html lang="es">
+<html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Tile Overlay</title>
+  <link rel="stylesheet" href="/tokens.css" />
   <style>
-    /* --- Capa transparente de mosaico y micro-cabeceras --- */
-
-    :root {
-      --accent: #8ab4f8;
-    }
+    /* --- BSP Tiling Overlay & 24px Micro-Headers --- */
 
     * {
       box-sizing: border-box;
@@ -24,7 +21,7 @@
       overflow: hidden;
       background: transparent !important;
       user-select: none;
-      font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      font-family: var(--font-sans);
     }
 
     #panes-layer {
@@ -35,14 +32,15 @@
 
     .pane-frame {
       position: absolute;
-      border: 2px solid rgba(255, 255, 255, 0.14);
+      border: var(--pane-border-w) solid rgba(255, 255, 255, 0.08);
       pointer-events: none;
       background: transparent;
+      transition: border-color var(--transition-fast), box-shadow var(--transition-fast);
     }
 
     .pane-frame.active {
-      border-color: var(--accent);
-      box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent);
+      border: var(--pane-border-w) solid var(--accent);
+      box-shadow: var(--shadow-pane-focused), inset 0 0 0 1px var(--accent-glow);
     }
 
     .pane-header {
@@ -50,22 +48,70 @@
       left: 0;
       right: 0;
       top: 0;
-      height: 24px;
-      padding: 0 6px 0 9px;
+      height: var(--pane-header-h);
+      padding: 0 8px;
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 6px;
-      background: rgba(18, 20, 26, 0.94);
-      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+      background: var(--bg-header);
+      border-bottom: 1px solid var(--border-divider-subtle);
+      color: var(--text-secondary);
       pointer-events: auto;
       -webkit-app-region: no-drag;
-      cursor: pointer;
+      cursor: grab;
+      touch-action: none;
+      transition: opacity var(--transition-fast), background var(--transition-fast), color var(--transition-fast), border-color var(--transition-fast);
+    }
+
+    .pane-header.dragging {
+      cursor: grabbing;
+      opacity: 0.72;
+    }
+
+    body.dragging-pane {
+      cursor: grabbing;
+    }
+
+    body.dragging-pane #panes-layer {
+      pointer-events: auto;
     }
 
     .pane-frame.active .pane-header {
-      background: color-mix(in srgb, var(--accent) 18%, rgba(16, 18, 24, 0.96));
-      border-bottom-color: color-mix(in srgb, var(--accent) 45%, rgba(255, 255, 255, 0.12));
+      background: var(--bg-header-focused);
+      color: var(--text-primary);
+      border-bottom-color: rgba(var(--accent-rgb), 0.35);
+    }
+
+    .pane-left {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+      flex: 1;
+      pointer-events: none;
+    }
+
+    .pane-grip {
+      color: var(--text-muted);
+      font-size: 10px;
+      letter-spacing: -1px;
+      line-height: 1;
+      flex-shrink: 0;
+    }
+
+    .pane-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--text-muted);
+      flex-shrink: 0;
+      transition: background var(--transition-fast), box-shadow var(--transition-fast);
+    }
+
+    .pane-frame.active .pane-dot {
+      background: var(--accent);
+      box-shadow: 0 0 6px var(--accent-glow);
     }
 
     .pane-domain {
@@ -75,12 +121,8 @@
       text-overflow: ellipsis;
       white-space: nowrap;
       font-size: 11px;
-      font-weight: 600;
-      color: rgba(232, 234, 237, 0.78);
-    }
-
-    .pane-frame.active .pane-domain {
-      color: #f8fafc;
+      font-weight: 500;
+      color: inherit;
     }
 
     .pane-actions {
@@ -96,24 +138,25 @@
       height: 18px;
       padding: 0;
       border: none;
-      border-radius: 5px;
+      border-radius: 4px;
       background: transparent;
-      color: rgba(232, 234, 237, 0.74);
-      display: grid;
-      place-items: center;
+      color: var(--text-muted);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
       cursor: pointer;
       pointer-events: auto;
-      transition: background 120ms ease, color 120ms ease;
+      transition: background var(--transition-micro), color var(--transition-micro);
     }
 
     .pane-btn:hover {
-      background: rgba(255, 255, 255, 0.14);
-      color: #ffffff;
+      background: var(--bg-surface-active);
+      color: var(--text-primary);
     }
 
     .pane-btn.close:hover {
-      background: rgba(232, 17, 35, 0.78);
-      color: #ffffff;
+      background: var(--status-danger-soft);
+      color: var(--status-danger-text);
     }
 
     #tile-box {
@@ -126,12 +169,10 @@
       display: flex;
       align-items: center;
       justify-content: center;
-      border-radius: 10px;
+      border-radius: var(--radius-md);
       border: 2px solid var(--accent);
-      background: color-mix(in srgb, var(--accent) 20%, rgba(16, 20, 30, 0.24));
-      box-shadow:
-        0 0 0 1px rgba(255, 255, 255, 0.14) inset,
-        0 0 24px color-mix(in srgb, var(--accent) 42%, transparent);
+      background: rgba(var(--accent-rgb), 0.18);
+      box-shadow: var(--glass-rim), 0 0 24px var(--accent-glow);
       transition: all 90ms ease-out;
       pointer-events: none;
     }
@@ -142,14 +183,40 @@
 
     #zone-label {
       padding: 4px 12px;
-      border-radius: 999px;
+      border-radius: var(--radius-pill);
       font-size: 12px;
       font-weight: 600;
       letter-spacing: 0.02em;
-      color: #f8fafc;
-      background: rgba(12, 16, 24, 0.78);
-      border: 1px solid color-mix(in srgb, var(--accent) 55%, rgba(255, 255, 255, 0.16));
-      box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+      color: var(--text-primary);
+      background: var(--bg-surface-solid);
+      border: var(--border-glass);
+      box-shadow: var(--shadow-card);
+    }
+
+    #drag-ghost {
+      position: fixed;
+      left: 0;
+      top: 0;
+      z-index: 50;
+      padding: 4px 10px;
+      border-radius: var(--radius-pill);
+      background: var(--bg-surface-solid);
+      border: 1px solid var(--accent);
+      box-shadow: var(--shadow-card), 0 0 12px var(--accent-glow);
+      color: var(--text-primary);
+      font-size: 11px;
+      font-weight: 600;
+      max-width: 180px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      pointer-events: none;
+      opacity: 0;
+      transform: translate(-9999px, -9999px);
+    }
+
+    #drag-ghost.visible {
+      opacity: 1;
     }
   </style>
 </head>
@@ -158,14 +225,67 @@
   <div id="tile-box">
     <span id="zone-label"></span>
   </div>
+  <div id="drag-ghost"></div>
+  <script src="/i18n.js"></script>
   <script>
     const panesLayer = document.getElementById("panes-layer");
     const tileBox = document.getElementById("tile-box");
     const zoneLabel = document.getElementById("zone-label");
+    const dragGhost = document.getElementById("drag-ghost");
+
+    const DRAG_THRESHOLD_PX = 6;
+    let lastPanes = [];
+    let paneDrag = null;
+    let dragMoveRaf = null;
+    let pendingMove = null;
+
+    function tr(key, vars) {
+      if (typeof window.t === "function") {
+        return window.t(key, vars);
+      }
+      return key;
+    }
+
+    function hexToRgbTriplet(hex) {
+      const m = /^#?([0-9a-f]{6})$/i.exec(String(hex || "").trim());
+      if (!m) return null;
+      const n = parseInt(m[1], 16);
+      return ((n >> 16) & 255) + ", " + ((n >> 8) & 255) + ", " + (n & 255);
+    }
+
+    function applyThemeFromSettings(settings) {
+      if (!settings) return;
+      const accent = settings.accent_color || settings.theme_accent;
+      if (accent) {
+        document.documentElement.style.setProperty("--accent", accent);
+        const rgb = hexToRgbTriplet(accent);
+        if (rgb) document.documentElement.style.setProperty("--accent-rgb", rgb);
+      }
+      document.body.classList.toggle("solid-mode", settings.transparent_mode === false);
+    }
 
     function sendIpc(payload) {
       if (window.ipc && typeof window.ipc.postMessage === "function") {
         window.ipc.postMessage(JSON.stringify(payload));
+      }
+    }
+
+    function localizeZoneLabel(raw) {
+      switch (String(raw || "").toLowerCase()) {
+        case "swap":
+          return tr("tile.swap");
+        case "left":
+          return tr("tile.zone_left");
+        case "right":
+          return tr("tile.zone_right");
+        case "top":
+          return tr("tile.zone_top");
+        case "bottom":
+          return tr("tile.zone_bottom");
+        case "untile":
+          return tr("tile.untile_drop");
+        default:
+          return raw || "";
       }
     }
 
@@ -176,6 +296,7 @@
       btn.title = title;
       btn.setAttribute("aria-label", title);
       btn.innerHTML = svg;
+      btn.addEventListener("pointerdown", (event) => event.stopPropagation());
       btn.addEventListener("mousedown", (event) => event.stopPropagation());
       btn.addEventListener("click", (event) => {
         event.stopPropagation();
@@ -184,12 +305,128 @@
       return btn;
     }
 
-    function renderPanes(panes) {
-      panesLayer.innerHTML = "";
-      if (!Array.isArray(panes) || panes.length <= 1) {
+    function cancelPendingMove() {
+      if (dragMoveRaf !== null) {
+        cancelAnimationFrame(dragMoveRaf);
+        dragMoveRaf = null;
+      }
+      pendingMove = null;
+    }
+
+    function schedulePaneDragMove(tabId, screenX, screenY) {
+      pendingMove = { tab_id: tabId, screen_x: screenX, screen_y: screenY };
+      if (dragMoveRaf !== null) {
         return;
       }
-      for (const pane of panes) {
+      dragMoveRaf = requestAnimationFrame(() => {
+        dragMoveRaf = null;
+        if (!pendingMove) {
+          return;
+        }
+        const payload = pendingMove;
+        pendingMove = null;
+        sendIpc({
+          type: "PaneDragMove",
+          tab_id: payload.tab_id,
+          screen_x: payload.screen_x,
+          screen_y: payload.screen_y
+        });
+      });
+    }
+
+    function resetPaneDrag(notifyCancel) {
+      cancelPendingMove();
+      if (!paneDrag) {
+        return;
+      }
+      const { headerEl, pointerId, tabId, dragging } = paneDrag;
+      if (headerEl) {
+        headerEl.classList.remove("dragging");
+        try {
+          headerEl.releasePointerCapture(pointerId);
+        } catch (_) {}
+      }
+      document.body.classList.remove("dragging-pane");
+      dragGhost.classList.remove("visible");
+      dragGhost.style.transform = "translate(-9999px, -9999px)";
+      paneDrag = null;
+      if (notifyCancel && dragging) {
+        sendIpc({ type: "PaneDragCancel", tab_id: tabId });
+      }
+    }
+
+    function positionGhost(clientX, clientY) {
+      dragGhost.style.transform = "translate(" + Math.round(clientX + 12) + "px, " + Math.round(clientY + 12) + "px)";
+    }
+
+    window.addEventListener("pointermove", (event) => {
+      if (!paneDrag || event.pointerId !== paneDrag.pointerId) {
+        return;
+      }
+      const dx = event.clientX - paneDrag.startX;
+      const dy = event.clientY - paneDrag.startY;
+      if (!paneDrag.dragging && Math.hypot(dx, dy) > DRAG_THRESHOLD_PX) {
+        paneDrag.dragging = true;
+        paneDrag.headerEl.classList.add("dragging");
+        document.body.classList.add("dragging-pane");
+        dragGhost.textContent = paneDrag.label;
+        dragGhost.classList.add("visible");
+        positionGhost(event.clientX, event.clientY);
+        sendIpc({
+          type: "PaneDragMove",
+          tab_id: paneDrag.tabId,
+          screen_x: event.screenX,
+          screen_y: event.screenY
+        });
+        return;
+      }
+      if (paneDrag.dragging) {
+        positionGhost(event.clientX, event.clientY);
+        schedulePaneDragMove(paneDrag.tabId, event.screenX, event.screenY);
+      }
+    });
+
+    window.addEventListener("pointerup", (event) => {
+      if (!paneDrag || event.pointerId !== paneDrag.pointerId) {
+        return;
+      }
+      const tabId = paneDrag.tabId;
+      const wasDragging = paneDrag.dragging;
+      const sx = event.screenX;
+      const sy = event.screenY;
+      resetPaneDrag(false);
+      if (wasDragging) {
+        sendIpc({
+          type: "PaneDragEnd",
+          tab_id: tabId,
+          screen_x: sx,
+          screen_y: sy
+        });
+      } else {
+        sendIpc({ type: "SwitchTab", id: tabId });
+      }
+    });
+
+    window.addEventListener("pointercancel", () => resetPaneDrag(true));
+    window.addEventListener("blur", () => resetPaneDrag(true));
+    window.addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && paneDrag) {
+        event.preventDefault();
+        resetPaneDrag(true);
+      }
+    });
+
+    function renderPanes(panes) {
+      lastPanes = Array.isArray(panes) ? panes : [];
+      if (paneDrag) {
+        return;
+      }
+      panesLayer.innerHTML = "";
+      if (lastPanes.length <= 1) {
+        return;
+      }
+      for (const pane of lastPanes) {
+        if (!pane) continue;
         const frame = document.createElement("div");
         frame.className = "pane-frame" + (pane.is_active ? " active" : "");
         frame.style.left = Math.max(0, pane.x) + "px";
@@ -197,47 +434,77 @@
         frame.style.width = Math.max(0, pane.width) + "px";
         frame.style.height = Math.max(0, pane.height) + "px";
 
+        const labelText = pane.domain || pane.title || tr("tile.tab_fallback");
+
         const header = document.createElement("div");
         header.className = "pane-header";
         header.style.height = Math.max(18, pane.header_height || 24) + "px";
-        header.addEventListener("mousedown", () => {
-          sendIpc({ type: "SwitchTab", id: pane.tab_id });
+        header.addEventListener("pointerdown", (event) => {
+          if (event.button !== 0 || event.target.closest(".pane-btn")) {
+            return;
+          }
+          event.preventDefault();
+          resetPaneDrag(false);
+          paneDrag = {
+            tabId: pane.tab_id,
+            headerEl: header,
+            pointerId: event.pointerId,
+            label: labelText,
+            startX: event.clientX,
+            startY: event.clientY,
+            dragging: false
+          };
+          try {
+            header.setPointerCapture(event.pointerId);
+          } catch (_) {}
         });
+
+        const left = document.createElement("div");
+        left.className = "pane-left";
+
+        const grip = document.createElement("span");
+        grip.className = "pane-grip";
+        grip.textContent = "⋮⋮";
+
+        const dot = document.createElement("span");
+        dot.className = "pane-dot";
 
         const domain = document.createElement("span");
         domain.className = "pane-domain";
         domain.title = pane.title || pane.domain || "";
-        domain.textContent = pane.domain || pane.title || "Pestaña";
+        domain.textContent = labelText;
+
+        left.append(grip, dot, domain);
 
         const actions = document.createElement("div");
         actions.className = "pane-actions";
 
         actions.appendChild(
           createIconButton(
-            "Sacar del mosaico",
+            tr("tile.untile"),
             "",
-            '<svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="2.5" width="11" height="11" rx="1.5"/><path d="M6 10l4-4M7.2 6H10v2.8"/></svg>',
+            '<svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="9" y1="3" x2="9" y2="21"/></svg>',
             () => sendIpc({ type: "UntileTab", tab_id: pane.tab_id })
           )
         );
         actions.appendChild(
           createIconButton(
-            "Desacoplar en nueva ventana",
+            tr("tile.detach"),
             "",
-            '<svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M9.5 2.5h4v4M13.5 2.5L8 8"/><path d="M12.5 9.2v3.3a1 1 0 0 1-1 1h-8a1 1 0 0 1-1-1v-8a1 1 0 0 1 1-1h3.3"/></svg>',
+            '<svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>',
             () => sendIpc({ type: "DetachTab", tab_id: pane.tab_id })
           )
         );
         actions.appendChild(
           createIconButton(
-            "Cerrar panel",
+            tr("tile.close"),
             "close",
-            '<svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>',
+            '<svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>',
             () => sendIpc({ type: "CloseTab", id: pane.tab_id })
           )
         );
 
-        header.appendChild(domain);
+        header.appendChild(left);
         header.appendChild(actions);
         frame.appendChild(header);
         panesLayer.appendChild(frame);
@@ -248,8 +515,12 @@
       if (!msg || typeof msg !== "object") {
         return;
       }
-      if (msg.type === "SettingsUpdated" && msg.settings && msg.settings.accent_color) {
-        document.documentElement.style.setProperty("--accent", msg.settings.accent_color);
+      if (msg.type === "SettingsUpdated" && msg.settings) {
+        applyThemeFromSettings(msg.settings);
+        if (typeof msg.settings.language === "string" && window.applyLanguage) {
+          window.applyLanguage(msg.settings.language);
+          renderPanes(lastPanes);
+        }
         return;
       }
       if (msg.type === "TiledPanesLayout") {
@@ -267,8 +538,9 @@
       tileBox.style.top = Math.max(0, msg.y) + "px";
       tileBox.style.width = Math.max(0, msg.width) + "px";
       tileBox.style.height = Math.max(0, msg.height) + "px";
-      zoneLabel.textContent = msg.zone_label || "";
-      zoneLabel.style.display = msg.zone_label ? "inline-block" : "none";
+      const text = localizeZoneLabel(msg.zone_label);
+      zoneLabel.textContent = text;
+      zoneLabel.style.display = text ? "inline-block" : "none";
       tileBox.classList.add("visible");
     };
   </script>

@@ -163,7 +163,7 @@ fn init_windows_process_grouping() -> Option<ProcessJobGuard> {
         let job = CreateJobObjectW(ptr::null_mut(), ptr::null());
         if job == 0 {
             append_startup_log(&format!(
-                "CreateJobObjectW falló (error={}); continuando sin Job Object",
+                "CreateJobObjectW failed (error={}); continuing without Job Object",
                 GetLastError()
             ));
             return None;
@@ -179,7 +179,7 @@ fn init_windows_process_grouping() -> Option<ProcessJobGuard> {
         );
         if configured == 0 {
             append_startup_log(&format!(
-                "SetInformationJobObject falló (error={}); continuando sin Job Object",
+                "SetInformationJobObject failed (error={}); continuing without Job Object",
                 GetLastError()
             ));
             let _ = CloseHandle(job as *mut c_void);
@@ -188,7 +188,7 @@ fn init_windows_process_grouping() -> Option<ProcessJobGuard> {
         let assigned = AssignProcessToJobObject(job, GetCurrentProcess());
         if assigned == 0 {
             append_startup_log(&format!(
-                "AssignProcessToJobObject rechazado (error={}); continuando sin Job Object",
+                "AssignProcessToJobObject rejected (error={}); continuing without Job Object",
                 GetLastError()
             ));
             let _ = CloseHandle(job as *mut c_void);
@@ -203,7 +203,7 @@ fn init_windows_process_grouping() -> Option<ProcessJobGuard> {
 fn show_startup_error(message: &str) {
     let _ = rfd::MessageDialog::new()
         .set_level(rfd::MessageLevel::Error)
-        .set_title("NavIto — Error de inicio")
+        .set_title("NavIto — Startup Error")
         .set_description(message)
         .set_buttons(rfd::MessageButtons::Ok)
         .show();
@@ -259,7 +259,7 @@ fn main() {
     let window = match window_builder.build(&event_loop) {
         Ok(window) => window,
         Err(err) => {
-            show_startup_error(&format!("No se pudo crear la ventana principal:\n{err}"));
+            show_startup_error(&format!("Could not create the main window:\n{err}"));
             return;
         }
     };
@@ -268,7 +268,7 @@ fn main() {
         Ok(app) => app,
         Err(err) => {
             show_startup_error(&format!(
-                "No se pudo inicializar NavIto:\n{err}\n\nVerifica que Microsoft Edge WebView2 Runtime esté instalado."
+                "Could not initialize NavIto:\n{err}\n\nVerify that Microsoft Edge WebView2 Runtime is installed."
             ));
             return;
         }

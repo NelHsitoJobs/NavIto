@@ -4,6 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>New Tab — NavIto</title>
+  <link rel="stylesheet" href="/tokens.css" />
   <link rel="stylesheet" href="/newtab.css" />
 </head>
 <body class="bg-transparent-mode">
@@ -13,12 +14,21 @@
   </div>
   <div id="bg-tint-layer" class="bg-tint-layer" aria-hidden="true"></div>
   <main class="stage">
+    <div class="brand-header">
+      <div class="brand-badge" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <polygon points="3 11 22 2 13 21 11 13 3 11"></polygon>
+        </svg>
+      </div>
+      <h1 class="brand-wordmark">NavIto</h1>
+    </div>
+
     <div class="search-stack">
       <form id="search-form" class="glass search-bar">
         <span class="search-icon" aria-hidden="true">
-          <svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
-            <circle cx="9" cy="9" r="5.5" />
-            <path d="M13.2 13.2L17 17" />
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="11" cy="11" r="8"></circle>
+            <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
           </svg>
         </span>
         <span id="search-bang-pill" class="bang-pill hidden"></span>
@@ -27,10 +37,9 @@
           type="text"
           autocomplete="off"
           spellcheck="false"
-          placeholder="Search Google or type a URL (!g, !yt, !gh, !w, !tg, !ddg)"
+          placeholder="Search privately or type a URL..."
           data-i18n-placeholder="nt.search_ph"
         />
-        <button id="btn-open-palette" class="hint-pill" type="button" title="Open command palette">Ctrl+K</button>
       </form>
       <ul id="search-results" class="glass results hidden"></ul>
     </div>
@@ -43,7 +52,7 @@
       <h2 data-i18n="nt.new_shortcut">New Shortcut</h2>
       <label class="field">
         <span data-i18n="nt.name">Name</span>
-        <input id="shortcut-title-input" type="text" required maxlength="32" placeholder="e.g. GitHub" />
+        <input id="shortcut-title-input" type="text" required maxlength="32" placeholder="e.g. GitHub" data-i18n-placeholder="nt.name_ph" />
       </label>
       <label class="field">
         <span data-i18n="nt.url">URL</span>
@@ -104,7 +113,7 @@
           </button>
           <button class="ob-choice" type="button" data-lang="es">
             <span class="ob-choice-title">Español</span>
-            <span class="ob-choice-sub" data-i18n="ob.lang_es_sub">Idioma español</span>
+            <span class="ob-choice-sub" data-i18n="ob.lang_es_sub">Spanish</span>
           </button>
         </div>
       </section>
@@ -126,10 +135,10 @@
           <span class="ob-label" data-i18n="ob.accent_label">Accent color</span>
           <div class="ob-swatches">
             <button class="ob-swatch active" type="button" data-accent="#6c5ce7" style="--sw: #6c5ce7" aria-label="Violet"></button>
-            <button class="ob-swatch" type="button" data-accent="#8ab4f8" style="--sw: #8ab4f8" aria-label="Blue"></button>
+            <button class="ob-swatch" type="button" data-accent="#38bdf8" style="--sw: #38bdf8" aria-label="Sky"></button>
+            <button class="ob-swatch" type="button" data-accent="#f59e0b" style="--sw: #f59e0b" aria-label="Amber"></button>
             <button class="ob-swatch" type="button" data-accent="#10b981" style="--sw: #10b981" aria-label="Emerald"></button>
             <button class="ob-swatch" type="button" data-accent="#f43f5e" style="--sw: #f43f5e" aria-label="Rose"></button>
-            <button class="ob-swatch" type="button" data-accent="#f59e0b" style="--sw: #f59e0b" aria-label="Amber"></button>
           </div>
         </div>
       </section>

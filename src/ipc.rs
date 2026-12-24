@@ -442,10 +442,10 @@ impl Default for BrowserSettings {
         Self {
             layout_mode: UiLayoutMode::TopBar,
             sidebar_collapsed: false,
-            accent_color: "#8ab4f8".to_string(),
-            surface_color: "#14161c".to_string(),
-            glass_opacity: 0.30,
-            glass_blur_px: 14,
+            accent_color: "#6c5ce7".to_string(),
+            surface_color: "#151821".to_string(),
+            glass_opacity: 0.80,
+            glass_blur_px: 20,
             newtab_bg_type: BackgroundMode::Acrylic,
             newtab_bg_value: String::new(),
             enable_tab_detach: true,
@@ -558,7 +558,10 @@ pub enum UiCommand {
     },
     ToggleAddonsPanel,
     ToggleShieldsPanel,
-    CloseAddonsPanel,
+    CloseAddonsPanel {
+        #[serde(default)]
+        blur: bool,
+    },
     GetAddons,
     ToggleAddon {
         id: String,
@@ -693,6 +696,23 @@ pub enum UiCommand {
     TileAttachTab {
         tab_id: TabId,
         zone: DockZone,
+    },
+    SwapTiledPanes {
+        source_tab_id: TabId,
+        target_tab_id: TabId,
+    },
+    PaneDragMove {
+        tab_id: TabId,
+        screen_x: f64,
+        screen_y: f64,
+    },
+    PaneDragEnd {
+        tab_id: TabId,
+        screen_x: f64,
+        screen_y: f64,
+    },
+    PaneDragCancel {
+        tab_id: TabId,
     },
     TabDragMove {
         tab_id: TabId,
@@ -1067,7 +1087,10 @@ mod tests {
             ),
             (UiCommand::ToggleAddonsPanel, "ToggleAddonsPanel"),
             (UiCommand::ToggleShieldsPanel, "ToggleShieldsPanel"),
-            (UiCommand::CloseAddonsPanel, "CloseAddonsPanel"),
+            (
+                UiCommand::CloseAddonsPanel { blur: false },
+                "CloseAddonsPanel",
+            ),
             (UiCommand::GetAddons, "GetAddons"),
             (
                 UiCommand::ToggleAddon {
@@ -1244,6 +1267,30 @@ mod tests {
                 "TileAttachTab",
             ),
             (
+                UiCommand::SwapTiledPanes {
+                    source_tab_id: 1,
+                    target_tab_id: 2,
+                },
+                "SwapTiledPanes",
+            ),
+            (
+                UiCommand::PaneDragMove {
+                    tab_id: 1,
+                    screen_x: 320.0,
+                    screen_y: 220.0,
+                },
+                "PaneDragMove",
+            ),
+            (
+                UiCommand::PaneDragEnd {
+                    tab_id: 1,
+                    screen_x: 320.0,
+                    screen_y: 220.0,
+                },
+                "PaneDragEnd",
+            ),
+            (UiCommand::PaneDragCancel { tab_id: 1 }, "PaneDragCancel"),
+            (
                 UiCommand::TabDragMove {
                     tab_id: 3,
                     screen_x: 420.0,
@@ -1350,7 +1397,7 @@ mod tests {
                 HostEvent::TabsUpdated {
                     tabs: vec![TabInfo {
                         id: 1,
-                        title: "Nueva pestaña".to_string(),
+                        title: "New Tab".to_string(),
                         url: "app://newtab".to_string(),
                         is_transparent: true,
                         can_go_back: false,
@@ -1581,7 +1628,7 @@ mod tests {
                     y: 20.0,
                     width: 400.0,
                     height: 300.0,
-                    zone_label: "Derecha".to_string(),
+                    zone_label: "Right".to_string(),
                 },
                 "TilePreview",
             ),

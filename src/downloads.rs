@@ -69,7 +69,7 @@ impl DownloadManager {
         let name = Path::new(&path)
             .file_name()
             .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_else(|| "descarga".to_string());
+            .unwrap_or_else(|| "download".to_string());
         let started_at = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_secs() as i64)
@@ -189,7 +189,7 @@ impl DownloadManager {
         let item = self
             .items
             .get(&id)
-            .ok_or_else(|| "Descarga no encontrada".to_string())?;
+            .ok_or_else(|| "Download not found".to_string())?;
         open_with_os(&item.path)
     }
 
@@ -201,7 +201,7 @@ impl DownloadManager {
         let item = self
             .items
             .get(&id)
-            .ok_or_else(|| "Descarga no encontrada".to_string())?;
+            .ok_or_else(|| "Download not found".to_string())?;
         reveal_in_os(&item.path, custom_file_manager)
     }
 }

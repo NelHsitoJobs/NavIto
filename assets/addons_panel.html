@@ -4,6 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Addons &amp; Stores</title>
+  <link rel="stylesheet" href="/tokens.css" />
   <link rel="stylesheet" href="/addons_panel.css" />
 </head>
 <body data-mode="hub">
@@ -16,12 +17,12 @@
         <h1 data-i18n="add.title">Addons</h1>
       </div>
       <div class="header-actions">
-        <label class="adblock-toggle" title="Native adblock-rust shield">
+        <label class="adblock-toggle" title="Native adblock-rust shield" data-i18n-title="add.adblock_title">
           <span class="adblock-label" data-i18n="add.adblock">Adblock</span>
           <input id="adblock-checkbox" type="checkbox" checked />
           <span class="switch-track"><span class="switch-thumb"></span></span>
         </label>
-        <button id="btn-panel-close" class="icon-close" type="button" title="Close (Esc)" aria-label="Close">
+        <button id="btn-panel-close" class="icon-close" type="button" title="Close (Esc)" aria-label="Close" data-i18n-title="add.close">
           <svg viewBox="0 0 12 12" width="11" height="11" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
             <path d="M2.5 2.5l7 7M9.5 2.5l-7 7" />
           </svg>
@@ -116,7 +117,7 @@
           <span class="shield-subtitle"><strong id="shield-count">0</strong> <span data-i18n="add.blocked_label">blocked on this tab</span></span>
         </div>
       </div>
-      <button id="btn-shield-close" class="icon-close" type="button" title="Close (Esc)" aria-label="Close">
+      <button id="btn-shield-close" class="icon-close" type="button" title="Close (Esc)" aria-label="Close" data-i18n-title="add.close">
         <svg viewBox="0 0 12 12" width="11" height="11" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
           <path d="M2.5 2.5l7 7M9.5 2.5l-7 7" />
         </svg>
@@ -148,7 +149,7 @@
   <section id="downloads-view" class="glass downloads-card hidden" role="dialog" aria-modal="true" aria-label="Recent downloads">
     <header class="dl-pop-header">
       <span class="dl-pop-title" data-i18n="dl.recent_title">Recent downloads</span>
-      <button id="btn-dl-close" class="icon-close" type="button" title="Close (Esc)" aria-label="Close">
+      <button id="btn-dl-close" class="icon-close" type="button" title="Close (Esc)" aria-label="Close" data-i18n-title="add.close">
         <svg viewBox="0 0 12 12" width="11" height="11" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
           <path d="M2.5 2.5l7 7M9.5 2.5l-7 7" />
         </svg>

@@ -418,10 +418,10 @@ pub fn blocked_page_html(raw_url: &str) -> String {
     let escaped = escape_html(raw_url);
     format!(
         r#"<!DOCTYPE html>
-<html lang="es">
+<html lang="en">
 <head>
 <meta charset="UTF-8" />
-<title>Sitio bloqueado — NavIto</title>
+<title>Blocked Site — NavIto</title>
 <style>
   * {{ box-sizing: border-box; margin: 0; padding: 0; }}
   body {{
@@ -474,10 +474,10 @@ pub fn blocked_page_html(raw_url: &str) -> String {
 </head>
 <body>
   <main class="card">
-    <h1>Sitio peligroso bloqueado</h1>
-    <p>NavIto ha detenido esta navegación porque el dominio coincide con listas de phishing o malware conocidas.</p>
+    <h1>Dangerous site blocked</h1>
+    <p>NavIto stopped this navigation because the domain matches known phishing or malware lists.</p>
     <div class="url">{escaped}</div>
-    <button type="button" onclick="window.ipc && window.ipc.postMessage(JSON.stringify({{type:'Navigate',url:'app://newtab'}}))">Volver a lugar seguro</button>
+    <button type="button" onclick="window.ipc && window.ipc.postMessage(JSON.stringify({{type:'Navigate',url:'app://newtab'}}))">Go back to safety</button>
   </main>
 </body>
 </html>"#

@@ -82,9 +82,9 @@ fn collect_chrome_nodes(node: &Value, folder: &str, out: &mut Vec<(String, Strin
 
 pub fn import_chrome_bookmarks(storage: &Storage) -> Result<usize, String> {
     let path = chrome_bookmarks_path()
-        .ok_or_else(|| "No se pudo determinar la ruta de marcadores de Chrome".to_string())?;
+        .ok_or_else(|| "Could not determine Chrome bookmarks path".to_string())?;
     let raw = fs::read_to_string(&path)
-        .map_err(|_| "No se encontró el archivo Bookmarks de Google Chrome".to_string())?;
+        .map_err(|_| "Google Chrome Bookmarks file not found".to_string())?;
     let items = parse_chrome_bookmarks_json(&raw);
     let mut imported = 0_usize;
     for (url, title, folder) in items {

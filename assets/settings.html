@@ -4,6 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>NavIto Settings</title>
+  <link rel="stylesheet" href="/tokens.css" />
   <link rel="stylesheet" href="/settings.css" />
 </head>
 <body>
@@ -61,16 +62,15 @@
         </header>
 
         <div class="card">
-          <div class="card-block">
-            <h2 data-i18n="set.lang_title">Language / Idioma</h2>
-            <p class="card-sub" data-i18n="set.lang_sub">Changes apply immediately across NavIto without restarting.</p>
-          </div>
-          <div class="card-divider"></div>
-          <div class="row-actions">
-            <select id="language-select" class="compact-select" aria-label="Language">
-              <option value="en" data-i18n="set.lang_en">English (Default)</option>
-              <option value="es" data-i18n="set.lang_es">Español</option>
-            </select>
+          <div class="card-head">
+            <div class="card-block">
+              <h2 data-i18n="set.lang_title">Language</h2>
+              <p class="card-sub" data-i18n="set.lang_sub">Changes apply immediately across NavIto without restarting.</p>
+            </div>
+            <div class="segmented-control" role="group" aria-label="Language">
+              <button id="lang-btn-en" class="seg-btn active" type="button" data-lang="en">English</button>
+              <button id="lang-btn-es" class="seg-btn" type="button" data-lang="es">Español</button>
+            </div>
           </div>
         </div>
 
@@ -120,8 +120,8 @@
 
           <label id="sidebar-collapse-row" class="switch-row hidden">
             <div class="switch-info">
-              <span class="row-label">Collapse sidebar</span>
-              <span class="row-hint">Shrink vertical column to 56px for more space</span>
+              <span class="row-label" data-i18n="set.collapse_sidebar">Collapse sidebar</span>
+              <span class="row-hint" data-i18n="set.collapse_sidebar_hint">Shrink vertical column to 56px for more space</span>
             </div>
             <input id="sidebar-collapsed" type="checkbox" />
             <span class="switch-track"><span class="switch-thumb"></span></span>
@@ -131,24 +131,50 @@
         <div class="card">
           <div class="card-block">
             <h2 data-i18n="set.theme_title">Theme &amp; Glass</h2>
-            <p class="card-sub" data-i18n="set.theme_sub">Choose a preset or tune accent color and translucency.</p>
+            <p class="card-sub" data-i18n="set.theme_sub">Switch between frosted glass transparency and solid dark surfaces.</p>
           </div>
+
+          <div class="card-divider"></div>
+
+          <label class="switch-row">
+            <div class="switch-info">
+              <span class="row-label" data-i18n="set.transparent_mode">Transparent Glass Mode</span>
+              <span class="row-hint" data-i18n="set.transparent_mode_hint">Frosted blur on chrome, popovers, and New Tab</span>
+            </div>
+            <input id="transparent-mode" type="checkbox" checked />
+            <span class="switch-track"><span class="switch-thumb"></span></span>
+          </label>
+
+          <div class="card-divider"></div>
+
+          <div class="accent-row">
+            <span class="row-label" data-i18n="set.accent">Accent color</span>
+            <div class="accent-swatches">
+              <button class="accent-swatch active" type="button" data-swatch="#6c5ce7" style="background: #6c5ce7" aria-label="Violet"></button>
+              <button class="accent-swatch" type="button" data-swatch="#38bdf8" style="background: #38bdf8" aria-label="Sky"></button>
+              <button class="accent-swatch" type="button" data-swatch="#f59e0b" style="background: #f59e0b" aria-label="Amber"></button>
+              <button class="accent-swatch" type="button" data-swatch="#10b981" style="background: #10b981" aria-label="Emerald"></button>
+              <button class="accent-swatch" type="button" data-swatch="#f43f5e" style="background: #f43f5e" aria-label="Rose"></button>
+            </div>
+          </div>
+
+          <div class="card-divider"></div>
 
           <div class="presets-row">
             <button class="preset-chip" type="button" data-preset="obsidian" title="Obsidian">
-              <span class="swatch" style="background: linear-gradient(135deg, #8ab4f8, #1e2433)"></span>
+              <span class="swatch" style="background: linear-gradient(135deg, #6c5ce7, #151821)"></span>
               <span class="preset-name">Obsidian</span>
             </button>
             <button class="preset-chip" type="button" data-preset="midnight" title="Midnight Blue">
-              <span class="swatch" style="background: linear-gradient(135deg, #60a5fa, #0f172a)"></span>
+              <span class="swatch" style="background: linear-gradient(135deg, #38bdf8, #0f172a)"></span>
               <span class="preset-name">Midnight</span>
             </button>
             <button class="preset-chip" type="button" data-preset="emerald" title="Emerald">
-              <span class="swatch" style="background: linear-gradient(135deg, #34d399, #064e3b)"></span>
+              <span class="swatch" style="background: linear-gradient(135deg, #10b981, #064e3b)"></span>
               <span class="preset-name">Emerald</span>
             </button>
             <button class="preset-chip" type="button" data-preset="crimson" title="Crimson">
-              <span class="swatch" style="background: linear-gradient(135deg, #fb7185, #4c0519)"></span>
+              <span class="swatch" style="background: linear-gradient(135deg, #f43f5e, #4c0519)"></span>
               <span class="preset-name">Crimson</span>
             </button>
             <button class="preset-chip" type="button" data-preset="pure_glass" title="Pure Glass">
@@ -170,8 +196,8 @@
             <label class="field">
               <span data-i18n="set.surface">Base color</span>
               <div class="color-wrap">
-                <input id="surface-color" type="color" value="#14161c" />
-                <span id="surface-hex" class="hex-label">#14161c</span>
+                <input id="surface-color" type="color" value="#151821" />
+                <span id="surface-hex" class="hex-label">#151821</span>
               </div>
             </label>
           </div>
@@ -182,17 +208,17 @@
             <div class="slider-row">
               <div class="slider-head">
                 <span class="row-label" data-i18n="set.opacity">Glass opacity</span>
-                <strong id="opacity-val" class="slider-value">30%</strong>
+                <strong id="opacity-val" class="slider-value">80%</strong>
               </div>
-              <input id="glass-opacity" class="styled-slider" type="range" min="0" max="100" step="1" value="30" />
+              <input id="glass-opacity" class="styled-slider" type="range" min="0" max="100" step="1" value="80" />
             </div>
 
             <div class="slider-row">
               <div class="slider-head">
                 <span class="row-label" data-i18n="set.blur">Blur</span>
-                <strong id="blur-val" class="slider-value">14px</strong>
+                <strong id="blur-val" class="slider-value">20px</strong>
               </div>
-              <input id="glass-blur" class="styled-slider" type="range" min="0" max="32" step="1" value="14" />
+              <input id="glass-blur" class="styled-slider" type="range" min="0" max="32" step="1" value="20" />
             </div>
           </div>
         </div>
@@ -207,24 +233,24 @@
             <label class="field">
               <span data-i18n="set.bg_type">Backdrop type</span>
               <select id="bg-type">
-                <option value="acrylic">Acrylic (native blur)</option>
-                <option value="transparent">Transparent (Wallpaper Engine)</option>
-                <option value="solid">Solid color</option>
-                <option value="gradient">CSS Gradient</option>
-                <option value="image">Local image</option>
-                <option value="video">Local animated video (.mp4 / .webm)</option>
+                <option value="acrylic" data-i18n="set.bg_opt_acrylic">Acrylic (native blur)</option>
+                <option value="transparent" data-i18n="set.bg_opt_transparent">Transparent (Wallpaper Engine)</option>
+                <option value="solid" data-i18n="set.bg_opt_solid">Solid color</option>
+                <option value="gradient" data-i18n="set.bg_opt_gradient">CSS Gradient</option>
+                <option value="image" data-i18n="set.bg_opt_image">Local image</option>
+                <option value="video" data-i18n="set.bg_opt_video">Local animated video (.mp4 / .webm)</option>
               </select>
             </label>
             <label class="field">
               <span data-i18n="set.bg_value">Custom value</span>
-              <input id="bg-value" type="text" placeholder="e.g. #0f172a or linear-gradient(...)" />
+              <input id="bg-value" type="text" placeholder="e.g. #0f172a or linear-gradient(...)" data-i18n-placeholder="set.bg_val_ph" />
             </label>
           </div>
 
           <div id="bg-preview" class="bg-preview">
             <img id="preview-img" class="preview-media hidden" alt="Preview" />
             <video id="preview-video" class="preview-media hidden" autoplay loop muted playsinline></video>
-            <span id="preview-label" class="preview-label">Preview</span>
+            <span id="preview-label" class="preview-label" data-i18n="set.preview_label">Preview</span>
           </div>
 
           <div class="card-divider"></div>
@@ -279,7 +305,7 @@
           </div>
           <label class="field">
             <span data-i18n="set.fm_path">Executable path</span>
-            <input id="file-manager-path" type="text" readonly placeholder="Auto-detect (Arke / Windows Explorer)" />
+            <input id="file-manager-path" type="text" readonly placeholder="Auto-detect (Arke / Windows Explorer)" data-i18n-placeholder="set.fm_auto_ph" />
           </label>
           <div class="card-divider"></div>
           <div class="row-actions end">
@@ -451,10 +477,10 @@
             <label class="check-item"><input id="clr-cache" type="checkbox" checked /><span data-i18n="set.clr_cache">Cache</span></label>
             <label class="check-item"><input id="clr-cookies" type="checkbox" /><span data-i18n="set.clr_cookies">Cookies</span></label>
             <select id="clr-range" class="compact-select">
-              <option value="last_hour">Last hour</option>
-              <option value="last24_hours">Last 24 hours</option>
-              <option value="last7_days">Last 7 days</option>
-              <option value="all_time" selected>All time</option>
+              <option value="last_hour" data-i18n="set.range_hour">Last hour</option>
+              <option value="last24_hours" data-i18n="set.range_day">Last 24 hours</option>
+              <option value="last7_days" data-i18n="set.range_week">Last 7 days</option>
+              <option value="all_time" selected data-i18n="set.range_all">All time</option>
             </select>
             <button id="btn-clear-data" class="btn danger" type="button" data-i18n="set.clear_now">Clear now</button>
           </div>

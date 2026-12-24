@@ -29,7 +29,10 @@ const enableTilingCheckbox = document.getElementById("enable-tiling");
 const tilingGapInput = document.getElementById("tiling-gap");
 const gapVal = document.getElementById("gap-val");
 const fileManagerPathInput = document.getElementById("file-manager-path");
-const languageSelect = document.getElementById("language-select");
+const langBtnEn = document.getElementById("lang-btn-en");
+const langBtnEs = document.getElementById("lang-btn-es");
+const transparentModeCheckbox = document.getElementById("transparent-mode");
+const accentSwatches = document.querySelectorAll(".accent-swatch");
 const autoCheckUpdatesCheckbox = document.getElementById("auto-check-updates");
 const aboutVersionEl = document.getElementById("about-version");
 const updateStatusText = document.getElementById("update-status-text");
@@ -52,20 +55,20 @@ const passwordSearch = document.getElementById("password-search");
 const passwordsList = document.getElementById("passwords-list");
 
 const PRESETS = {
-  obsidian: { accent: "#8ab4f8", surface: "#14161c", opacity: 0.3, blur: 14 },
-  midnight: { accent: "#60a5fa", surface: "#0c1222", opacity: 0.42, blur: 16 },
-  emerald: { accent: "#34d399", surface: "#0d1a16", opacity: 0.36, blur: 14 },
-  crimson: { accent: "#fb7185", surface: "#1d1014", opacity: 0.38, blur: 14 },
-  pure_glass: { accent: "#a5b4fc", surface: "#14161c", opacity: 0.15, blur: 10 }
+  obsidian: { accent: "#6c5ce7", surface: "#151821", opacity: 0.80, blur: 20 },
+  midnight: { accent: "#38bdf8", surface: "#0c1222", opacity: 0.82, blur: 20 },
+  emerald: { accent: "#10b981", surface: "#0d1a16", opacity: 0.80, blur: 20 },
+  crimson: { accent: "#f43f5e", surface: "#1d1014", opacity: 0.80, blur: 20 },
+  pure_glass: { accent: "#818cf8", surface: "#151821", opacity: 0.76, blur: 24 }
 };
 
 let currentSettings = {
   layout_mode: "top_bar",
   sidebar_collapsed: false,
-  accent_color: "#8ab4f8",
-  surface_color: "#14161c",
-  glass_opacity: 0.3,
-  glass_blur_px: 14,
+  accent_color: "#6c5ce7",
+  surface_color: "#151821",
+  glass_opacity: 0.80,
+  glass_blur_px: 20,
   newtab_bg_type: "acrylic",
   newtab_bg_value: "",
   enable_tab_detach: true,
@@ -87,10 +90,20 @@ let currentSettings = {
 };
 let currentMcpToken = "";
 let currentUpdateState = "idle";
+let lastUpdateEvent = null;
+let historyState = [];
+let exceptionsState = [];
 let passwordsState = [];
 let revealedSecrets = {};
 let copyPendingId = null;
 let toastTimer = null;
+
+function tr(key, vars) {
+  if (typeof window.t === "function") {
+    return window.t(key, vars);
+  }
+  return key;
+}
 
 function sendIpc(payload) {
   if (window.ipc && typeof window.ipc.postMessage === "function") {
@@ -118,12 +131,35 @@ function switchSection(name) {
   }
 }
 
+function hexToRgbTriplet(hex) {
+  const match = /^#?([0-9a-f]{6})$/i.exec(String(hex || "").trim());
+  if (!match) {
+    return null;
+  }
+  const num = parseInt(match[1], 16);
+  return ((num >> 16) & 255) + ", " + ((num >> 8) & 255) + ", " + (num & 255);
+}
+
 function applyThemeVars(settings) {
   const root = document.documentElement;
-  root.style.setProperty("--accent", settings.accent_color || "#8ab4f8");
-  root.style.setProperty("--surface", settings.surface_color || "#14161c");
-  root.style.setProperty("--glass-opacity", String(settings.glass_opacity ?? 0.3));
-  root.style.setProperty("--glass-blur", (settings.glass_blur_px ?? 14) + "px");
+  const accent = settings.accent_color || settings.theme_accent || "#6c5ce7";
+  root.style.setProperty("--accent", accent);
+  const rgb = hexToRgbTriplet(accent);
+  if (rgb) {
+    root.style.setProperty("--accent-rgb", rgb);
+  }
+  document.body.classList.toggle("solid-mode", settings.transparent_mode === false);
+  const rawOpacity = Number(settings.glass_opacity);
+  const frosted = Number.isFinite(rawOpacity) ? Math.min(0.95, Math.max(0.76, rawOpacity)) : 0.80;
+  root.style.setProperty("--glass-opacity", frosted.toFixed(2));
+  root.style.setProperty("--chrome-opacity", Math.min(0.96, frosted + 0.08).toFixed(2));
+  const blur = Number.isFinite(Number(settings.glass_blur_px))
+    ? Math.max(0, Math.min(32, Number(settings.glass_blur_px)))
+    : 20;
+  root.style.setProperty("--glass-blur", blur + "px");
+  accentSwatches.forEach((btn) => {
+    btn.classList.toggle("active", (btn.dataset.swatch || "").toLowerCase() === accent.toLowerCase());
+  });
 }
 
 function renderBgPreview(settings) {
@@ -136,34 +172,39 @@ function renderBgPreview(settings) {
 
   if (type === "solid") {
     bgPreview.style.background = val || settings.surface_color || "#14161c";
-    previewLabel.textContent = "Color sólido: " + (val || settings.surface_color);
+    previewLabel.textContent = tr("set.preview_solid", { val: val || settings.surface_color });
   } else if (type === "gradient") {
     bgPreview.style.background = val || "linear-gradient(135deg, #0f172a, #312e81)";
-    previewLabel.textContent = "Gradiente CSS";
+    previewLabel.textContent = tr("set.preview_gradient");
   } else if (type === "image") {
     previewImg.src = "/custom-bg?t=" + Date.now();
     previewImg.classList.remove("hidden");
-    previewLabel.textContent = val ? "Imagen local cargada" : "Elige una imagen local";
+    previewLabel.textContent = val ? tr("set.preview_img_ok") : tr("set.preview_img_empty");
   } else if (type === "video") {
     previewVideo.src = "/custom-bg?t=" + Date.now();
     previewVideo.classList.remove("hidden");
     previewVideo.play().catch(() => {});
-    previewLabel.textContent = val ? "Video local en bucle" : "Elige un video .mp4 / .webm";
+    previewLabel.textContent = val ? tr("set.preview_vid_ok") : tr("set.preview_vid_empty");
   } else if (type === "acrylic") {
-    previewLabel.textContent = "Acrylic (blur nativo sobre escritorio)";
+    previewLabel.textContent = tr("set.preview_acrylic");
   } else {
-    previewLabel.textContent = "Transparente (Wallpaper Engine / waywe-rs)";
+    previewLabel.textContent = tr("set.preview_transparent");
   }
 }
 
 function applySettingsToUi(settings) {
   currentSettings = { ...currentSettings, ...settings };
   const lang = currentSettings.language === "es" ? "es" : "en";
-  if (languageSelect) {
-    languageSelect.value = lang;
+  if (langBtnEn && langBtnEs) {
+    langBtnEn.classList.toggle("active", lang === "en");
+    langBtnEs.classList.toggle("active", lang === "es");
+  }
+  if (transparentModeCheckbox) {
+    transparentModeCheckbox.checked = currentSettings.transparent_mode !== false;
   }
   if (window.applyLanguage) {
     window.applyLanguage(lang);
+    document.title = tr("set.title");
   }
   applyThemeVars(currentSettings);
 
@@ -202,6 +243,18 @@ function applySettingsToUi(settings) {
   autoCheckUpdatesCheckbox.checked = currentSettings.auto_check_updates !== false;
   fileManagerPathInput.value = currentSettings.file_manager_path || "";
   renderBgPreview(currentSettings);
+  if (lastUpdateEvent) {
+    renderUpdateStatus(lastUpdateEvent);
+  }
+  if (!sections.history.classList.contains("hidden")) {
+    renderHistory(historyState);
+  }
+  if (!sections.passwords.classList.contains("hidden")) {
+    renderPasswords();
+  }
+  if (!sections.security.classList.contains("hidden")) {
+    renderSecurityExceptions(exceptionsState);
+  }
 }
 
 function pushSettingsUpdate(patch) {
@@ -216,18 +269,20 @@ function dateGroupLabel(timestampSec) {
   const startToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
   const startTarget = new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
   const diffDays = Math.round((startToday - startTarget) / 86400000);
-  if (diffDays <= 0) return "Hoy";
-  if (diffDays === 1) return "Ayer";
-  return date.toLocaleDateString("es-ES", { day: "numeric", month: "long", year: "numeric" });
+  if (diffDays <= 0) return tr("set.today");
+  if (diffDays === 1) return tr("set.yesterday");
+  const locale = (typeof window.getNavitoLang === "function" && window.getNavitoLang() === "es") ? "es-ES" : "en-US";
+  return date.toLocaleDateString(locale, { day: "numeric", month: "long", year: "numeric" });
 }
 
 function renderHistory(items) {
-  const list = Array.isArray(items) ? items : [];
+  historyState = Array.isArray(items) ? items : [];
+  const list = historyState;
   historyGroups.innerHTML = "";
   if (!list.length) {
     const empty = document.createElement("div");
     empty.className = "empty-note";
-    empty.textContent = "No hay entradas en el historial.";
+    empty.textContent = tr("set.history_empty");
     historyGroups.appendChild(empty);
     return;
   }
@@ -267,7 +322,7 @@ function renderHistory(items) {
       const del = document.createElement("button");
       del.type = "button";
       del.className = "btn small danger";
-      del.textContent = "Borrar";
+      del.textContent = tr("set.delete");
       del.addEventListener("click", () => sendIpc({ type: "DeleteHistoryItem", id: entry.id }));
 
       li.appendChild(main);
@@ -290,7 +345,7 @@ function renderPasswords() {
   if (!filtered.length) {
     const empty = document.createElement("li");
     empty.className = "empty-note";
-    empty.textContent = "No hay contraseñas guardadas.";
+    empty.textContent = tr("set.pass_empty");
     passwordsList.appendChild(empty);
     return;
   }
@@ -317,7 +372,7 @@ function renderPasswords() {
     const revealBtn = document.createElement("button");
     revealBtn.type = "button";
     revealBtn.className = "btn small secondary";
-    revealBtn.textContent = secret ? "Ocultar" : "Mostrar";
+    revealBtn.textContent = secret ? tr("set.hide") : tr("set.show");
     revealBtn.addEventListener("click", () => {
       if (revealedSecrets[item.id]) {
         delete revealedSecrets[item.id];
@@ -330,11 +385,11 @@ function renderPasswords() {
     const copyBtn = document.createElement("button");
     copyBtn.type = "button";
     copyBtn.className = "btn small secondary";
-    copyBtn.textContent = "Copiar";
+    copyBtn.textContent = tr("set.copy");
     copyBtn.addEventListener("click", () => {
       if (revealedSecrets[item.id]) {
         navigator.clipboard && navigator.clipboard.writeText(revealedSecrets[item.id]).catch(() => {});
-        showToast("Contraseña copiada");
+        showToast(tr("set.pass_copied"));
       } else {
         copyPendingId = item.id;
         sendIpc({ type: "RevealPassword", id: item.id });
@@ -344,7 +399,7 @@ function renderPasswords() {
     const delBtn = document.createElement("button");
     delBtn.type = "button";
     delBtn.className = "btn small danger";
-    delBtn.textContent = "Eliminar";
+    delBtn.textContent = tr("set.delete");
     delBtn.addEventListener("click", () => {
       delete revealedSecrets[item.id];
       sendIpc({ type: "DeletePassword", id: item.id });
@@ -361,12 +416,13 @@ function renderPasswords() {
 }
 
 function renderSecurityExceptions(items) {
-  const list = Array.isArray(items) ? items : [];
+  exceptionsState = Array.isArray(items) ? items : [];
+  const list = exceptionsState;
   securityExceptionsList.innerHTML = "";
   if (!list.length) {
     const empty = document.createElement("li");
     empty.className = "empty-note";
-    empty.textContent = "No hay servidores con excepciones activas";
+    empty.textContent = tr("set.exc_empty");
     securityExceptionsList.appendChild(empty);
     return;
   }
@@ -389,7 +445,7 @@ function renderSecurityExceptions(items) {
     if (item.allow_invalid_cert) {
       const certBadge = document.createElement("span");
       certBadge.className = "perm-badge cert";
-      certBadge.textContent = "Certificado propio";
+      certBadge.textContent = tr("set.exc_cert");
       badges.appendChild(certBadge);
     }
     main.appendChild(title);
@@ -398,10 +454,10 @@ function renderSecurityExceptions(items) {
     const revoke = document.createElement("button");
     revoke.type = "button";
     revoke.className = "btn small danger";
-    revoke.textContent = "Revocar";
+    revoke.textContent = tr("set.revoke");
     revoke.addEventListener("click", () => {
       sendIpc({ type: "RevokeSecurityException", host: item.host });
-      showToast("Excepción revocada: " + item.host);
+      showToast(tr("set.exc_revoked", { host: item.host }));
     });
 
     li.appendChild(main);
@@ -419,11 +475,11 @@ window.__rustyNavReceive = (event) => {
       renderHistory(event.items);
       break;
     case "BrowsingDataCleared":
-      showToast(event.ok ? "Datos de navegación eliminados" : (event.error || "Error al limpiar datos"));
+      showToast(event.ok ? tr("set.data_cleared") : (event.error || tr("set.data_clear_err")));
       sendIpc({ type: "GetHistory", query: historySearch.value || null, limit: 120 });
       break;
     case "BookmarksImported":
-      showToast(event.count > 0 ? event.count + " marcadores importados de Chrome" : "No se encontraron marcadores nuevos de Chrome");
+      showToast(event.count > 0 ? tr("set.bm_imported", { count: event.count }) : tr("set.bm_imported_none"));
       break;
     case "PasswordsList":
       passwordsState = Array.isArray(event.items) ? event.items : [];
@@ -433,14 +489,14 @@ window.__rustyNavReceive = (event) => {
       if (copyPendingId === event.id) {
         copyPendingId = null;
         navigator.clipboard && navigator.clipboard.writeText(event.password).catch(() => {});
-        showToast("Contraseña copiada al portapapeles");
+        showToast(tr("set.pass_copied_clip"));
       } else {
         revealedSecrets[event.id] = event.password;
         renderPasswords();
       }
       break;
     case "PasswordError":
-      showToast(event.error || "Error de bóveda");
+      showToast(event.error || tr("set.pass_error"));
       break;
     case "AdblockStateChanged":
       adblockEnabledCheckbox.checked = Boolean(event.enabled);
@@ -471,7 +527,7 @@ navButtons.forEach((btn) => {
 layoutCards.forEach((card) => {
   card.addEventListener("click", () => {
     pushSettingsUpdate({ layout_mode: card.dataset.layout });
-    showToast("Layout actualizado");
+    showToast(tr("set.toast_layout"));
   });
 });
 
@@ -481,12 +537,12 @@ sidebarCollapsedCheckbox.addEventListener("change", () => {
 
 enableTabDetachCheckbox.addEventListener("change", () => {
   pushSettingsUpdate({ enable_tab_detach: enableTabDetachCheckbox.checked });
-  showToast(enableTabDetachCheckbox.checked ? "Separación de pestañas activada" : "Separación de pestañas desactivada");
+  showToast(enableTabDetachCheckbox.checked ? tr("set.toast_detach_on") : tr("set.toast_detach_off"));
 });
 
 enableTilingCheckbox.addEventListener("change", () => {
   pushSettingsUpdate({ enable_tiling: enableTilingCheckbox.checked });
-  showToast(enableTilingCheckbox.checked ? "Modo mosaico activado" : "Modo mosaico desactivado");
+  showToast(enableTilingCheckbox.checked ? tr("set.toast_tiling_on") : tr("set.toast_tiling_off"));
 });
 
 tilingGapInput.addEventListener("input", () => {
@@ -498,23 +554,23 @@ tilingGapInput.addEventListener("input", () => {
 
 blockLocalScanCheckbox.addEventListener("change", () => {
   pushSettingsUpdate({ block_local_network_scan: blockLocalScanCheckbox.checked });
-  showToast(blockLocalScanCheckbox.checked ? "Anti-Ping LAN activado" : "Anti-Ping LAN desactivado");
+  showToast(blockLocalScanCheckbox.checked ? tr("set.toast_lan_on") : tr("set.toast_lan_off"));
 });
 
 httpsOnlyCheckbox.addEventListener("change", () => {
   pushSettingsUpdate({ https_only_mode: httpsOnlyCheckbox.checked });
-  showToast(httpsOnlyCheckbox.checked ? "Modo HTTPS-Only activado" : "Modo HTTPS-Only desactivado");
+  showToast(httpsOnlyCheckbox.checked ? tr("set.toast_https_on") : tr("set.toast_https_off"));
 });
 
 webrtcProtectionCheckbox.addEventListener("change", () => {
   pushSettingsUpdate({ webrtc_ip_protection: webrtcProtectionCheckbox.checked });
-  showToast("Protección WebRTC actualizada (aplica en nuevas pestañas)");
+  showToast(tr("set.toast_webrtc"));
 });
 
 adblockEnabledCheckbox.addEventListener("change", () => {
   const enabled = adblockEnabledCheckbox.checked;
   sendIpc({ type: "ToggleAdblock", enabled });
-  showToast(enabled ? "Escudo anti-anuncios activado" : "Escudo anti-anuncios desactivado");
+  showToast(enabled ? tr("set.toast_adblock_on") : tr("set.toast_adblock_off"));
 });
 
 document.querySelectorAll(".preset-chip").forEach((chip) => {
@@ -523,28 +579,58 @@ document.querySelectorAll(".preset-chip").forEach((chip) => {
     if (!preset) return;
     pushSettingsUpdate({
       accent_color: preset.accent,
+      theme_accent: preset.accent,
       surface_color: preset.surface,
       glass_opacity: preset.opacity,
-      glass_blur_px: preset.blur
+      glass_blur_px: preset.blur,
+      transparent_mode: true
     });
-    showToast("Tema aplicado: " + chip.textContent.trim());
+    showToast(tr("set.toast_theme", { name: chip.textContent.trim() }));
   });
 });
+
+accentSwatches.forEach((btn) => {
+  btn.addEventListener("click", () => {
+    const hex = btn.dataset.swatch;
+    if (!hex) return;
+    pushSettingsUpdate({
+      accent_color: hex,
+      theme_accent: hex
+    });
+  });
+});
+
+if (transparentModeCheckbox) {
+  transparentModeCheckbox.addEventListener("change", () => {
+    const on = transparentModeCheckbox.checked;
+    pushSettingsUpdate({
+      transparent_mode: on,
+      newtab_bg_type: on
+        ? (currentSettings.newtab_bg_type === "solid" ? "acrylic" : currentSettings.newtab_bg_type)
+        : "solid"
+    });
+  });
+}
 
 accentInput.addEventListener("input", () => {
   accentHex.textContent = accentInput.value;
   document.documentElement.style.setProperty("--accent", accentInput.value);
+  const rgb = hexToRgbTriplet(accentInput.value);
+  if (rgb) {
+    document.documentElement.style.setProperty("--accent-rgb", rgb);
+  }
 });
 
 surfaceInput.addEventListener("input", () => {
   surfaceHex.textContent = surfaceInput.value;
-  document.documentElement.style.setProperty("--surface", surfaceInput.value);
 });
 
 opacityInput.addEventListener("input", () => {
-  const val = Number(opacityInput.value) / 100;
+  const raw = Number(opacityInput.value) / 100;
+  const frosted = Math.min(0.95, Math.max(0.76, raw));
   opacityVal.textContent = opacityInput.value + "%";
-  document.documentElement.style.setProperty("--glass-opacity", String(val));
+  document.documentElement.style.setProperty("--glass-opacity", frosted.toFixed(2));
+  document.documentElement.style.setProperty("--chrome-opacity", Math.min(0.96, frosted + 0.08).toFixed(2));
 });
 
 blurInput.addEventListener("input", () => {
@@ -562,7 +648,7 @@ document.getElementById("btn-save-settings").addEventListener("click", () => {
     newtab_bg_type: bgTypeSelect.value,
     newtab_bg_value: bgValueInput.value.trim()
   });
-  showToast("Configuración guardada");
+  showToast(tr("set.toast_saved"));
 });
 
 bgTypeSelect.addEventListener("change", () => {
@@ -583,7 +669,7 @@ document.getElementById("btn-pick-file-manager").addEventListener("click", () =>
 
 document.getElementById("btn-reset-file-manager").addEventListener("click", () => {
   pushSettingsUpdate({ file_manager_path: null });
-  showToast("Explorador restablecido a detección automática");
+  showToast(tr("set.toast_fm_reset"));
 });
 
 historySearch.addEventListener("input", () => {
@@ -617,12 +703,12 @@ document.getElementById("add-password-form").addEventListener("submit", (event) 
   if (!origin || !username || !password) return;
   sendIpc({ type: "SavePassword", origin, username, password });
   event.target.reset();
-  showToast("Contraseña guardada cifrada");
+  showToast(tr("set.pass_saved"));
 });
 
 function renderDisplayAudit(event) {
   const ok = Boolean(event.passed);
-  displayAuditSummary.textContent = (event.summary || "Auditoría completada") + (event.log_path ? " · Log: " + event.log_path : "");
+  displayAuditSummary.textContent = (event.summary || tr("set.audit_done")) + (event.log_path ? " · Log: " + event.log_path : "");
   displayAuditSummary.style.color = ok ? "#86efac" : "#fca5a5";
   displayAuditIssues.innerHTML = "";
   const issues = Array.isArray(event.issues) ? event.issues : [];
@@ -635,7 +721,7 @@ function renderDisplayAudit(event) {
     li.appendChild(span);
     displayAuditIssues.appendChild(li);
   }
-  showToast(ok ? "Auditoría multimonitor: OK" : "Se detectaron problemas multimonitor");
+  showToast(ok ? tr("set.audit_ok") : tr("set.audit_issues"));
 }
 
 document.getElementById("btn-run-display-audit").addEventListener("click", () => {
@@ -644,24 +730,24 @@ document.getElementById("btn-run-display-audit").addEventListener("click", () =>
 
 mcpEnabledCheckbox.addEventListener("change", () => {
   pushSettingsUpdate({ mcp_enabled: mcpEnabledCheckbox.checked });
-  showToast(mcpEnabledCheckbox.checked ? "Servidor MCP local activado" : "Servidor MCP local desactivado");
+  showToast(mcpEnabledCheckbox.checked ? tr("set.toast_mcp_on") : tr("set.toast_mcp_off"));
 });
 
 mcpAllowInteractionsCheckbox.addEventListener("change", () => {
   pushSettingsUpdate({ mcp_allow_interactions: mcpAllowInteractionsCheckbox.checked });
-  showToast(mcpAllowInteractionsCheckbox.checked ? "Modo interactivo MCP activado" : "MCP en modo solo lectura");
+  showToast(mcpAllowInteractionsCheckbox.checked ? tr("set.toast_mcp_int_on") : tr("set.toast_mcp_int_off"));
 });
 
 mcpPortInput.addEventListener("change", () => {
   const parsed = Math.min(65535, Math.max(1024, Number(mcpPortInput.value) || 47891));
   mcpPortInput.value = String(parsed);
   pushSettingsUpdate({ mcp_port: parsed });
-  showToast("Puerto MCP actualizado: " + parsed);
+  showToast(tr("set.toast_mcp_port", { port: parsed }));
 });
 
 document.getElementById("btn-mcp-regenerate-token").addEventListener("click", () => {
   sendIpc({ type: "RegenerateMcpToken" });
-  showToast("Token MCP regenerado");
+  showToast(tr("set.toast_mcp_regen"));
 });
 
 document.getElementById("btn-mcp-copy-config").addEventListener("click", () => {
@@ -680,10 +766,11 @@ document.getElementById("btn-mcp-copy-config").addEventListener("click", () => {
   };
   const json = JSON.stringify(config, null, 2);
   navigator.clipboard && navigator.clipboard.writeText(json).catch(() => {});
-  showToast("Configuración MCP (JSON) copiada");
+  showToast(tr("set.toast_mcp_copied"));
 });
 
 function renderUpdateStatus(event) {
+  lastUpdateEvent = event;
   currentUpdateState = event.state || "idle";
   if (event.current_version) {
     aboutVersionEl.textContent = "v" + event.current_version.replace(/^v/i, "");
@@ -691,50 +778,53 @@ function renderUpdateStatus(event) {
   const latest = event.latest_version ? event.latest_version : "";
   switch (currentUpdateState) {
     case "checking":
-      updateStatusText.textContent = "Buscando actualizaciones...";
-      btnCheckUpdates.textContent = "Buscando...";
+      updateStatusText.textContent = tr("set.upd_checking");
+      btnCheckUpdates.textContent = tr("set.upd_checking_btn");
       btnCheckUpdates.disabled = true;
       break;
     case "downloading":
-      updateStatusText.textContent = "Descargando " + latest + " y verificando SHA-256...";
-      btnCheckUpdates.textContent = "Descargando...";
+      updateStatusText.textContent = tr("set.upd_downloading", { ver: latest });
+      btnCheckUpdates.textContent = tr("set.upd_downloading_btn");
       btnCheckUpdates.disabled = true;
       break;
     case "ready":
-      updateStatusText.textContent = "Listo para reiniciar y actualizar a " + latest;
-      btnCheckUpdates.textContent = "Reiniciar para actualizar";
+      updateStatusText.textContent = tr("set.upd_ready", { ver: latest });
+      btnCheckUpdates.textContent = tr("set.upd_ready_btn");
       btnCheckUpdates.disabled = false;
       break;
     case "up_to_date":
     case "idle":
-      updateStatusText.textContent = "NavIto está actualizado";
-      btnCheckUpdates.textContent = "Buscar actualizaciones";
+      updateStatusText.textContent = tr("set.up_to_date");
+      btnCheckUpdates.textContent = tr("set.check_updates");
       btnCheckUpdates.disabled = false;
       break;
     case "error":
-      updateStatusText.textContent = event.error || "Error al comprobar actualizaciones";
-      btnCheckUpdates.textContent = "Buscar actualizaciones";
+      updateStatusText.textContent = event.error || tr("set.upd_error");
+      btnCheckUpdates.textContent = tr("set.check_updates");
       btnCheckUpdates.disabled = false;
       break;
     default:
-      updateStatusText.textContent = "NavIto está actualizado";
-      btnCheckUpdates.textContent = "Buscar actualizaciones";
+      updateStatusText.textContent = tr("set.up_to_date");
+      btnCheckUpdates.textContent = tr("set.check_updates");
       btnCheckUpdates.disabled = false;
       break;
   }
 }
 
-languageSelect.addEventListener("change", () => {
-  const next = languageSelect.value === "es" ? "es" : "en";
-  if (window.applyLanguage) {
-    window.applyLanguage(next);
-  }
-  pushSettingsUpdate({ language: next });
+[langBtnEn, langBtnEs].forEach((btn) => {
+  if (!btn) return;
+  btn.addEventListener("click", () => {
+    const next = btn.dataset.lang === "es" ? "es" : "en";
+    if (window.applyLanguage) {
+      window.applyLanguage(next);
+    }
+    pushSettingsUpdate({ language: next });
+  });
 });
 
 autoCheckUpdatesCheckbox.addEventListener("change", () => {
   pushSettingsUpdate({ auto_check_updates: autoCheckUpdatesCheckbox.checked });
-  showToast(autoCheckUpdatesCheckbox.checked ? "Actualizaciones automáticas activadas" : "Actualizaciones automáticas desactivadas");
+  showToast(autoCheckUpdatesCheckbox.checked ? tr("set.toast_auto_on") : tr("set.toast_auto_off"));
 });
 
 btnCheckUpdates.addEventListener("click", () => {

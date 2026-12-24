@@ -10,6 +10,8 @@ const btnReload = document.getElementById("btn-reload");
 const btnOpacity = document.getElementById("btn-opacity");
 const btnSettings = document.getElementById("btn-settings");
 const btnAddons = document.getElementById("btn-addons");
+const btnMore = document.getElementById("btn-more");
+const moreMenu = document.getElementById("more-menu");
 const btnShield = document.getElementById("btn-shield");
 const shieldBadge = document.getElementById("shield-badge");
 const btnZoomPill = document.getElementById("btn-zoom-pill");
@@ -60,18 +62,6 @@ const BANG_LABELS = {
 };
 
 const OPACITY_MODES = ["opacity-translucent", "opacity-glass", "opacity-solid"];
-const OPACITY_LABELS = {
-  "opacity-translucent": "Opacidad: Translúcida",
-  "opacity-glass": "Opacidad: Cristal",
-  "opacity-solid": "Opacidad: Sólida"
-};
-
-const PERMISSION_LABELS = {
-  microphone: "Micrófono",
-  camera: "Cámara",
-  notifications: "Notificaciones",
-  clipboard_read: "Portapapeles"
-};
 
 const PERMISSION_ICONS = {
   microphone: `<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><rect x="6" y="2" width="4" height="7.5" rx="2" /><path d="M3.5 7.5a4.5 4.5 0 0 0 9 0M8 12v2M5.8 14h4.4" /></svg>`,
@@ -102,14 +92,64 @@ let lastInputWasDeletion = false;
 let activeTabLoading = false;
 let pendingDangerousDownloadId = null;
 let dismissedUpdateVersion = null;
+let lastBookmarksItems = [];
+let lastIsCurrentBookmarked = false;
+let lastActiveUrl = "app://newtab";
+let lastShieldEvent = null;
+let lastResourceEvent = null;
+let lastDangerousDownloadName = "";
+let lastUpdateEvent = null;
+let lastSplitRoot = null;
 
-const RELOAD_ICON_SVG = `<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M13 8a5 5 0 1 1-1.46-3.54L13 6" /><path d="M13 2.5V6H9.5" /></svg>`;
-const STOP_ICON_SVG = `<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8" /></svg>`;
+const RELOAD_ICON_SVG = `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>`;
+const STOP_ICON_SVG = `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>`;
+
+function opacityLabel(mode) {
+  switch (mode) {
+    case "opacity-glass":
+      return tr("ui.opacity_glass");
+    case "opacity-solid":
+      return tr("ui.opacity_solid");
+    default:
+      return tr("ui.opacity_translucent");
+  }
+}
+
+function permissionLabel(kind) {
+  switch (kind) {
+    case "microphone":
+      return tr("ui.perm_microphone");
+    case "camera":
+      return tr("ui.perm_camera");
+    case "notifications":
+      return tr("ui.perm_notifications");
+    case "clipboard_read":
+      return tr("ui.perm_clipboard_read");
+    default:
+      return String(kind || "");
+  }
+}
+
+function displayTabTitle(tab) {
+  const raw = tab && tab.title ? String(tab.title) : "";
+  const url = tab && tab.url ? String(tab.url).toLowerCase() : "";
+  if (url === "app://newtab" || raw === "Nueva pestaña" || raw === "New Tab") {
+    return tr("ui.new_tab");
+  }
+  if (url === "app://settings" || raw === "Configuración" || raw === "Settings") {
+    return tr("ui.settings");
+  }
+  if (url === "app://downloads" || raw === "Descargas" || raw === "Downloads") {
+    return tr("ui.downloads");
+  }
+  return raw || tr("ui.new_tab");
+}
 
 function setReloadButtonState(isLoading) {
   activeTabLoading = Boolean(isLoading);
   btnReload.innerHTML = activeTabLoading ? STOP_ICON_SVG : RELOAD_ICON_SVG;
-  btnReload.title = activeTabLoading ? "Detener carga (Esc)" : "Recargar (F5 / Ctrl+R)";
+  btnReload.title = activeTabLoading ? tr("ui.stop") : tr("ui.reload");
+  btnReload.setAttribute("aria-label", btnReload.title);
 }
 
 function triggerReloadSpin() {
@@ -141,10 +181,20 @@ function applyOpacityMode() {
   }
   const activeMode = OPACITY_MODES[opacityIdx];
   chromeShell.classList.add(activeMode);
-  btnOpacity.title = OPACITY_LABELS[activeMode];
+  btnOpacity.title = opacityLabel(activeMode);
+  btnOpacity.setAttribute("aria-label", btnOpacity.title);
   try {
     localStorage.setItem("rustynav_opacity", activeMode);
   } catch (_) {}
+}
+
+function hexToRgbTriplet(hex) {
+  const match = /^#?([0-9a-f]{6})$/i.exec(String(hex || "").trim());
+  if (!match) {
+    return null;
+  }
+  const num = parseInt(match[1], 16);
+  return ((num >> 16) & 255) + ", " + ((num >> 8) & 255) + ", " + (num & 255);
 }
 
 function applyBrowserSettings(settings) {
@@ -155,17 +205,23 @@ function applyBrowserSettings(settings) {
   if (typeof settings.language === "string" && window.applyLanguage) {
     window.applyLanguage(settings.language);
   }
-  if (settings.accent_color) {
-    root.style.setProperty("--accent", settings.accent_color);
+  const accent = settings.accent_color || settings.theme_accent;
+  if (accent) {
+    root.style.setProperty("--accent", accent);
+    const rgb = hexToRgbTriplet(accent);
+    if (rgb) {
+      root.style.setProperty("--accent-rgb", rgb);
+    }
   }
-  if (settings.surface_color) {
-    root.style.setProperty("--surface", settings.surface_color);
+  const isSolid = settings.transparent_mode === false;
+  document.body.classList.toggle("solid-mode", isSolid);
+  if (typeof settings.glass_opacity === "number" && Number.isFinite(settings.glass_opacity)) {
+    const frosted = Math.min(0.95, Math.max(0.76, settings.glass_opacity));
+    root.style.setProperty("--glass-opacity", frosted.toFixed(2));
+    root.style.setProperty("--chrome-opacity", Math.min(0.96, frosted + 0.08).toFixed(2));
   }
-  if (typeof settings.glass_opacity === "number") {
-    root.style.setProperty("--glass-opacity", String(settings.glass_opacity));
-  }
-  if (typeof settings.glass_blur_px === "number") {
-    root.style.setProperty("--glass-blur", settings.glass_blur_px + "px");
+  if (typeof settings.glass_blur_px === "number" && Number.isFinite(settings.glass_blur_px)) {
+    root.style.setProperty("--glass-blur", Math.max(0, Math.min(32, settings.glass_blur_px)) + "px");
   }
   if (typeof settings.enable_tab_detach === "boolean") {
     enableTabDetach = settings.enable_tab_detach;
@@ -197,16 +253,53 @@ function applyBrowserSettings(settings) {
   if (showBar) {
     sendIpc({ type: "GetBookmarks" });
   }
+  applyOpacityMode();
+  setReloadButtonState(activeTabLoading);
+  updateSiteIndicator(lastActiveUrl);
+  renderTabs(currentTabs, activeTabId);
+  renderBookmarks(lastBookmarksItems, lastIsCurrentBookmarked);
+  if (lastShieldEvent) {
+    applyShieldStats(lastShieldEvent);
+  }
+  if (activePermission) {
+    showPermissionBanner(activePermission);
+  }
+  if (pendingDangerousDownloadId !== null) {
+    dlWarningText.textContent = tr("ui.dl_danger_prompt", {
+      name: lastDangerousDownloadName || tr("ui.dl_danger_fallback")
+    });
+  }
+  if (resourceOpen && lastResourceEvent) {
+    renderResourceMonitor(lastResourceEvent);
+  }
+  if (lastSplitRoot) {
+    tilingSplitsEl.dataset.sig = "";
+    renderSplitControls(lastSplitRoot);
+  }
+  if (lastUpdateEvent && lastUpdateEvent.state === "ready") {
+    btnUpdateNow.textContent = tr("ui.update_now");
+    btnUpdateLater.textContent = tr("ui.update_later");
+    const rawVer = lastUpdateEvent.latest_version ? String(lastUpdateEvent.latest_version).trim() : "";
+    const verLabel = rawVer ? (/^v/i.test(rawVer) ? rawVer : "v" + rawVer) : "";
+    btnUpdatePill.title = verLabel
+      ? tr("ui.update_pill_title") + " (" + verLabel + ")"
+      : tr("ui.update_pill_title");
+    updateBannerText.textContent = verLabel
+      ? tr("ui.update_ready_ver", { ver: verLabel })
+      : tr("ui.update_ready");
+  }
 }
 
 function renderBookmarks(items, isCurrentBookmarked) {
-  btnStar.classList.toggle("bookmarked", Boolean(isCurrentBookmarked));
+  lastBookmarksItems = Array.isArray(items) ? items : [];
+  lastIsCurrentBookmarked = Boolean(isCurrentBookmarked);
+  btnStar.classList.toggle("bookmarked", lastIsCurrentBookmarked);
   bookmarksBar.innerHTML = "";
-  const list = Array.isArray(items) ? items : [];
+  const list = lastBookmarksItems;
   if (!list.length) {
     const empty = document.createElement("span");
     empty.className = "palette-empty";
-    empty.textContent = "Sin marcadores todavía. Pulsa ★ o importa desde Chrome en Ajustes.";
+    empty.textContent = tr("ui.bm_empty");
     bookmarksBar.appendChild(empty);
     return;
   }
@@ -222,10 +315,14 @@ function renderBookmarks(items, isCurrentBookmarked) {
 }
 
 function renderResourceMonitor(event) {
+  lastResourceEvent = event;
   const list = Array.isArray(event.tabs) ? event.tabs : [];
   const activeCount = Number(event.active_count || 0);
   const hibernatedCount = Number(event.hibernated_count || 0);
-  resourceSummary.textContent = "Recursos · " + activeCount + " activas · " + hibernatedCount + " hibernadas";
+  resourceSummary.textContent = tr("ui.res_summary", {
+    active: activeCount,
+    hibernated: hibernatedCount
+  });
   resourceList.innerHTML = "";
 
   for (const item of list) {
@@ -237,11 +334,15 @@ function renderResourceMonitor(event) {
 
     const name = document.createElement("span");
     name.className = "dl-name";
-    name.textContent = (item.pinned ? "📌 " : "") + (item.is_playing_audio ? "🔊 " : "") + (item.title || item.url);
+    name.textContent = (item.pinned ? "📌 " : "") + (item.is_playing_audio ? "🔊 " : "") + (displayTabTitle(item) || item.url);
 
     const status = document.createElement("span");
     status.className = "res-status " + item.status;
-    status.textContent = item.status === "active" ? "Activa" : item.status === "hibernated" ? "Hibernada" : "Fondo";
+    status.textContent = item.status === "active"
+      ? tr("ui.res_active")
+      : item.status === "hibernated"
+        ? tr("ui.res_hibernated")
+        : tr("ui.res_background");
 
     meta.appendChild(name);
     meta.appendChild(status);
@@ -251,7 +352,7 @@ function renderResourceMonitor(event) {
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "dl-action";
-      btn.textContent = "Hibernar";
+      btn.textContent = tr("ui.res_hibernate");
       btn.addEventListener("click", () => sendIpc({ type: "HibernateTab", tab_id: item.tab_id }));
       chip.appendChild(btn);
     }
@@ -286,14 +387,17 @@ function tabDomainInitial(tab) {
 }
 
 function updateSiteIndicator(url) {
+  lastActiveUrl = url || "app://newtab";
+  const isNewtab = lastActiveUrl.toLowerCase() === "app://newtab";
+  document.body.classList.toggle("on-newtab", isNewtab);
   const isSecure = typeof url === "string" && url.startsWith("https://");
   siteIndicator.classList.toggle("secure", isSecure);
   if (isSecure) {
-    siteIndicator.title = "Conexión segura HTTPS";
+    siteIndicator.title = tr("ui.site_secure");
   } else if (url === "app://newtab") {
-    siteIndicator.title = "Nueva pestaña transparente";
+    siteIndicator.title = tr("ui.site_newtab");
   } else {
-    siteIndicator.title = "Sitio web";
+    siteIndicator.title = tr("ui.site_web");
   }
 }
 
@@ -398,7 +502,7 @@ function renderSplitControls(root) {
     resetBtn.type = "button";
     resetBtn.className = "tile-split-reset";
     resetBtn.textContent = "50/50";
-    resetBtn.title = "Centrar división al 50%";
+    resetBtn.title = tr("ui.split_reset_title");
     resetBtn.addEventListener("click", () => {
       slider.value = "50";
       val.textContent = "50%";
@@ -415,6 +519,7 @@ function renderSplitControls(root) {
 }
 
 function updateTileLayout(root, activeId) {
+  lastSplitRoot = root;
   const next = new Set();
   collectTiledIds(root, next);
   tiledTabIds = next.size > 1 ? next : new Set();
@@ -520,7 +625,7 @@ function openTabContextMenu(event, tabId) {
   closePalette();
   contextTabId = tabId;
   const targetTab = currentTabs.find((t) => t.id === tabId);
-  ctxPinTabBtn.textContent = targetTab && targetTab.pinned ? "Desfijar pestaña" : "Fijar pestaña";
+  ctxPinTabBtn.textContent = targetTab && targetTab.pinned ? tr("ui.ctx_unpin") : tr("ui.ctx_pin");
   tabContextMenu.classList.remove("hidden");
 
   const shellRect = chromeShell.getBoundingClientRect();
@@ -761,6 +866,11 @@ function renderTabs(tabs, activeId) {
   currentTabs = Array.isArray(tabs) ? tabs : [];
   activeTabId = activeId;
   tabsEl.innerHTML = "";
+  const pinnedCount = currentTabs.filter((tab) => tab && tab.pinned).length;
+  const regularCount = currentTabs.length - pinnedCount;
+  tabsEl.style.setProperty("--regular-tabs", String(regularCount));
+  tabsEl.style.setProperty("--pinned-tabs", String(pinnedCount));
+  tabsEl.style.setProperty("--tab-gaps", String(Math.max(0, currentTabs.length - 1)));
 
   for (const tab of currentTabs) {
     const isTiled = tiledTabIds.has(tab.id);
@@ -798,14 +908,14 @@ function renderTabs(tabs, activeId) {
 
       const title = document.createElement("span");
       title.className = "tab-title";
-      title.textContent = tab.title || "Nueva pestaña";
+      title.textContent = displayTabTitle(tab);
 
       let audioBtn = null;
       if (tab.is_playing_audio || tab.is_muted) {
         audioBtn = document.createElement("button");
         audioBtn.type = "button";
         audioBtn.className = "tab-audio" + (tab.is_muted ? " muted" : "");
-        audioBtn.title = tab.is_muted ? "Activar sonido" : "Silenciar pestaña";
+        audioBtn.title = tab.is_muted ? tr("ui.tab_unmute") : tr("ui.tab_mute");
         audioBtn.setAttribute("aria-label", audioBtn.title);
         audioBtn.innerHTML = tab.is_muted
           ? `<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 6.2H5l3.2-2.7v9L5 9.8H2.5zM10.5 6l3.5 4M14 6l-3.5 4" /></svg>`
@@ -852,19 +962,19 @@ function renderTabs(tabs, activeId) {
 
 function sourceLabel(source, url) {
   if (typeof url === "string" && url.startsWith("calc:")) {
-    return "Calc";
+    return tr("ui.src_calc");
   }
   switch (source) {
     case "history":
-      return "Hist";
+      return tr("ui.src_hist");
     case "bookmark":
-      return "Marc";
+      return tr("ui.src_mark");
     case "shortcut":
-      return "Dial";
+      return tr("ui.src_dial");
     case "tab":
-      return "Tab";
+      return tr("ui.src_tab");
     default:
-      return "Web";
+      return tr("ui.src_web");
   }
 }
 
@@ -911,6 +1021,23 @@ function closeDownloads() {
   }
 }
 
+function applyShieldStats(event) {
+  lastShieldEvent = event;
+  const active = Boolean(event.global_enabled && event.site_enabled);
+  btnShield.classList.toggle("active", active);
+  const count = Number(event.blocked_count || 0);
+  if (active && count > 0) {
+    shieldBadge.textContent = count > 99 ? "99+" : String(count);
+    shieldBadge.classList.remove("hidden");
+  } else {
+    shieldBadge.classList.add("hidden");
+  }
+  btnShield.title = active
+    ? tr("ui.shield_active_count", { count })
+    : tr("ui.shield_paused");
+  btnShield.setAttribute("aria-label", btnShield.title);
+}
+
 function pulseDownloadsIcon() {
   btnDownloads.classList.remove("pulse");
   void btnDownloads.offsetWidth;
@@ -919,9 +1046,12 @@ function pulseDownloadsIcon() {
 
 function showPermissionBanner(event) {
   activePermission = event;
-  const label = PERMISSION_LABELS[event.kind] || event.kind;
+  const label = permissionLabel(event.kind);
   permIconEl.innerHTML = PERMISSION_ICONS[event.kind] || PERMISSION_ICONS.notifications;
-  permTextEl.textContent = (event.origin || "Este sitio") + " solicita permiso de " + label;
+  permTextEl.textContent = tr("ui.perm_request", {
+    origin: event.origin || tr("ui.this_site"),
+    perm: label
+  });
   permRememberCheckbox.checked = true;
   permissionOverlay.classList.remove("hidden");
 }
@@ -985,20 +1115,21 @@ function buildPaletteItems() {
   for (const calc of calcItems) {
     items.push({
       kind: "calc",
-      badge: "Calc",
+      badge: tr("ui.src_calc"),
       label: calc.title,
       value: calc.url.slice(5)
     });
   }
 
   for (const tab of currentTabs) {
-    const titleMatch = (tab.title || "").toLowerCase().includes(query);
+    const titleText = displayTabTitle(tab);
+    const titleMatch = titleText.toLowerCase().includes(query);
     const urlMatch = (tab.url || "").toLowerCase().includes(query);
     if (!query || titleMatch || urlMatch) {
       items.push({
         kind: "tab",
-        badge: "Tab",
-        label: tab.title || tab.url,
+        badge: tr("ui.src_tab"),
+        label: titleText || tab.url,
         tabId: tab.id
       });
     }
@@ -1033,7 +1164,7 @@ function activatePaletteItem(item) {
     if (navigator.clipboard && navigator.clipboard.writeText) {
       navigator.clipboard.writeText(item.value).catch(() => {});
     }
-    flashStatus("Copiado: " + item.value);
+    flashStatus(tr("ui.copied", { val: item.value }));
     return;
   }
 
@@ -1055,7 +1186,7 @@ function renderPalette() {
   if (!paletteItems.length) {
     const empty = document.createElement("span");
     empty.className = "palette-empty";
-    empty.textContent = "Sin coincidencias. Pulsa Enter para buscar en Google.";
+    empty.textContent = tr("ui.palette_empty");
     paletteResultsEl.appendChild(empty);
     return;
   }
@@ -1085,6 +1216,9 @@ function renderPalette() {
 }
 
 window.__rustyNavReceive = (event) => {
+  if (!event || typeof event !== "object") {
+    return;
+  }
   if (event.type === "TabsUpdated") {
     renderTabs(event.tabs, event.active_id);
   } else if (event.type === "UrlChanged") {
@@ -1143,7 +1277,10 @@ window.__rustyNavReceive = (event) => {
     btnPin.classList.toggle("active", Boolean(event.always_on_top));
   } else if (event.type === "DownloadSecurityWarning") {
     pendingDangerousDownloadId = event.id;
-    dlWarningText.textContent = "¿Ejecutar archivo peligroso (" + (event.name || "ejecutable") + ")?";
+    lastDangerousDownloadName = event.name || "";
+    dlWarningText.textContent = tr("ui.dl_danger_prompt", {
+      name: lastDangerousDownloadName || tr("ui.dl_danger_fallback")
+    });
     dlWarningOverlay.classList.remove("hidden");
   } else if (event.type === "BookmarksUpdated") {
     renderBookmarks(event.items, event.is_current_bookmarked);
@@ -1173,18 +1310,7 @@ window.__rustyNavReceive = (event) => {
   } else if (event.type === "OpenFind") {
     openFind();
   } else if (event.type === "AdblockStatsUpdated") {
-    const active = Boolean(event.global_enabled && event.site_enabled);
-    btnShield.classList.toggle("active", active);
-    const count = Number(event.blocked_count || 0);
-    if (active && count > 0) {
-      shieldBadge.textContent = count > 99 ? "99+" : String(count);
-      shieldBadge.classList.remove("hidden");
-    } else {
-      shieldBadge.classList.add("hidden");
-    }
-    btnShield.title = active
-      ? "Escudo activo · " + count + " bloqueados"
-      : "Escudo pausado";
+    applyShieldStats(event);
   } else if (event.type === "AdblockStateChanged") {
     btnShield.classList.toggle("active", Boolean(event.enabled));
   } else if (event.type === "SessionRestoreAvailable") {
@@ -1194,6 +1320,7 @@ window.__rustyNavReceive = (event) => {
       : tr("ui.restore_many", { count });
     sessionRestoreOverlay.classList.remove("hidden");
   } else if (event.type === "UpdateStatus") {
+    lastUpdateEvent = event;
     const ready = event.state === "ready";
     const isError = event.state === "error" && Boolean(event.error);
     btnUpdatePill.classList.toggle("hidden", !ready);
@@ -1255,13 +1382,39 @@ btnReload.addEventListener("click", () => {
 document.getElementById("btn-min").addEventListener("click", () => sendIpc({ type: "WindowMinimize" }));
 document.getElementById("btn-max").addEventListener("click", () => sendIpc({ type: "WindowMaximize" }));
 document.getElementById("btn-close").addEventListener("click", () => sendIpc({ type: "WindowClose" }));
-document.getElementById("btn-palette").addEventListener("click", openPalette);
+const btnPalette = document.getElementById("btn-palette");
+if (btnPalette) {
+  btnPalette.addEventListener("click", () => {
+    if (moreMenu) moreMenu.classList.add("hidden");
+    openPalette();
+  });
+}
 document.getElementById("btn-palette-close").addEventListener("click", closePalette);
-btnAddons.addEventListener("click", () => sendIpc({ type: "ToggleAddonsPanel" }));
+if (btnMore && moreMenu) {
+  btnMore.addEventListener("click", (event) => {
+    event.stopPropagation();
+    const opening = moreMenu.classList.contains("hidden");
+    moreMenu.classList.toggle("hidden", !opening);
+    btnMore.classList.toggle("active", opening);
+  });
+}
+btnAddons.addEventListener("click", () => {
+  if (moreMenu) {
+    moreMenu.classList.add("hidden");
+    if (btnMore) btnMore.classList.remove("active");
+  }
+  sendIpc({ type: "ToggleAddonsPanel" });
+});
 btnSettings.addEventListener("click", () => sendIpc({ type: "OpenSettings" }));
 btnShield.addEventListener("click", () => sendIpc({ type: "ToggleShieldsPanel" }));
 btnZoomPill.addEventListener("click", () => sendIpc({ type: "ResetZoom" }));
-btnPin.addEventListener("click", () => sendIpc({ type: "ToggleAlwaysOnTop" }));
+btnPin.addEventListener("click", () => {
+  if (moreMenu) {
+    moreMenu.classList.add("hidden");
+    if (btnMore) btnMore.classList.remove("active");
+  }
+  sendIpc({ type: "ToggleAlwaysOnTop" });
+});
 btnMcpPill.addEventListener("click", () => sendIpc({ type: "SetMcpEnabled", enabled: false }));
 btnUpdatePill.addEventListener("click", () => sendIpc({ type: "ApplyUpdateAndRestart" }));
 document.getElementById("btn-dismiss-restore").addEventListener("click", () => {
@@ -1390,6 +1543,10 @@ findInput.addEventListener("keydown", (event) => {
 });
 
 btnOpacity.addEventListener("click", () => {
+  if (moreMenu) {
+    moreMenu.classList.add("hidden");
+    if (btnMore) btnMore.classList.remove("active");
+  }
   opacityIdx = (opacityIdx + 1) % OPACITY_MODES.length;
   applyOpacityMode();
 });
@@ -1504,6 +1661,10 @@ paletteInput.addEventListener("keydown", (event) => {
 });
 
 document.addEventListener("mousedown", (event) => {
+  if (moreMenu && !moreMenu.classList.contains("hidden") && !moreMenu.contains(event.target) && (!btnMore || !btnMore.contains(event.target))) {
+    moreMenu.classList.add("hidden");
+    if (btnMore) btnMore.classList.remove("active");
+  }
   if (contextTabId !== null && !tabContextMenu.contains(event.target)) {
     closeTabContextMenu();
   }
@@ -1521,7 +1682,8 @@ document.addEventListener("mousedown", (event) => {
     currentPanelMode !== "prompt" &&
     !btnAddons.contains(event.target) &&
     !btnShield.contains(event.target) &&
-    !btnDownloads.contains(event.target)
+    !btnDownloads.contains(event.target) &&
+    (!moreMenu || !moreMenu.contains(event.target))
   ) {
     sendIpc({ type: "CloseAddonsPanel" });
   }
@@ -1545,7 +1707,11 @@ document.addEventListener("keydown", (event) => {
       sendIpc({ type: "StopLoading" });
       return;
     }
-    if (resourceOpen) {
+    if (moreMenu && !moreMenu.classList.contains("hidden")) {
+      event.preventDefault();
+      moreMenu.classList.add("hidden");
+      if (btnMore) btnMore.classList.remove("active");
+    } else if (resourceOpen) {
       event.preventDefault();
       closeResourceMonitor();
     } else if (contextTabId !== null) {
@@ -1557,9 +1723,9 @@ document.addEventListener("keydown", (event) => {
     } else if (tilingOpen) {
       event.preventDefault();
       closeTiling();
-    } else if (downloadsOpen) {
+    } else if (currentPanelMode !== "closed" && currentPanelMode !== "prompt") {
       event.preventDefault();
-      closeDownloads();
+      sendIpc({ type: "CloseAddonsPanel" });
     } else if (paletteOpen) {
       event.preventDefault();
       closePalette();

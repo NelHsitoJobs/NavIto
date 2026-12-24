@@ -297,16 +297,16 @@ pub fn parse_settings_json_tolerant(raw: &str) -> BrowserSettings {
 
 pub fn sanitize_settings(mut settings: BrowserSettings) -> BrowserSettings {
     if !settings.glass_opacity.is_finite() {
-        settings.glass_opacity = 0.30;
+        settings.glass_opacity = 0.80;
     }
     settings.glass_opacity = settings.glass_opacity.clamp(0.0, 1.0);
     settings.glass_blur_px = settings.glass_blur_px.min(32);
     settings.tiling_gap_px = settings.tiling_gap_px.min(16);
     if settings.accent_color.trim().is_empty() {
-        settings.accent_color = "#8ab4f8".to_string();
+        settings.accent_color = "#6c5ce7".to_string();
     }
     if settings.surface_color.trim().is_empty() {
-        settings.surface_color = "#14161c".to_string();
+        settings.surface_color = "#151821".to_string();
     }
     settings.file_manager_path = settings
         .file_manager_path

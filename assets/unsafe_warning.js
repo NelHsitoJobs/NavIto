@@ -15,13 +15,24 @@ const descEl = document.getElementById("warn-desc");
 const hostEl = document.getElementById("warn-host");
 const urlEl = document.getElementById("warn-url");
 
-if (kind === "invalid_cert") {
-  titleEl.textContent = "Certificado no verificado";
-  descEl.textContent = "El certificado TLS de este servidor es autofirmado, caducado o no coincide con el dominio. Continúa solo si confías en este equipo.";
-} else {
-  titleEl.textContent = "Conexión no segura (HTTP)";
-  descEl.textContent = "El servidor no respondió por HTTPS y esta página viajaría sin cifrar. Puedes volver o permitir este host bajo tu criterio.";
+function tr(key, vars) {
+  if (typeof window.t === "function") {
+    return window.t(key, vars);
+  }
+  return key;
 }
+
+function renderWarningText() {
+  if (kind === "invalid_cert") {
+    titleEl.textContent = tr("warn.cert_title");
+    descEl.textContent = tr("warn.cert_desc");
+  } else {
+    titleEl.textContent = tr("warn.http_title");
+    descEl.textContent = tr("warn.http_desc");
+  }
+}
+
+renderWarningText();
 
 hostEl.textContent = host;
 urlEl.textContent = targetUrl;
@@ -31,6 +42,30 @@ function sendIpc(payload) {
     window.ipc.postMessage(JSON.stringify(payload));
   }
 }
+
+window.__rustyNavReceive = (event) => {
+  if (event && event.type === "SettingsUpdated" && event.settings) {
+    const accent = event.settings.accent_color || event.settings.theme_accent;
+    if (accent) {
+      document.documentElement.style.setProperty("--accent", accent);
+      const m = /^#?([0-9a-f]{6})$/i.exec(String(accent).trim());
+      if (m) {
+        const n = parseInt(m[1], 16);
+        document.documentElement.style.setProperty(
+          "--accent-rgb",
+          ((n >> 16) & 255) + ", " + ((n >> 8) & 255) + ", " + (n & 255)
+        );
+      }
+    }
+    document.body.classList.toggle("solid-mode", event.settings.transparent_mode === false);
+    if (typeof event.settings.language === "string") {
+      if (window.applyLanguage) {
+        window.applyLanguage(event.settings.language);
+      }
+      renderWarningText();
+    }
+  }
+};
 
 document.getElementById("btn-safe").addEventListener("click", () => {
   if (window.history.length > 1) {

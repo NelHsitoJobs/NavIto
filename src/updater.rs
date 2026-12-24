@@ -187,13 +187,13 @@ pub fn parse_sha256_sums(content: &str) -> HashMap<String, String> {
 }
 
 pub fn compute_file_sha256(path: &Path) -> Result<String, String> {
-    let mut file = File::open(path).map_err(|err| format!("No se pudo abrir archivo: {err}"))?;
+    let mut file = File::open(path).map_err(|err| format!("Failed to open file: {err}"))?;
     let mut hasher = Sha256::new();
     let mut buf = [0_u8; 16 * 1024];
     loop {
         let n = file
             .read(&mut buf)
-            .map_err(|err| format!("Error leyendo archivo: {err}"))?;
+            .map_err(|err| format!("Error reading file: {err}"))?;
         if n == 0 {
             break;
         }
@@ -214,7 +214,7 @@ pub fn verify_file_sha256(path: &Path, expected_hex: &str) -> Result<(), String>
         Ok(())
     } else {
         Err(format!(
-            "Verificación SHA-256 fallida (esperado {expected}, obtenido {actual})"
+            "SHA-256 verification failed (expected {expected}, got {actual})"
         ))
     }
 }
@@ -326,15 +326,15 @@ fn download_to_path(url: &str, dest: &Path) -> Result<u64, String> {
         .get(url)
         .header("User-Agent", USER_AGENT)
         .call()
-        .map_err(|err| format!("Error descargando archivo: {err}"))?;
+        .map_err(|err| format!("Error downloading file: {err}"))?;
     let mut reader = resp.body_mut().as_reader().take(MAX_ASSET_BYTES + 1);
     let mut file =
-        File::create(dest).map_err(|err| format!("No se pudo crear archivo destino: {err}"))?;
-    let written = io::copy(&mut reader, &mut file)
-        .map_err(|err| format!("Error guardando descarga: {err}"))?;
+        File::create(dest).map_err(|err| format!("Failed to create destination file: {err}"))?;
+    let written =
+        io::copy(&mut reader, &mut file).map_err(|err| format!("Error saving download: {err}"))?;
     if written > MAX_ASSET_BYTES {
         let _ = fs::remove_file(dest);
-        return Err("El archivo de actualización excede el tamaño máximo permitido".to_string());
+        return Err("Update archive exceeds maximum allowed size".to_string());
     }
     Ok(written)
 }
@@ -342,7 +342,7 @@ fn download_to_path(url: &str, dest: &Path) -> Result<u64, String> {
 fn run_update_check(proxy: &EventLoopProxy<AppEvent>, auto_download: bool) {
     init_log();
     log_line(&format!(
-        "Iniciando comprobación de actualización (current=v{CURRENT_VERSION}, auto_download={auto_download})"
+        "Starting update check (current=v{CURRENT_VERSION}, auto_download={auto_download})"
     ));
     emit_status(proxy, "checking", None, None, None, None);
 
@@ -356,35 +356,35 @@ fn run_update_check(proxy: &EventLoopProxy<AppEvent>, auto_download: bool) {
     {
         Ok(r) => r,
         Err(err) => {
-            let msg = format!("No se pudo consultar GitHub Releases: {err}");
-            log_line(&format!("ERROR red/HTTP: {msg}"));
+            let msg = format!("Could not reach GitHub Releases: {err}");
+            log_line(&format!("ERROR network/HTTP: {msg}"));
             emit_status(proxy, "error", None, None, Some(msg), None);
             return;
         }
     };
 
     let status_code = resp.status();
-    log_line(&format!("HTTP status recibido: {status_code}"));
+    log_line(&format!("HTTP status received: {status_code}"));
 
     let body_text = match resp.body_mut().read_to_string() {
         Ok(text) => text,
         Err(err) => {
-            let msg = format!("Error leyendo respuesta de GitHub Releases: {err}");
-            log_line(&format!("ERROR lectura cuerpo: {msg}"));
+            let msg = format!("Error reading GitHub Releases response: {err}");
+            log_line(&format!("ERROR read body: {msg}"));
             emit_status(proxy, "error", None, None, Some(msg), None);
             return;
         }
     };
     log_line(&format!(
-        "Respuesta JSON recibida ({} bytes)",
+        "JSON response received ({} bytes)",
         body_text.len()
     ));
 
     let release: GithubRelease = match serde_json::from_str(&body_text) {
         Ok(rel) => rel,
         Err(err) => {
-            let msg = format!("Respuesta inválida de GitHub Releases: {err}");
-            log_line(&format!("ERROR parseo JSON: {msg}"));
+            let msg = format!("Invalid GitHub Releases response: {err}");
+            log_line(&format!("ERROR JSON parse: {msg}"));
             emit_status(proxy, "error", None, None, Some(msg), None);
             return;
         }
@@ -394,44 +394,43 @@ fn run_update_check(proxy: &EventLoopProxy<AppEvent>, auto_download: bool) {
     let notes = normalize_release_notes(release.body);
     let asset_names: Vec<&str> = release.assets.iter().map(|a| a.name.as_str()).collect();
     log_line(&format!(
-        "Release detectada: tag='{latest}', notes_len={}, assets={asset_names:?}",
+        "Release detected: tag='{latest}', notes_len={}, assets={asset_names:?}",
         notes.as_ref().map(String::len).unwrap_or(0)
     ));
 
     let newer = is_newer_version(CURRENT_VERSION, &latest);
     log_line(&format!(
-        "Comparación SemVer: current={:?} vs latest={:?} => newer={newer}",
+        "SemVer check: current={:?} vs latest={:?} => newer={newer}",
         parse_semver(CURRENT_VERSION),
         parse_semver(&latest)
     ));
     if !newer {
-        log_line("Sin actualización nueva; estado=up_to_date");
+        log_line("No newer version found; state=up_to_date");
         emit_status(proxy, "up_to_date", Some(latest), notes, None, None);
         return;
     }
 
     if !auto_download {
-        log_line("Actualización disponible sin descarga automática; estado=available");
+        log_line("Update available without auto-download; state=available");
         emit_status(proxy, "available", Some(latest), notes, None, None);
         return;
     }
 
     let Some(asset) = select_platform_asset(&release.assets) else {
-        let msg = "La release no incluye un paquete compatible para esta plataforma".to_string();
+        let msg = "Release does not include a compatible package for this platform".to_string();
         log_line(&format!("ERROR asset: {msg}"));
         emit_status(proxy, "error", Some(latest), notes, Some(msg), None);
         return;
     };
-    log_line(&format!("Asset seleccionado: {}", asset.name));
+    log_line(&format!("Asset selected: {}", asset.name));
 
     let Some(sums_asset) = select_checksums_asset(&release.assets) else {
-        let msg =
-            "Falta SHA256SUMS.txt en la release; descarga cancelada por seguridad".to_string();
+        let msg = "Missing SHA256SUMS.txt in release; download aborted for security".to_string();
         log_line(&format!("ERROR checksums: {msg}"));
         emit_status(proxy, "error", Some(latest), notes, Some(msg), None);
         return;
     };
-    log_line(&format!("Asset SHA-256 seleccionado: {}", sums_asset.name));
+    log_line(&format!("SHA-256 asset selected: {}", sums_asset.name));
 
     emit_status(
         proxy,
@@ -450,8 +449,8 @@ fn run_update_check(proxy: &EventLoopProxy<AppEvent>, auto_download: bool) {
     {
         Ok(t) => t,
         Err(err) => {
-            let msg = format!("No se pudo descargar SHA256SUMS.txt: {err}");
-            log_line(&format!("ERROR descarga SHA256SUMS: {msg}"));
+            let msg = format!("Failed to download SHA256SUMS.txt: {err}");
+            log_line(&format!("ERROR SHA256SUMS download: {msg}"));
             emit_status(proxy, "error", Some(latest), notes, Some(msg), None);
             return;
         }
@@ -461,8 +460,8 @@ fn run_update_check(proxy: &EventLoopProxy<AppEvent>, auto_download: bool) {
     let asset_key = asset.name.trim().to_ascii_lowercase();
     let Some(expected_hash) = sums.get(&asset_key) else {
         let keys: Vec<&String> = sums.keys().collect();
-        let msg = format!("SHA256SUMS.txt no contiene hash para {}", asset.name);
-        log_line(&format!("ERROR checksum faltante: {msg} (claves={keys:?})"));
+        let msg = format!("SHA256SUMS.txt does not contain hash for {}", asset.name);
+        log_line(&format!("ERROR missing checksum: {msg} (keys={keys:?})"));
         emit_status(proxy, "error", Some(latest), notes, Some(msg), None);
         return;
     };
@@ -488,17 +487,17 @@ fn run_update_check(proxy: &EventLoopProxy<AppEvent>, auto_download: bool) {
             return;
         }
     };
-    log_line(&format!("Paquete descargado ({written} bytes)"));
+    log_line(&format!("Package downloaded ({written} bytes)"));
 
     if let Err(err) = verify_file_sha256(&dest, expected_hash) {
         let _ = fs::remove_file(&dest);
-        log_line(&format!("ERROR verificación SHA-256: {err}"));
+        log_line(&format!("ERROR SHA-256 verification: {err}"));
         emit_status(proxy, "error", Some(latest), notes, Some(err), None);
         return;
     }
 
     log_line(&format!(
-        "SHA-256 verificado correctamente; actualización lista en {}",
+        "SHA-256 verified successfully; update ready at {}",
         dest.display()
     ));
     emit_status(proxy, "ready", Some(latest), notes, None, Some(dest));
@@ -586,16 +585,10 @@ fn is_dir_writable(dir: &Path) -> bool {
 
 pub fn apply_staged_update_and_restart(staged_path: &Path) -> Result<bool, String> {
     init_log();
-    log_line(&format!(
-        "Aplicando actualización desde {}",
-        staged_path.display()
-    ));
+    log_line(&format!("Applying update from {}", staged_path.display()));
     if !staged_path.exists() {
-        let msg = format!(
-            "No se encontró el archivo de actualización: {}",
-            staged_path.display()
-        );
-        log_line(&format!("ERROR reemplazo: {msg}"));
+        let msg = format!("Update file not found: {}", staged_path.display());
+        log_line(&format!("ERROR apply: {msg}"));
         return Err(msg);
     }
     let ext = staged_path
@@ -608,10 +601,10 @@ pub fn apply_staged_update_and_restart(staged_path: &Path) -> Result<bool, Strin
     {
         if ext == "zip" {
             let current_exe = std::env::current_exe()
-                .map_err(|err| format!("No se pudo obtener ruta actual: {err}"))?;
+                .map_err(|err| format!("Could not resolve current executable path: {err}"))?;
             let exe_dir = current_exe
                 .parent()
-                .ok_or_else(|| "No se pudo resolver directorio del ejecutable".to_string())?;
+                .ok_or_else(|| "Could not resolve executable directory".to_string())?;
             return apply_zip_inplace(staged_path, &current_exe, exe_dir);
         }
         if ext == "exe" {
@@ -626,31 +619,31 @@ pub fn apply_staged_update_and_restart(staged_path: &Path) -> Result<bool, Strin
     {
         if ext == "zip" {
             let current_exe = std::env::current_exe()
-                .map_err(|err| format!("No se pudo obtener ruta actual: {err}"))?;
+                .map_err(|err| format!("Could not resolve current executable path: {err}"))?;
             let exe_dir = current_exe
                 .parent()
-                .ok_or_else(|| "No se pudo resolver directorio del ejecutable".to_string())?;
+                .ok_or_else(|| "Could not resolve executable directory".to_string())?;
             if is_dir_writable(exe_dir) {
                 return apply_zip_inplace(staged_path, &current_exe, exe_dir);
             }
-            return Err("Permisos insuficientes para reemplazar el binario actual".to_string());
+            return Err("Insufficient permissions to replace current binary".to_string());
         }
     }
 
     Err(format!(
-        "Formato de actualización no soportado: {}",
+        "Unsupported update format: {}",
         staged_path.display()
     ))
 }
 
 fn extract_binary_from_zip(zip_path: &Path, dest_path: &Path) -> Result<(), String> {
-    let file = File::open(zip_path).map_err(|err| format!("No se pudo abrir ZIP: {err}"))?;
-    let mut archive = zip::ZipArchive::new(file).map_err(|err| format!("ZIP inválido: {err}"))?;
+    let file = File::open(zip_path).map_err(|err| format!("Could not open ZIP: {err}"))?;
+    let mut archive = zip::ZipArchive::new(file).map_err(|err| format!("Invalid ZIP: {err}"))?;
 
     for i in 0..archive.len() {
         let mut entry = archive
             .by_index(i)
-            .map_err(|err| format!("Error leyendo entrada ZIP: {err}"))?;
+            .map_err(|err| format!("Error reading ZIP entry: {err}"))?;
         if entry.is_dir() {
             continue;
         }
@@ -669,19 +662,19 @@ fn extract_binary_from_zip(zip_path: &Path, dest_path: &Path) -> Result<(), Stri
                 let _ = fs::create_dir_all(parent);
             }
             let mut out = File::create(dest_path)
-                .map_err(|err| format!("No se pudo escribir binario nuevo: {err}"))?;
+                .map_err(|err| format!("Could not write new binary: {err}"))?;
             io::copy(&mut entry, &mut out)
-                .map_err(|err| format!("Error extrayendo binario: {err}"))?;
+                .map_err(|err| format!("Error extracting binary: {err}"))?;
             return Ok(());
         }
     }
 
     let expected = if cfg!(target_os = "windows") {
-        "un archivo .exe"
+        "an .exe file"
     } else {
-        "el binario navito"
+        "the navito binary"
     };
-    Err(format!("El ZIP no contiene {expected}"))
+    Err(format!("ZIP archive does not contain {expected}"))
 }
 
 fn apply_zip_inplace(zip_path: &Path, current_exe: &Path, exe_dir: &Path) -> Result<bool, String> {
@@ -713,12 +706,12 @@ fn apply_zip_inplace(zip_path: &Path, current_exe: &Path, exe_dir: &Path) -> Res
         if err.kind() == io::ErrorKind::PermissionDenied {
             return apply_zip_elevated_windows(zip_path, current_exe, exe_dir);
         }
-        return Err(format!("No se pudo respaldar ejecutable actual: {err}"));
+        return Err(format!("Could not back up current executable: {err}"));
     }
     if let Err(err) = fs::rename(&new_exe, current_exe) {
         let _ = fs::rename(&old_exe, current_exe);
         let _ = fs::remove_file(&new_exe);
-        return Err(format!("No se pudo activar el nuevo binario: {err}"));
+        return Err(format!("Could not activate new binary: {err}"));
     }
 
     let _ = fs::remove_file(zip_path);
@@ -747,7 +740,7 @@ fn spawn_delayed_relaunch(exe_path: &Path) -> Result<(), String> {
         .raw_arg(cmd_arg)
         .creation_flags(CREATE_NO_WINDOW)
         .spawn()
-        .map_err(|err| format!("No se pudo programar el reinicio de NavIto: {err}"))?;
+        .map_err(|err| format!("Could not schedule NavIto restart: {err}"))?;
     Ok(())
 }
 
@@ -756,7 +749,7 @@ fn spawn_delayed_relaunch(exe_path: &Path) -> Result<(), String> {
     Command::new(exe_path)
         .arg(POST_UPDATE_WAIT_ARG)
         .spawn()
-        .map_err(|err| format!("No se pudo reiniciar NavIto: {err}"))?;
+        .map_err(|err| format!("Could not restart NavIto: {err}"))?;
     Ok(())
 }
 
@@ -798,7 +791,7 @@ fn shell_execute_runas(file: &str, params: &str) -> Result<(), String> {
         Ok(())
     } else {
         Err(format!(
-            "No se concedieron permisos de administrador para actualizar (código {res})"
+            "Administrator permission denied for update (code {res})"
         ))
     }
 }

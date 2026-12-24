@@ -157,10 +157,23 @@ function renderList() {
 }
 
 window.__rustyNavReceive = (event) => {
+  if (!event || typeof event !== "object") {
+    return;
+  }
   if (event.type === "SettingsUpdated" && event.settings) {
-    if (event.settings.accent_color) {
-      document.documentElement.style.setProperty("--accent", event.settings.accent_color);
+    const accent = event.settings.accent_color || event.settings.theme_accent;
+    if (accent) {
+      document.documentElement.style.setProperty("--accent", accent);
+      const m = /^#?([0-9a-f]{6})$/i.exec(String(accent).trim());
+      if (m) {
+        const n = parseInt(m[1], 16);
+        document.documentElement.style.setProperty(
+          "--accent-rgb",
+          ((n >> 16) & 255) + ", " + ((n >> 8) & 255) + ", " + (n & 255)
+        );
+      }
     }
+    document.body.classList.toggle("solid-mode", event.settings.transparent_mode === false);
     if (typeof event.settings.language === "string" && window.applyLanguage) {
       window.applyLanguage(event.settings.language);
       document.title = tr("dl.page_title");

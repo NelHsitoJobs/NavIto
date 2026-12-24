@@ -241,7 +241,7 @@ impl Storage {
             if let Err(err) = self.conn.execute(&sql, []) {
                 let msg = err.to_string().to_ascii_lowercase();
                 if !msg.contains("duplicate column") {
-                    eprintln!("[NavIto] Migración SQLite aviso ({col}): {err}");
+                    eprintln!("[NavIto] SQLite migration warning ({col}): {err}");
                 }
             }
         }

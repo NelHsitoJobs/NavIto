@@ -39,11 +39,11 @@ const BANG_LABELS = {
 };
 
 const INLINE_ICONS = {
-  youtube: `<svg viewBox="0 0 24 24" width="28" height="28" aria-hidden="true">
+  youtube: `<svg viewBox="0 0 24 24" width="19" height="19" aria-hidden="true">
     <rect x="2" y="5" width="20" height="14" rx="4.2" fill="#FF0033" />
     <path d="M10 9.1l5.4 2.9-5.4 2.9z" fill="#FFFFFF" />
   </svg>`,
-  gemini: `<svg viewBox="0 0 24 24" width="26" height="26" aria-hidden="true">
+  gemini: `<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
     <defs>
       <linearGradient id="gem-grad" x1="0" y1="0" x2="1" y2="1">
         <stop offset="0%" stop-color="#4F8CFF" />
@@ -53,7 +53,7 @@ const INLINE_ICONS = {
     </defs>
     <path d="M12 2.5C12.7 7.6 16.4 11.3 21.5 12C16.4 12.7 12.7 16.4 12 21.5C11.3 16.4 7.6 12.7 2.5 12C7.6 11.3 11.3 7.6 12 2.5Z" fill="url(#gem-grad)" />
   </svg>`,
-  gmail: `<svg viewBox="0 0 24 24" width="26" height="26" aria-hidden="true">
+  gmail: `<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
     <rect x="2.5" y="5" width="19" height="14" rx="2.5" fill="#FFFFFF" />
     <path d="M2.5 7.5V17a2 2 0 0 0 2 2H6V11.2L12 15.6L18 11.2V19h1.5a2 2 0 0 0 2-2V7.5L12 14.3z" fill="#EA4335" />
     <path d="M2.5 7.5A2.5 2.5 0 0 1 5 5h.5L12 9.8L18.5 5H19a2.5 2.5 0 0 1 2.5 2.5L12 14.3z" fill="#C5221F" />
@@ -61,7 +61,7 @@ const INLINE_ICONS = {
     <path d="M21.5 7.5V17a2 2 0 0 1-2 2H18V10.8z" fill="#34A853" />
     <path d="M18 10.8L21.5 7.5V6.6L18 9.2z" fill="#FBBC04" />
   </svg>`,
-  telegram: `<svg viewBox="0 0 24 24" width="26" height="26" aria-hidden="true">
+  telegram: `<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
     <circle cx="12" cy="12" r="10" fill="#2AABEE" />
     <path d="M16.9 7.8L14.9 16.9C14.7 17.6 14.3 17.8 13.7 17.4L10.7 15.2L9.2 16.6C9 16.8 8.9 16.9 8.5 16.9L8.7 13.9L14.3 8.8C14.5 8.6 14.2 8.5 13.9 8.7L7.1 13L4.2 12.1C3.6 11.9 3.6 11.5 4.3 11.2L15.9 6.7C16.4 6.5 17 6.9 16.9 7.8Z" fill="#FFFFFF" />
   </svg>`
@@ -92,25 +92,51 @@ function syncContrastFromStorage() {
   }
 }
 
+function hexToRgbTriplet(hex) {
+  const match = /^#?([0-9a-f]{6})$/i.exec(String(hex || "").trim());
+  if (!match) {
+    return null;
+  }
+  const num = parseInt(match[1], 16);
+  return ((num >> 16) & 255) + ", " + ((num >> 8) & 255) + ", " + (num & 255);
+}
+
+function applyAccentToken(hex) {
+  if (!hex) return;
+  document.documentElement.style.setProperty("--accent", hex);
+  const rgb = hexToRgbTriplet(hex);
+  if (rgb) {
+    document.documentElement.style.setProperty("--accent-rgb", rgb);
+  }
+}
+
 function applyNewtabSettings(settings) {
-  if (!settings) {
+  if (!settings || typeof settings !== "object") {
     return;
   }
   const lang = settings.language === "es" ? "es" : "en";
   if (window.applyLanguage) {
     window.applyLanguage(lang);
+    document.title = tr("nt.title");
+  }
+  if (shortcutsState.length) {
+    renderShortcuts(shortcutsState);
   }
   const root = document.documentElement;
-  const opacity = typeof settings.glass_opacity === "number" ? settings.glass_opacity : 0.3;
-  const blur = typeof settings.glass_blur_px === "number" ? settings.glass_blur_px : 14;
-  root.style.setProperty("--glass-opacity", String(opacity));
+  const rawOpacity = typeof settings.glass_opacity === "number" && Number.isFinite(settings.glass_opacity)
+    ? settings.glass_opacity
+    : 0.80;
+  const veilOpacity = Math.min(0.65, Math.max(0.08, rawOpacity > 0.7 ? rawOpacity * 0.42 : rawOpacity));
+  const frostedOpacity = Math.min(0.95, Math.max(0.76, rawOpacity));
+  const blur = typeof settings.glass_blur_px === "number" && Number.isFinite(settings.glass_blur_px)
+    ? Math.max(0, Math.min(32, settings.glass_blur_px))
+    : 20;
+  root.style.setProperty("--veil-opacity", veilOpacity.toFixed(2));
+  root.style.setProperty("--glass-opacity", frostedOpacity.toFixed(2));
   root.style.setProperty("--glass-blur", blur + "px");
-  if (settings.theme_accent || settings.accent_color) {
-    root.style.setProperty("--accent", settings.theme_accent || settings.accent_color);
-  }
-  if (settings.surface_color) {
-    root.style.setProperty("--surface", settings.surface_color);
-  }
+  applyAccentToken(settings.theme_accent || settings.accent_color || "#6c5ce7");
+  document.body.classList.toggle("solid-mode", settings.transparent_mode === false);
+  const opacity = veilOpacity;
   if (settings.onboarding_completed === false) {
     obDraft = {
       language: lang,
@@ -137,15 +163,25 @@ function applyNewtabSettings(settings) {
   const mode = settings.newtab_bg_type;
   const value = (settings.newtab_bg_value || "").trim();
 
-  if (mode === "transparent") {
-    bgTintLayerEl.style.setProperty("--veil-bg", "rgba(14, 16, 22, " + opacity + ")");
-    document.body.style.setProperty("--veil-bg", "rgba(14, 16, 22, " + opacity + ")");
+  if (settings.transparent_mode === false) {
+    const solidBg = mode === "gradient"
+      ? (value || "linear-gradient(135deg, #11131c, #1c1936)")
+      : (mode === "solid" && value ? value : "#11131c");
+    document.body.classList.remove("bg-transparent-mode");
+    document.body.classList.add("bg-solid-mode");
+    document.body.style.setProperty("--solid-bg", solidBg);
+    bgTintLayerEl.style.setProperty("--solid-bg", solidBg);
+    document.body.style.background = solidBg;
+    bgTintLayerEl.style.background = solidBg;
+  } else if (mode === "transparent") {
+    bgTintLayerEl.style.setProperty("--veil-bg", "rgba(14, 17, 26, " + opacity + ")");
+    document.body.style.setProperty("--veil-bg", "rgba(14, 17, 26, " + opacity + ")");
   } else if (mode === "acrylic") {
     document.body.classList.add("bg-acrylic-mode");
-    bgTintLayerEl.style.setProperty("--veil-bg", "rgba(14, 16, 22, " + opacity + ")");
-    document.body.style.setProperty("--veil-bg", "rgba(14, 16, 22, " + opacity + ")");
+    bgTintLayerEl.style.removeProperty("--veil-bg");
+    document.body.style.removeProperty("--veil-bg");
   } else if (mode === "solid") {
-    const solidBg = value || settings.surface_color || "#14161c";
+    const solidBg = value || "#11131c";
     document.body.classList.remove("bg-transparent-mode");
     document.body.classList.add("bg-solid-mode");
     document.body.style.setProperty("--solid-bg", solidBg);
@@ -163,13 +199,13 @@ function applyNewtabSettings(settings) {
   } else if (mode === "image" && value) {
     bgImageEl.src = "/custom-bg?t=" + Date.now();
     bgImageEl.classList.remove("hidden");
-    bgTintLayerEl.style.setProperty("--veil-bg", "rgba(14, 16, 22, " + (opacity * 0.65) + ")");
-    document.body.style.setProperty("--veil-bg", "rgba(14, 16, 22, " + (opacity * 0.65) + ")");
+    bgTintLayerEl.style.setProperty("--veil-bg", "rgba(14, 17, 26, " + (opacity * 0.65) + ")");
+    document.body.style.setProperty("--veil-bg", "rgba(14, 17, 26, " + (opacity * 0.65) + ")");
   } else if (mode === "video" && value) {
     bgVideoEl.src = "/custom-bg?t=" + Date.now();
     bgVideoEl.classList.remove("hidden");
-    bgTintLayerEl.style.setProperty("--veil-bg", "rgba(14, 16, 22, " + (opacity * 0.65) + ")");
-    document.body.style.setProperty("--veil-bg", "rgba(14, 16, 22, " + (opacity * 0.65) + ")");
+    bgTintLayerEl.style.setProperty("--veil-bg", "rgba(14, 17, 26, " + (opacity * 0.65) + ")");
+    document.body.style.setProperty("--veil-bg", "rgba(14, 17, 26, " + (opacity * 0.65) + ")");
     if (document.visibilityState === "visible") {
       bgVideoEl.play().catch(() => {});
     }
@@ -206,19 +242,26 @@ function detectIconKey(item) {
   return "";
 }
 
+function tr(key, vars) {
+  if (typeof window.t === "function") {
+    return window.t(key, vars);
+  }
+  return key;
+}
+
 function sourceLabel(source, url) {
   if (typeof url === "string" && url.startsWith("calc:")) {
-    return "Cálculo";
+    return tr("nt.src_calc");
   }
   switch (source) {
     case "history":
-      return "Historial";
+      return tr("nt.src_hist");
     case "bookmark":
-      return "Marcador";
+      return tr("nt.src_mark");
     case "shortcut":
-      return "Acceso";
+      return tr("nt.src_dial");
     default:
-      return "Web";
+      return tr("nt.src_web");
   }
 }
 
@@ -251,8 +294,8 @@ function renderShortcuts(items) {
     const editBtn = document.createElement("button");
     editBtn.type = "button";
     editBtn.className = "shortcut-edit";
-    editBtn.title = "Editar acceso";
-    editBtn.setAttribute("aria-label", "Editar acceso");
+    editBtn.title = tr("nt.edit_sc_title");
+    editBtn.setAttribute("aria-label", tr("nt.edit_sc_title"));
     editBtn.innerHTML = `<svg viewBox="0 0 16 16" width="10" height="10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M11.2 2.8l2 2L5.5 12.5H3.5v-2z" /></svg>`;
     editBtn.addEventListener("click", (event) => {
       event.stopPropagation();
@@ -262,7 +305,8 @@ function renderShortcuts(items) {
     const removeBtn = document.createElement("button");
     removeBtn.type = "button";
     removeBtn.className = "shortcut-remove";
-    removeBtn.title = "Eliminar acceso";
+    removeBtn.title = tr("nt.remove_sc_title");
+    removeBtn.setAttribute("aria-label", tr("nt.remove_sc_title"));
     removeBtn.textContent = "×";
     removeBtn.addEventListener("click", (event) => {
       event.stopPropagation();
@@ -283,16 +327,17 @@ function renderShortcuts(items) {
   const addBtn = document.createElement("button");
   addBtn.type = "button";
   addBtn.className = "glass shortcut add-shortcut";
-  addBtn.title = "Añadir acceso directo";
+  addBtn.title = tr("nt.add_sc_title");
+  addBtn.setAttribute("aria-label", tr("nt.add_sc_title"));
   addBtn.addEventListener("click", () => openShortcutModal(null));
 
   const addBadge = document.createElement("span");
   addBadge.className = "shortcut-badge";
-  addBadge.innerHTML = `<svg viewBox="0 0 20 20" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M10 4v12M4 10h12" /></svg>`;
+  addBadge.innerHTML = `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>`;
 
   const addTitle = document.createElement("span");
   addTitle.className = "shortcut-title";
-  addTitle.textContent = "Añadir";
+  addTitle.textContent = tr("nt.add_shortcut");
 
   addBtn.appendChild(addBadge);
   addBtn.appendChild(addTitle);
@@ -310,7 +355,7 @@ function activateResult(item, targetToast) {
       navigator.clipboard.writeText(val).catch(() => {});
     }
     if (targetToast) {
-      targetToast.textContent = "Copiado: " + val;
+      targetToast.textContent = tr("ui.copied", { val });
       targetToast.classList.remove("hidden");
       setTimeout(() => targetToast.classList.add("hidden"), 1100);
     }
@@ -325,7 +370,7 @@ function renderResultRows(container, items, selectedIdx, toastEl) {
     if (container === paletteList) {
       const empty = document.createElement("li");
       empty.className = "palette-empty";
-      empty.textContent = "Sin resultados. Pulsa Enter para buscar en Google.";
+      empty.textContent = tr("nt.palette_empty");
       container.appendChild(empty);
     } else {
       container.classList.add("hidden");
@@ -372,12 +417,12 @@ function openShortcutModal(existing) {
   const heading = shortcutModal.querySelector("h2");
   if (existing && existing.id) {
     editingShortcutId = existing.id;
-    heading.textContent = "Editar acceso directo";
+    heading.textContent = tr("nt.edit_shortcut");
     shortcutTitleInput.value = existing.title || "";
     shortcutUrlInput.value = existing.url || "";
   } else {
     editingShortcutId = null;
-    heading.textContent = "Nuevo acceso directo";
+    heading.textContent = tr("nt.new_shortcut");
     shortcutTitleInput.value = "";
     shortcutUrlInput.value = "";
   }
@@ -469,7 +514,6 @@ searchForm.addEventListener("submit", (event) => {
   }
 });
 
-document.getElementById("btn-open-palette").addEventListener("click", openPaletteModal);
 document.getElementById("btn-palette-esc").addEventListener("click", closePaletteModal);
 document.getElementById("btn-shortcut-cancel").addEventListener("click", closeShortcutModal);
 
@@ -583,7 +627,8 @@ sendIpc({ type: "GetShortcuts" });
 sendIpc({ type: "GetSettings" });
 
 function syncOnboardingUi() {
-  document.documentElement.style.setProperty("--accent", obDraft.theme_accent);
+  applyAccentToken(obDraft.theme_accent);
+  document.body.classList.toggle("solid-mode", !obDraft.transparent_mode);
   document.body.classList.toggle("bg-solid-mode", !obDraft.transparent_mode);
   document.body.classList.toggle("bg-transparent-mode", obDraft.transparent_mode);
   document.querySelectorAll(".ob-step").forEach((el) => {
@@ -626,6 +671,10 @@ document.querySelectorAll("[data-lang]").forEach((btn) => {
     obDraft.language = btn.dataset.lang === "es" ? "es" : "en";
     if (window.applyLanguage) {
       window.applyLanguage(obDraft.language);
+      document.title = tr("nt.title");
+    }
+    if (shortcutsState.length) {
+      renderShortcuts(shortcutsState);
     }
     syncOnboardingUi();
   });

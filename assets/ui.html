@@ -4,14 +4,20 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>NavIto UI</title>
+  <link rel="stylesheet" href="/tokens.css" />
   <link rel="stylesheet" href="/ui.css" />
 </head>
 <body class="layout-top">
   <header id="chrome-shell" class="chrome-shell opacity-translucent">
     <div id="tab-bar" class="tab-bar">
+      <div class="navito-brand-dot" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <polygon points="3 11 22 2 13 21 11 13 3 11"></polygon>
+        </svg>
+      </div>
       <div id="tabs" class="tabs"></div>
       <button id="btn-new-tab" class="icon-btn new-tab-btn" type="button" title="New Tab (Ctrl+T)" aria-label="New Tab" data-i18n-title="ui.new_tab_title">
-        <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+        <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
           <path d="M8 3v10M3 8h10" />
         </svg>
       </button>
@@ -41,17 +47,17 @@
     <div class="toolbar">
       <div class="nav-controls">
         <button id="btn-back" class="icon-btn" type="button" title="Back" aria-label="Back" data-i18n-title="ui.back">
-          <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+          <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
             <path d="M10 3L5 8l5 5M5.5 8H13" />
           </svg>
         </button>
         <button id="btn-forward" class="icon-btn" type="button" title="Forward" aria-label="Forward" data-i18n-title="ui.forward">
-          <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+          <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
             <path d="M6 3l5 5-5 5M10.5 8H3" />
           </svg>
         </button>
         <button id="btn-reload" class="icon-btn" type="button" title="Reload (F5 / Ctrl+R)" aria-label="Reload" data-i18n-title="ui.reload">
-          <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+          <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
             <path d="M13 8a5 5 0 1 1-1.46-3.54L13 6" />
             <path d="M13 2.5V6H9.5" />
           </svg>
@@ -73,7 +79,7 @@
             type="text"
             autocomplete="off"
             spellcheck="false"
-            placeholder="Search Google, type a URL, or bang (!g, !yt, !gh, !w, !tg, !ddg)"
+            placeholder="Search or enter address..."
             data-i18n-placeholder="ui.omnibox_ph"
           />
           <button id="btn-zoom-pill" class="zoom-pill hidden" type="button" title="Reset zoom (Ctrl+0)" data-i18n-title="ui.zoom_reset">100%</button>
@@ -82,52 +88,74 @@
               <path d="M8 2.2l1.75 3.6 4 .58-2.9 2.82.68 3.98L8 11.3l-3.53 1.88.68-3.98-2.9-2.82 4-.58z" />
             </svg>
           </button>
-          <button id="btn-shield" class="shield-btn active" type="button" title="Adblock shield" aria-label="Adblock shield" data-i18n-title="ui.shield">
-            <svg viewBox="0 0 18 18" width="14" height="14" fill="currentColor" fill-opacity="0.22" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round">
-              <path d="M9 1.8L3.2 4.1v4.4c0 3.7 2.4 6.8 5.8 7.8 3.4-1 5.8-4.1 5.8-7.8V4.1L9 1.8z" />
-            </svg>
-            <span id="shield-badge" class="shield-badge hidden">0</span>
-          </button>
-          <button id="btn-palette" class="kbd-trigger" type="button" title="Command palette (Ctrl+K)" data-i18n-title="ui.palette_title">Ctrl+K</button>
         </form>
       </div>
 
       <div class="right-controls">
-        <button id="btn-pin" class="icon-btn pin-btn" type="button" title="Always on top (Ctrl+Shift+P)" aria-label="Always on top" data-i18n-title="ui.pin">
-          <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M9.5 2.5l4 4-1.8 1.2-2.2 2.2.3 2.1-1.3 1.3-2.6-2.6L2.5 14l3.3-3.4-2.6-2.6 1.3-1.3 2.1.3 2.2-2.2z" />
+        <button id="btn-shield" class="icon-btn shield-btn active" type="button" title="Adblock shield" aria-label="Adblock shield" data-i18n-title="ui.shield">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
           </svg>
-        </button>
-        <button id="btn-tiling" class="icon-btn tiling-btn" type="button" title="Tiling" aria-label="Tiling" data-i18n-title="ui.tiling">
-          <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round">
-            <rect x="2" y="2.5" width="12" height="11" rx="1.6" />
-            <path d="M8 2.5v11M8 8h6" />
-          </svg>
+          <span id="shield-badge" class="shield-badge hidden">0</span>
         </button>
         <button id="btn-downloads" class="icon-btn downloads-btn" type="button" title="Downloads" aria-label="Downloads" data-i18n-title="ui.downloads">
-          <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M8 2.5v7.5M5 7.5L8 10.5l3-3M3 13h10" />
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+            <polyline points="7 10 12 15 17 10" />
+            <line x1="12" y1="15" x2="12" y2="3" />
           </svg>
           <span id="downloads-dot" class="downloads-dot hidden"></span>
         </button>
-        <button id="btn-addons" class="icon-btn addons-btn" type="button" title="Stores and addons" aria-label="Stores and addons" data-i18n-title="ui.addons">
-          <svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M11.5 3.5a2 2 0 1 1 2 2H16a1 1 0 0 1 1 1v3a2 2 0 1 0 0 4v2.5a1 1 0 0 1-1 1h-3a2 2 0 1 0-4 0H6a1 1 0 0 1-1-1v-2.5a2 2 0 1 1 0-4V6.5a1 1 0 0 1 1-1h2.5a2 2 0 0 1 3-2z" />
-          </svg>
-        </button>
-        <button id="btn-opacity" class="icon-btn opacity-btn" type="button" title="Cycle toolbar opacity" aria-label="Cycle toolbar opacity" data-i18n-title="ui.opacity">
-          <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M8 2.2C6 5.2 4 7.4 4 9.7a4 4 0 0 0 8 0c0-2.3-2-4.5-4-7.5z" />
-            <path d="M8 13.7V2.2" opacity="0.45" />
+        <button id="btn-tiling" class="icon-btn tiling-btn" type="button" title="Tiling" aria-label="Tiling" data-i18n-title="ui.tiling">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round">
+            <rect x="3" y="3" width="8" height="8" rx="1.5" />
+            <rect x="13" y="3" width="8" height="18" rx="1.5" />
+            <rect x="3" y="13" width="8" height="8" rx="1.5" />
           </svg>
         </button>
         <button id="btn-settings" class="icon-btn settings-btn" type="button" title="Settings" aria-label="Settings" data-i18n-title="ui.settings">
-          <svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-            <circle cx="10" cy="10" r="2.6" />
-            <path d="M10 2.6v1.9M10 15.5v1.9M2.6 10h1.9M15.5 10h1.9M4.7 4.7l1.4 1.4M13.9 13.9l1.4 1.4M15.3 4.7l-1.4 1.4M6.1 13.9l-1.4 1.4" />
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="4" y1="21" x2="4" y2="14" /><line x1="4" y1="10" x2="4" y2="3" />
+            <line x1="12" y1="21" x2="12" y2="12" /><line x1="12" y1="8" x2="12" y2="3" />
+            <line x1="20" y1="21" x2="20" y2="16" /><line x1="20" y1="12" x2="20" y2="3" />
+            <line x1="1" y1="14" x2="7" y2="14" /><line x1="9" y1="8" x2="15" y2="8" /><line x1="17" y1="16" x2="23" y2="16" />
+          </svg>
+        </button>
+        <button id="btn-more" class="icon-btn more-btn" type="button" title="More actions" aria-label="More actions" data-i18n-title="ui.more_actions">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+            <circle cx="12" cy="5" r="1" /><circle cx="12" cy="12" r="1" /><circle cx="12" cy="19" r="1" />
           </svg>
         </button>
       </div>
+    </div>
+
+    <div id="more-menu" class="more-menu hidden" role="menu" aria-label="More actions">
+      <button id="btn-addons" class="more-item addons-btn" type="button" title="Stores and addons" aria-label="Stores and addons" data-i18n-title="ui.addons">
+        <svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M11.5 3.5a2 2 0 1 1 2 2H16a1 1 0 0 1 1 1v3a2 2 0 1 0 0 4v2.5a1 1 0 0 1-1 1h-3a2 2 0 1 0-4 0H6a1 1 0 0 1-1-1v-2.5a2 2 0 1 1 0-4V6.5a1 1 0 0 1 1-1h2.5a2 2 0 0 1 3-2z" />
+        </svg>
+        <span data-i18n="ui.addons">Stores and addons</span>
+      </button>
+      <button id="btn-pin" class="more-item pin-btn" type="button" title="Always on top (Ctrl+Shift+P)" aria-label="Always on top" data-i18n-title="ui.pin">
+        <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M9.5 2.5l4 4-1.8 1.2-2.2 2.2.3 2.1-1.3 1.3-2.6-2.6L2.5 14l3.3-3.4-2.6-2.6 1.3-1.3 2.1.3 2.2-2.2z" />
+        </svg>
+        <span data-i18n="ui.pin">Always on top (Ctrl+Shift+P)</span>
+      </button>
+      <button id="btn-opacity" class="more-item opacity-btn" type="button" title="Cycle toolbar opacity" aria-label="Cycle toolbar opacity" data-i18n-title="ui.opacity">
+        <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M8 2.2C6 5.2 4 7.4 4 9.7a4 4 0 0 0 8 0c0-2.3-2-4.5-4-7.5z" />
+          <path d="M8 13.7V2.2" opacity="0.45" />
+        </svg>
+        <span data-i18n="ui.opacity">Cycle toolbar opacity</span>
+      </button>
+      <button id="btn-palette" class="more-item" type="button" title="Command palette (Ctrl+K)" data-i18n-title="ui.palette_title">
+        <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
+          <circle cx="7" cy="7" r="4.5" />
+          <path d="M10.5 10.5L13.5 13.5" />
+        </svg>
+        <span data-i18n="ui.palette_title">Command palette (Ctrl+K)</span>
+      </button>
     </div>
 
     <div id="bookmarks-bar" class="bookmarks-bar hidden" aria-label="Bookmarks bar"></div>

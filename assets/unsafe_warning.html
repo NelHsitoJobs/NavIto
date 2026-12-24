@@ -1,9 +1,10 @@
 <!DOCTYPE html>
-<html lang="es">
+<html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Advertencia de seguridad — NavIto</title>
+  <title data-i18n="warn.page_title">Security Warning — NavIto</title>
+  <link rel="stylesheet" href="/tokens.css" />
   <link rel="stylesheet" href="/unsafe_warning.css" />
 </head>
 <body>
@@ -15,26 +16,27 @@
       </svg>
     </div>
 
-    <h1 id="warn-title">Conexión no segura</h1>
-    <p id="warn-desc" class="warn-desc">Este servidor no utiliza una conexión cifrada verificada.</p>
+    <h1 id="warn-title" data-i18n="warn.title">Not secure</h1>
+    <p id="warn-desc" class="warn-desc" data-i18n="warn.desc">This server is not using a verified encrypted connection.</p>
 
     <div class="detail-box">
       <div class="detail-row">
-        <span class="detail-label">Servidor</span>
+        <span class="detail-label" data-i18n="warn.server">Server</span>
         <strong id="warn-host" class="detail-host">—</strong>
       </div>
       <div class="detail-row">
-        <span class="detail-label">Destino exacto</span>
+        <span class="detail-label" data-i18n="warn.target">Target URL</span>
         <code id="warn-url" class="detail-url">—</code>
       </div>
     </div>
 
     <div class="actions">
-      <button id="btn-safe" class="btn primary" type="button">Volver a lugar seguro</button>
-      <button id="btn-once" class="btn secondary" type="button">Entrar solo esta vez</button>
-      <button id="btn-trust" class="btn subtle" type="button">Confiar en este servidor</button>
+      <button id="btn-safe" class="btn primary" type="button" data-i18n="warn.go_safe">Go back to safety</button>
+      <button id="btn-once" class="btn secondary" type="button" data-i18n="warn.allow_once">Proceed once</button>
+      <button id="btn-trust" class="btn subtle" type="button" data-i18n="warn.trust_host">Trust this server</button>
     </div>
   </main>
+  <script src="/i18n.js"></script>
   <script src="/unsafe_warning.js"></script>
 </body>
 </html>
