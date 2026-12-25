@@ -25,9 +25,19 @@ pub enum AppEvent {
         url: String,
         finished: bool,
     },
+    TabUrlUpdated {
+        tab_id: TabId,
+        url: String,
+        can_go_back: bool,
+        can_go_forward: bool,
+    },
     TabTitleChanged {
         tab_id: TabId,
         title: String,
+    },
+    TabFaviconUpdated {
+        tab_id: TabId,
+        favicon: String,
     },
     AddonFetched {
         addon: AddonMetadata,
@@ -68,6 +78,7 @@ pub enum AppEvent {
         url: String,
         received_bytes: u64,
         total_bytes: Option<u64>,
+        state: DownloadProgressState,
     },
     DownloadCompleted {
         id: DownloadId,
@@ -131,10 +142,22 @@ pub enum AppEvent {
         url: String,
         finished: bool,
     },
+    DetachedTabUrlUpdated {
+        window_id: WindowId,
+        tab_id: TabId,
+        url: String,
+        can_go_back: bool,
+        can_go_forward: bool,
+    },
     DetachedTitleChanged {
         window_id: WindowId,
         tab_id: TabId,
         title: String,
+    },
+    DetachedTabFaviconUpdated {
+        window_id: WindowId,
+        tab_id: TabId,
+        favicon: String,
     },
     DetachedOpenUrlInTab {
         window_id: WindowId,
@@ -201,6 +224,8 @@ pub struct TabInfo {
     pub id: TabId,
     pub title: String,
     pub url: String,
+    #[serde(default)]
+    pub favicon: String,
     pub is_transparent: bool,
     pub can_go_back: bool,
     pub can_go_forward: bool,
@@ -318,6 +343,13 @@ pub enum DownloadStatus {
     InProgress,
     Completed,
     Failed,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub enum DownloadProgressState {
+    InProgress,
+    Completed,
+    Interrupted,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -574,6 +606,13 @@ pub enum UiCommand {
     ToggleAdblockSite {
         domain: String,
     },
+    ToggleAdblockWhitelist {
+        domain: String,
+    },
+    GetAdblockStatus {
+        domain: String,
+    },
+    CopyCleanUrl,
     UpdateAdblockLists,
     OpenDownloadedFile {
         id: DownloadId,
@@ -796,6 +835,19 @@ pub enum HostEvent {
         title: String,
         is_transparent: bool,
     },
+    TabUrlUpdated {
+        tab_id: TabId,
+        url: String,
+        can_go_back: bool,
+        can_go_forward: bool,
+    },
+    TabFaviconUpdated {
+        tab_id: TabId,
+        favicon: String,
+    },
+    CleanUrlCopied {
+        url: String,
+    },
     SearchResults {
         query: String,
         results: Vec<SearchResult>,
@@ -842,6 +894,12 @@ pub enum HostEvent {
     },
     DownloadUpdated {
         download: DownloadInfo,
+    },
+    DownloadProgress {
+        id: DownloadId,
+        received_bytes: u64,
+        total_bytes: u64,
+        state: DownloadProgressState,
     },
     DownloadsList {
         items: Vec<DownloadInfo>,
@@ -1112,6 +1170,19 @@ mod tests {
                 },
                 "ToggleAdblockSite",
             ),
+            (
+                UiCommand::ToggleAdblockWhitelist {
+                    domain: "youtube.com".to_string(),
+                },
+                "ToggleAdblockWhitelist",
+            ),
+            (
+                UiCommand::GetAdblockStatus {
+                    domain: "youtube.com".to_string(),
+                },
+                "GetAdblockStatus",
+            ),
+            (UiCommand::CopyCleanUrl, "CopyCleanUrl"),
             (UiCommand::UpdateAdblockLists, "UpdateAdblockLists"),
             (
                 UiCommand::OpenDownloadedFile { id: 7 },
@@ -1399,6 +1470,7 @@ mod tests {
                         id: 1,
                         title: "New Tab".to_string(),
                         url: "app://newtab".to_string(),
+                        favicon: String::new(),
                         is_transparent: true,
                         can_go_back: false,
                         can_go_forward: false,
@@ -1419,6 +1491,28 @@ mod tests {
                     is_transparent: false,
                 },
                 "UrlChanged",
+            ),
+            (
+                HostEvent::TabUrlUpdated {
+                    tab_id: 1,
+                    url: "https://www.youtube.com/watch?v=abc".to_string(),
+                    can_go_back: true,
+                    can_go_forward: false,
+                },
+                "TabUrlUpdated",
+            ),
+            (
+                HostEvent::TabFaviconUpdated {
+                    tab_id: 1,
+                    favicon: "data:image/png;base64,iVBORw0KGgo=".to_string(),
+                },
+                "TabFaviconUpdated",
+            ),
+            (
+                HostEvent::CleanUrlCopied {
+                    url: "https://www.youtube.com/watch?v=abc".to_string(),
+                },
+                "CleanUrlCopied",
             ),
             (
                 HostEvent::SearchResults {
@@ -1515,6 +1609,15 @@ mod tests {
                     },
                 },
                 "DownloadUpdated",
+            ),
+            (
+                HostEvent::DownloadProgress {
+                    id: 1,
+                    received_bytes: 512,
+                    total_bytes: 1024,
+                    state: DownloadProgressState::InProgress,
+                },
+                "DownloadProgress",
             ),
             (
                 HostEvent::DownloadsList {

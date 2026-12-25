@@ -667,6 +667,7 @@ pub struct Tab {
     pub id: TabId,
     pub title: String,
     pub url: String,
+    pub favicon: String,
     pub is_transparent: bool,
     pub is_playing_audio: bool,
     pub is_muted: bool,
@@ -674,6 +675,23 @@ pub struct Tab {
     pub hibernated: bool,
     pub zoom_factor: f64,
     pub webview: Option<WebView>,
+}
+
+pub fn strip_navito_prefix(title: &str) -> String {
+    let trimmed = title.trim();
+    const PREFIXES: [&str; 3] = ["navito - ", "navito – ", "navito — "];
+    for prefix in PREFIXES {
+        if trimmed
+            .get(..prefix.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
+        {
+            let cleaned = trimmed[prefix.len()..].trim();
+            if !cleaned.is_empty() {
+                return cleaned.to_string();
+            }
+        }
+    }
+    trimmed.to_string()
 }
 
 pub const TILE_HEADER_HEIGHT: f64 = 24.0;
@@ -1169,6 +1187,7 @@ impl TabManager {
             id,
             title,
             url: canonical,
+            favicon: String::new(),
             is_transparent,
             pinned: false,
             hibernated: false,
@@ -1677,11 +1696,21 @@ impl TabManager {
 
     pub fn update_title(&mut self, id: TabId, title: &str) -> Option<String> {
         let tab = self.tabs.get_mut(&id)?;
-        let clean = title.trim();
+        let clean = strip_navito_prefix(title);
         if !clean.is_empty() && !tab.is_transparent {
-            tab.title = clean.to_string();
+            tab.title = clean;
         }
         Some(tab.title.clone())
+    }
+
+    pub fn update_favicon(&mut self, id: TabId, favicon: &str) -> Option<String> {
+        let tab = self.tabs.get_mut(&id)?;
+        let clean = favicon.trim().to_string();
+        if tab.favicon == clean {
+            return None;
+        }
+        tab.favicon = clean.clone();
+        Some(clean)
     }
 
     pub fn set_audio_state(&mut self, id: TabId, is_playing: bool, is_muted: bool) -> bool {
@@ -1844,6 +1873,7 @@ impl TabManager {
                 id: tab.id,
                 title: tab.title.clone(),
                 url: tab.url.clone(),
+                favicon: tab.favicon.clone(),
                 is_transparent: tab.is_transparent,
                 can_go_back: tab
                     .webview
@@ -2004,6 +2034,7 @@ mod tests {
                     id,
                     title: format!("T{id}"),
                     url: "app://newtab".to_string(),
+                    favicon: String::new(),
                     is_transparent: true,
                     is_playing_audio: false,
                     is_muted: false,
@@ -2079,6 +2110,7 @@ mod tests {
                     id,
                     title: format!("Web {id}"),
                     url: "https://example.com".to_string(),
+                    favicon: String::new(),
                     is_transparent: transparent,
                     is_playing_audio: false,
                     is_muted: false,
@@ -2128,6 +2160,7 @@ mod tests {
                     id,
                     title: format!("T{id}"),
                     url: "https://example.com".to_string(),
+                    favicon: String::new(),
                     is_transparent: false,
                     is_playing_audio: false,
                     is_muted: false,
@@ -2155,6 +2188,7 @@ mod tests {
             id: 3,
             title: "New".to_string(),
             url: "app://newtab".to_string(),
+            favicon: String::new(),
             is_transparent: true,
             is_playing_audio: false,
             is_muted: false,
@@ -2196,6 +2230,7 @@ mod tests {
                     id,
                     title: format!("T{id}"),
                     url: "https://example.com".to_string(),
+                    favicon: String::new(),
                     is_transparent: false,
                     is_playing_audio: false,
                     is_muted: false,
@@ -2290,5 +2325,17 @@ mod tests {
         assert_eq!(mixed_after_rects[0].width, 300.0);
         assert_eq!(mixed_after_rects[1].height, 450.0);
         assert_eq!(mixed_after_rects[2].height, 450.0);
+    }
+
+    #[test]
+    fn strips_navito_prefix_from_titles() {
+        assert_eq!(strip_navito_prefix("NavIto - YouTube"), "YouTube");
+        assert_eq!(strip_navito_prefix("navito - Gemini"), "Gemini");
+        assert_eq!(strip_navito_prefix("NavIto – Settings"), "Settings");
+        assert_eq!(strip_navito_prefix("NavIto — Docs"), "Docs");
+        assert_eq!(strip_navito_prefix("NavIto - "), "NavIto -");
+        assert_eq!(strip_navito_prefix("NavIto - İİİİİİİİİİ"), "İİİİİİİİİİ");
+        assert_eq!(strip_navito_prefix("İ"), "İ");
+        assert_eq!(strip_navito_prefix("GitHub"), "GitHub");
     }
 }

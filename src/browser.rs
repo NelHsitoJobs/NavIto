@@ -1410,6 +1410,8 @@ impl BrowserApp {
         )?;
 
         attach_download_progress_handler(&webview, dl_progress_proxy);
+        attach_spa_navigation_handlers(&webview, id, None, self.proxy.clone());
+        attach_favicon_handler(&webview, id, None, self.proxy.clone());
         adblock_engine::attach_resource_blocker(
             &webview,
             id,
@@ -1444,6 +1446,7 @@ impl BrowserApp {
             id,
             title,
             url: canonical,
+            favicon: String::new(),
             is_transparent: transparent,
             is_playing_audio: false,
             is_muted: false,
@@ -1634,6 +1637,57 @@ impl BrowserApp {
                     && detached.tabs.update_title(tab_id, &title).is_some()
                 {
                     self.broadcast_detached_tabs(window_id);
+                }
+                FlowAction::Continue
+            }
+            AppEvent::DetachedTabUrlUpdated {
+                window_id,
+                tab_id,
+                url,
+                can_go_back,
+                can_go_forward,
+            } => {
+                let mut transparency_changed = false;
+                if let Some(detached) = self.detached_windows.get_mut(&window_id) {
+                    let prev_transparent = detached.tabs.get(tab_id).map(|t| t.is_transparent);
+                    if let Some((normalized, _, is_transparent)) =
+                        detached.tabs.update_url(tab_id, &url)
+                    {
+                        transparency_changed = prev_transparent != Some(is_transparent);
+                        if detached.tabs.active_id() == Some(tab_id) {
+                            send_event_to_webview(
+                                &detached.chrome_ui,
+                                &HostEvent::TabUrlUpdated {
+                                    tab_id,
+                                    url: normalized,
+                                    can_go_back,
+                                    can_go_forward,
+                                },
+                            );
+                        }
+                        self.broadcast_detached_tabs(window_id);
+                    }
+                }
+                if transparency_changed {
+                    self.reconcile_window_geometry(window_id);
+                }
+                FlowAction::Continue
+            }
+            AppEvent::DetachedTabFaviconUpdated {
+                window_id,
+                tab_id,
+                favicon,
+            } => {
+                if let Some(detached) = self.detached_windows.get_mut(&window_id)
+                    && let Some(clean_favicon) = detached.tabs.update_favicon(tab_id, &favicon)
+                {
+                    send_event_to_webview(
+                        &detached.chrome_ui,
+                        &HostEvent::TabFaviconUpdated {
+                            tab_id,
+                            favicon: clean_favicon,
+                        },
+                    );
                 }
                 FlowAction::Continue
             }
@@ -1846,6 +1900,49 @@ impl BrowserApp {
                 }
                 FlowAction::Continue
             }
+            AppEvent::TabUrlUpdated {
+                tab_id,
+                url,
+                can_go_back,
+                can_go_forward,
+            } => {
+                let prev_url = self.tabs.get(tab_id).map(|t| t.url.clone());
+                let prev_transparent = self.tabs.get(tab_id).map(|t| t.is_transparent);
+                if let Some((normalized, _, is_transparent)) = self.tabs.update_url(tab_id, &url) {
+                    if prev_transparent != Some(is_transparent) {
+                        self.reconcile_window_geometry(self.window.id());
+                    }
+                    if let Some(wv) = self.tabs.get(tab_id).and_then(|t| t.webview.as_ref()) {
+                        apply_tab_surface(wv, is_transparent);
+                    }
+                    let url_changed = prev_url.as_deref() != Some(normalized.as_str());
+                    if self.tabs.active_id() == Some(tab_id) {
+                        self.send_to_chrome(&HostEvent::TabUrlUpdated {
+                            tab_id,
+                            url: normalized.clone(),
+                            can_go_back,
+                            can_go_forward,
+                        });
+                        if url_changed {
+                            self.emit_adblock_stats(tab_id, &normalized);
+                            self.emit_bookmarks();
+                        }
+                    }
+                    if url_changed {
+                        self.broadcast_tabs();
+                    }
+                }
+                FlowAction::Continue
+            }
+            AppEvent::TabFaviconUpdated { tab_id, favicon } => {
+                if let Some(clean_favicon) = self.tabs.update_favicon(tab_id, &favicon) {
+                    self.send_to_chrome(&HostEvent::TabFaviconUpdated {
+                        tab_id,
+                        favicon: clean_favicon,
+                    });
+                }
+                FlowAction::Continue
+            }
             AppEvent::AddonFetched { addon, content } => {
                 self.addons.stage_pending(addon.clone(), content);
                 self.set_panel_mode(PanelMode::Prompt);
@@ -1938,6 +2035,7 @@ impl BrowserApp {
                 url,
                 received_bytes,
                 total_bytes,
+                state,
             } => {
                 let dl_id = self
                     .active_downloads
@@ -1948,20 +2046,35 @@ impl BrowserApp {
                     return FlowAction::Continue;
                 };
                 let now = std::time::Instant::now();
-                let should_emit = match self.last_dl_progress_emit.get(&url) {
-                    Some((prev_bytes, prev_time)) => {
-                        received_bytes.saturating_sub(*prev_bytes) >= 65_536
-                            || now.duration_since(*prev_time)
-                                >= std::time::Duration::from_millis(120)
-                            || total_bytes.map(|t| received_bytes >= t).unwrap_or(false)
-                    }
-                    None => true,
-                };
+                let is_terminal = state != crate::ipc::DownloadProgressState::InProgress;
+                let reached_total = total_bytes
+                    .map(|t| t > 0 && received_bytes >= t)
+                    .unwrap_or(false);
+                let should_emit = is_terminal
+                    || reached_total
+                    || match self.last_dl_progress_emit.get(&url) {
+                        Some((_, prev_time)) => {
+                            now.duration_since(*prev_time) >= std::time::Duration::from_millis(160)
+                        }
+                        None => true,
+                    };
                 if !should_emit {
                     return FlowAction::Continue;
                 }
-                self.last_dl_progress_emit
-                    .insert(url, (received_bytes, now));
+                if is_terminal {
+                    self.last_dl_progress_emit.remove(&url);
+                } else {
+                    self.last_dl_progress_emit
+                        .insert(url, (received_bytes, now));
+                }
+                let progress_event = HostEvent::DownloadProgress {
+                    id: id_val,
+                    received_bytes,
+                    total_bytes: total_bytes.unwrap_or(0),
+                    state,
+                };
+                self.send_to_chrome(&progress_event);
+                self.send_to_panel(&progress_event);
                 if let Some(download) =
                     self.downloads
                         .update_progress(id_val, received_bytes, total_bytes)
@@ -1976,6 +2089,18 @@ impl BrowserApp {
                 if let Some(download) = self.downloads.mark_completed(id, path, success) {
                     self.last_dl_progress_emit.remove(&download.url);
                     let _ = self.storage.upsert_download(&download);
+                    let progress_event = HostEvent::DownloadProgress {
+                        id: download.id,
+                        received_bytes: download.received_bytes,
+                        total_bytes: download.total_bytes.unwrap_or(download.received_bytes),
+                        state: if success {
+                            crate::ipc::DownloadProgressState::Completed
+                        } else {
+                            crate::ipc::DownloadProgressState::Interrupted
+                        },
+                    };
+                    self.send_to_chrome(&progress_event);
+                    self.send_to_panel(&progress_event);
                     self.send_to_chrome(&HostEvent::DownloadUpdated { download });
                     self.emit_downloads_list();
                 }
@@ -2178,20 +2303,32 @@ impl BrowserApp {
 
         match command {
             UiCommand::NewTab { url } => {
-                let target = url
-                    .as_deref()
+                let cleaned_opt = url.as_deref().map(str::trim).filter(|raw| !raw.is_empty());
+                let target = cleaned_opt
                     .map(|raw_url| self.search.resolve_input(raw_url))
                     .unwrap_or_else(|| APP_NEWTAB_URL.to_string());
-                let is_empty_newtab = url.is_none() || target == APP_NEWTAB_URL;
-                if let Ok(tab_id) = self.create_tab(&target)
-                    && is_empty_newtab
-                {
+                let is_empty_newtab = cleaned_opt.is_none() || target == APP_NEWTAB_URL;
+                let created_empty = match self.create_tab(&target) {
+                    Ok(tab_id) if is_empty_newtab => Some(tab_id),
+                    Ok(_) => None,
+                    Err(err) => {
+                        eprintln!("Failed to create new tab: {err}");
+                        None
+                    }
+                };
+                self.broadcast_tabs();
+                if let Some(tab_id) = created_empty {
+                    self.send_to_chrome(&HostEvent::UrlChanged {
+                        tab_id,
+                        url: APP_NEWTAB_URL.to_string(),
+                        title: "New Tab".to_string(),
+                        is_transparent: true,
+                    });
                     let main_id = self.window.id();
                     self.pending_omnibox_focus.insert(main_id, tab_id);
                     let _ = self.chrome_ui.focus();
                     self.send_ui_signal("FocusOmnibox");
                 }
-                self.broadcast_tabs();
                 self.save_session();
             }
             UiCommand::SwitchTab { id } => {
@@ -2241,12 +2378,18 @@ impl BrowserApp {
             }
             UiCommand::Back => {
                 if let Some(wv) = self.tabs.active_tab().and_then(|t| t.webview.as_ref()) {
-                    let _ = wv.go_back();
+                    if let Err(err) = wv.go_back() {
+                        eprintln!("[NavIto] Back navigation error: {err}");
+                    }
+                    move_webview_focus_programmatic(wv);
                 }
             }
             UiCommand::Forward => {
                 if let Some(wv) = self.tabs.active_tab().and_then(|t| t.webview.as_ref()) {
-                    let _ = wv.go_forward();
+                    if let Err(err) = wv.go_forward() {
+                        eprintln!("[NavIto] Forward navigation error: {err}");
+                    }
+                    move_webview_focus_programmatic(wv);
                 }
             }
             UiCommand::Reload => {
@@ -2382,7 +2525,8 @@ impl BrowserApp {
                     }
                 }
             }
-            UiCommand::ToggleAdblockSite { domain } => {
+            UiCommand::ToggleAdblockSite { domain }
+            | UiCommand::ToggleAdblockWhitelist { domain } => {
                 let _ = self.shields.toggle_site(&self.storage, &domain);
                 for tab in self.tabs.all_tabs() {
                     if let Some(wv) = tab.webview.as_ref() {
@@ -2393,10 +2537,31 @@ impl BrowserApp {
                     self.emit_adblock_stats(active.id, &active.url);
                     if !is_internal_url(&active.url)
                         && let Some(wv) = active.webview.as_ref()
+                        && let Err(err) = wv.reload()
                     {
-                        let _ = wv.reload();
+                        eprintln!("[NavIto] Reload after adblock toggle failed: {err}");
                     }
                 }
+            }
+            UiCommand::GetAdblockStatus { domain } => {
+                let norm = adblock_engine::normalize_domain(&domain);
+                let global_enabled = self.shields.is_global_enabled();
+                let site_enabled = self.shields.is_site_enabled(&norm);
+                let tab_id = self.tabs.active_id().unwrap_or(0);
+                let blocked_count = self.shields.blocked_count(tab_id);
+                self.send_to_source(
+                    source,
+                    &HostEvent::AdblockStatsUpdated {
+                        tab_id,
+                        domain: norm,
+                        global_enabled,
+                        site_enabled,
+                        blocked_count,
+                    },
+                );
+            }
+            UiCommand::CopyCleanUrl => {
+                self.copy_active_clean_url();
             }
             UiCommand::UpdateAdblockLists => {
                 self.shields.spawn_list_update(self.proxy.clone());
@@ -3201,13 +3366,26 @@ impl BrowserApp {
     ) -> FlowAction {
         match action {
             shortcuts::ShortcutAction::NewTab => {
-                if let Ok(tab_id) = self.create_tab(APP_NEWTAB_URL) {
+                let created_id = match self.create_tab(APP_NEWTAB_URL) {
+                    Ok(tab_id) => Some(tab_id),
+                    Err(err) => {
+                        eprintln!("Failed to create new tab: {err}");
+                        None
+                    }
+                };
+                self.broadcast_tabs();
+                if let Some(tab_id) = created_id {
+                    self.send_to_chrome(&HostEvent::UrlChanged {
+                        tab_id,
+                        url: APP_NEWTAB_URL.to_string(),
+                        title: "New Tab".to_string(),
+                        is_transparent: true,
+                    });
                     let main_id = self.window.id();
                     self.pending_omnibox_focus.insert(main_id, tab_id);
                     let _ = self.chrome_ui.focus();
                     self.send_ui_signal("FocusOmnibox");
                 }
-                self.broadcast_tabs();
                 self.save_session();
             }
             shortcuts::ShortcutAction::CloseActiveTab => {
@@ -3291,12 +3469,18 @@ impl BrowserApp {
             }
             shortcuts::ShortcutAction::Back => {
                 if let Some(wv) = self.tabs.active_tab().and_then(|t| t.webview.as_ref()) {
-                    let _ = wv.go_back();
+                    if let Err(err) = wv.go_back() {
+                        eprintln!("[NavIto] Back navigation error: {err}");
+                    }
+                    move_webview_focus_programmatic(wv);
                 }
             }
             shortcuts::ShortcutAction::Forward => {
                 if let Some(wv) = self.tabs.active_tab().and_then(|t| t.webview.as_ref()) {
-                    let _ = wv.go_forward();
+                    if let Err(err) = wv.go_forward() {
+                        eprintln!("[NavIto] Forward navigation error: {err}");
+                    }
+                    move_webview_focus_programmatic(wv);
                 }
             }
             shortcuts::ShortcutAction::ZoomIn => {
@@ -3351,8 +3535,26 @@ impl BrowserApp {
                 self.emit_resource_stats();
                 self.send_to_chrome(&HostEvent::OpenResourceMonitor);
             }
+            shortcuts::ShortcutAction::CopyCleanUrl => {
+                self.copy_active_clean_url();
+            }
         }
         FlowAction::Continue
+    }
+
+    fn copy_active_clean_url(&self) {
+        let Some(active) = self.tabs.active_tab() else {
+            return;
+        };
+        let clean = security::strip_tracking_params(&active.url);
+        match copy_text_to_clipboard(&clean) {
+            Ok(()) => {
+                self.send_to_chrome(&HostEvent::CleanUrlCopied { url: clean });
+            }
+            Err(err) => {
+                eprintln!("[NavIto] Clipboard copy failed: {err}");
+            }
+        }
     }
 
     fn sync_mcp_server(&mut self) {
@@ -3930,7 +4132,7 @@ impl BrowserApp {
                         width: rect.width as f64 / s,
                         height: rect.height as f64 / s,
                         header_height: crate::tabs::TILE_HEADER_HEIGHT,
-                        title: tab.title.clone(),
+                        title: crate::tabs::strip_navito_prefix(&tab.title),
                         domain: short_domain_for_pane(&tab.url),
                         is_active: active_id == Some(tab_id),
                     });
@@ -3982,7 +4184,7 @@ impl BrowserApp {
                     width: rect.width as f64 / s,
                     height: rect.height as f64 / s,
                     header_height: crate::tabs::TILE_HEADER_HEIGHT,
-                    title: tab.title.clone(),
+                    title: crate::tabs::strip_navito_prefix(&tab.title),
                     domain: short_domain_for_pane(&tab.url),
                     is_active: active_id == Some(tab_id),
                 });
@@ -4559,6 +4761,8 @@ impl BrowserApp {
             .ok()?
         };
 
+        attach_spa_navigation_handlers(&webview, tab_id, Some(window_id), self.proxy.clone());
+        attach_favicon_handler(&webview, tab_id, Some(window_id), self.proxy.clone());
         attach_certificate_handler(
             &webview,
             tab_id,
@@ -4583,6 +4787,7 @@ impl BrowserApp {
             id: tab_id,
             title,
             url: canonical,
+            favicon: String::new(),
             is_transparent: transparent,
             is_playing_audio: false,
             is_muted: false,
@@ -5792,6 +5997,9 @@ impl BrowserApp {
             shortcuts::ShortcutAction::ResetZoom => {
                 return self.handle_detached_ipc(window_id, r#"{"type":"ResetZoom"}"#, target);
             }
+            shortcuts::ShortcutAction::CopyCleanUrl => {
+                return self.handle_detached_ipc(window_id, r#"{"type":"CopyCleanUrl"}"#, target);
+            }
             _ => {}
         }
         FlowAction::Continue
@@ -5883,16 +6091,25 @@ impl BrowserApp {
                 }
             }
             UiCommand::NewTab { url } => {
-                let resolved = url
-                    .as_deref()
+                let cleaned_opt = url.as_deref().map(str::trim).filter(|raw| !raw.is_empty());
+                let resolved = cleaned_opt
                     .map(|raw_url| self.search.resolve_input(raw_url))
                     .unwrap_or_else(|| APP_NEWTAB_URL.to_string());
-                let is_empty_newtab = url.is_none() || resolved == APP_NEWTAB_URL;
+                let is_empty_newtab = cleaned_opt.is_none() || resolved == APP_NEWTAB_URL;
                 if let Some(tab_id) = self.create_detached_tab(window_id, &resolved) {
                     self.broadcast_detached_tabs(window_id);
                     if is_empty_newtab {
                         self.pending_omnibox_focus.insert(window_id, tab_id);
                         if let Some(detached) = self.detached_windows.get(&window_id) {
+                            send_event_to_webview(
+                                &detached.chrome_ui,
+                                &HostEvent::UrlChanged {
+                                    tab_id,
+                                    url: APP_NEWTAB_URL.to_string(),
+                                    title: "New Tab".to_string(),
+                                    is_transparent: true,
+                                },
+                            );
                             let _ = detached.chrome_ui.focus();
                             let _ = detached.chrome_ui.evaluate_script(
                                 "window.__rustyNavReceive && window.__rustyNavReceive({type:\"FocusOmnibox\"});",
@@ -5989,7 +6206,10 @@ impl BrowserApp {
                     .and_then(|d| d.tabs.active_tab())
                     .and_then(|t| t.webview.as_ref())
                 {
-                    let _ = wv.go_back();
+                    if let Err(err) = wv.go_back() {
+                        eprintln!("[NavIto] Detached back navigation error: {err}");
+                    }
+                    move_webview_focus_programmatic(wv);
                 }
             }
             UiCommand::Forward => {
@@ -5999,7 +6219,28 @@ impl BrowserApp {
                     .and_then(|d| d.tabs.active_tab())
                     .and_then(|t| t.webview.as_ref())
                 {
-                    let _ = wv.go_forward();
+                    if let Err(err) = wv.go_forward() {
+                        eprintln!("[NavIto] Detached forward navigation error: {err}");
+                    }
+                    move_webview_focus_programmatic(wv);
+                }
+            }
+            UiCommand::CopyCleanUrl => {
+                if let Some(detached) = self.detached_windows.get(&window_id)
+                    && let Some(active) = detached.tabs.active_tab()
+                {
+                    let clean = security::strip_tracking_params(&active.url);
+                    match copy_text_to_clipboard(&clean) {
+                        Ok(()) => {
+                            send_event_to_webview(
+                                &detached.chrome_ui,
+                                &HostEvent::CleanUrlCopied { url: clean },
+                            );
+                        }
+                        Err(err) => {
+                            eprintln!("[NavIto] Detached clipboard copy failed: {err}");
+                        }
+                    }
                 }
             }
             UiCommand::Reload => {
@@ -8524,6 +8765,7 @@ fn map_ipc_shortcut(action: &str, index: Option<usize>) -> Option<shortcuts::Sho
         "new_incognito_window" => Some(shortcuts::ShortcutAction::NewIncognitoWindow),
         "toggle_devtools" => Some(shortcuts::ShortcutAction::ToggleDevTools),
         "toggle_always_on_top" => Some(shortcuts::ShortcutAction::ToggleAlwaysOnTop),
+        "copy_clean_url" => Some(shortcuts::ShortcutAction::CopyCleanUrl),
         _ => None,
     }
 }
@@ -8749,8 +8991,14 @@ pub fn resume_webview(_webview: &WebView) {}
 
 #[cfg(target_os = "windows")]
 fn attach_download_progress_handler(webview: &WebView, proxy: EventLoopProxy<AppEvent>) {
-    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_4;
-    use webview2_com::{BytesReceivedChangedEventHandler, DownloadStartingEventHandler};
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        COREWEBVIEW2_DOWNLOAD_STATE, COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED,
+        COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED, ICoreWebView2_4,
+    };
+    use webview2_com::{
+        BytesReceivedChangedEventHandler, DownloadStartingEventHandler, StateChangedEventHandler,
+        take_pwstr,
+    };
     use windows_core::{Interface, PWSTR};
     use wry::WebViewExtWindows;
 
@@ -8769,7 +9017,10 @@ fn attach_download_progress_handler(webview: &WebView, proxy: EventLoopProxy<App
             if op.Uri(&mut uri_ptr).is_err() {
                 return Ok(());
             }
-            let url = uri_ptr.to_string().unwrap_or_default();
+            let url = take_pwstr(uri_ptr);
+
+            let last_emit = Arc::new(Mutex::new(Option::<std::time::Instant>::None));
+            let progress_last_emit = Arc::clone(&last_emit);
             let progress_proxy = proxy.clone();
             let progress_url = url.clone();
             let bytes_handler =
@@ -8786,24 +9037,396 @@ fn attach_download_progress_handler(webview: &WebView, proxy: EventLoopProxy<App
                         } else {
                             None
                         };
+                    let received_u64 = received.max(0) as u64;
+                    let reached_total = total_opt
+                        .map(|t| t > 0 && received_u64 >= t)
+                        .unwrap_or(false);
+                    let now = std::time::Instant::now();
+                    let allow = reached_total
+                        || match progress_last_emit.lock() {
+                            Ok(mut guard) => match *guard {
+                                Some(prev)
+                                    if now.duration_since(prev)
+                                        < std::time::Duration::from_millis(180) =>
+                                {
+                                    false
+                                }
+                                _ => {
+                                    *guard = Some(now);
+                                    true
+                                }
+                            },
+                            Err(_) => true,
+                        };
+                    if !allow {
+                        return Ok(());
+                    }
                     let _ = progress_proxy.send_event(AppEvent::DownloadProgress {
                         url: progress_url.clone(),
-                        received_bytes: received.max(0) as u64,
+                        received_bytes: received_u64,
                         total_bytes: total_opt,
+                        state: crate::ipc::DownloadProgressState::InProgress,
                     });
                     Ok(())
                 }));
-            let mut token = 0_i64;
-            let _ = op.add_BytesReceivedChanged(&bytes_handler, &mut token);
+            let mut bytes_token = 0_i64;
+            if let Err(err) = op.add_BytesReceivedChanged(&bytes_handler, &mut bytes_token) {
+                eprintln!("[NavIto] add_BytesReceivedChanged failed: {err}");
+            }
+
+            let state_proxy = proxy.clone();
+            let state_url = url;
+            let state_handler = StateChangedEventHandler::create(Box::new(move |sender, _| {
+                let Some(download_op) = sender else {
+                    return Ok(());
+                };
+                let mut dl_state = COREWEBVIEW2_DOWNLOAD_STATE::default();
+                if download_op.State(&mut dl_state).is_err() {
+                    return Ok(());
+                }
+                let mapped_state = if dl_state == COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED {
+                    crate::ipc::DownloadProgressState::Completed
+                } else if dl_state == COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED {
+                    crate::ipc::DownloadProgressState::Interrupted
+                } else {
+                    crate::ipc::DownloadProgressState::InProgress
+                };
+                let mut received = 0_i64;
+                let mut total = 0_i64;
+                let _ = download_op.BytesReceived(&mut received);
+                let total_opt = if download_op.TotalBytesToReceive(&mut total).is_ok() && total > 0
+                {
+                    Some(total as u64)
+                } else {
+                    None
+                };
+                let _ = state_proxy.send_event(AppEvent::DownloadProgress {
+                    url: state_url.clone(),
+                    received_bytes: received.max(0) as u64,
+                    total_bytes: total_opt,
+                    state: mapped_state,
+                });
+                Ok(())
+            }));
+            let mut state_token = 0_i64;
+            if let Err(err) = op.add_StateChanged(&state_handler, &mut state_token) {
+                eprintln!("[NavIto] add_StateChanged failed: {err}");
+            }
             Ok(())
         }));
         let mut token = 0_i64;
-        let _ = core4.add_DownloadStarting(&handler, &mut token);
+        if let Err(err) = core4.add_DownloadStarting(&handler, &mut token) {
+            eprintln!("[NavIto] add_DownloadStarting failed: {err}");
+        }
     }
 }
 
 #[cfg(not(target_os = "windows"))]
 fn attach_download_progress_handler(_webview: &WebView, _proxy: EventLoopProxy<AppEvent>) {}
+
+// --- Sincronización SPA (SourceChanged / HistoryChanged), Favicons y Foco ---
+
+#[cfg(target_os = "windows")]
+fn attach_spa_navigation_handlers(
+    webview: &WebView,
+    tab_id: TabId,
+    window_id: Option<WindowId>,
+    proxy: EventLoopProxy<AppEvent>,
+) {
+    use webview2_com::{HistoryChangedEventHandler, SourceChangedEventHandler, take_pwstr};
+    use windows_core::{BOOL, PWSTR};
+    use wry::WebViewExtWindows;
+
+    let core = webview.webview();
+
+    fn emit_url_state(
+        view: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2,
+        tab_id: TabId,
+        window_id: Option<WindowId>,
+        target_proxy: &EventLoopProxy<AppEvent>,
+    ) {
+        unsafe {
+            let mut uri_ptr = PWSTR::null();
+            if view.Source(&mut uri_ptr).is_err() {
+                return;
+            }
+            let url = take_pwstr(uri_ptr);
+            let mut can_back = BOOL(0);
+            let mut can_forward = BOOL(0);
+            let _ = view.CanGoBack(&mut can_back);
+            let _ = view.CanGoForward(&mut can_forward);
+            let event = match window_id {
+                Some(win_id) => AppEvent::DetachedTabUrlUpdated {
+                    window_id: win_id,
+                    tab_id,
+                    url,
+                    can_go_back: can_back.as_bool(),
+                    can_go_forward: can_forward.as_bool(),
+                },
+                None => AppEvent::TabUrlUpdated {
+                    tab_id,
+                    url,
+                    can_go_back: can_back.as_bool(),
+                    can_go_forward: can_forward.as_bool(),
+                },
+            };
+            let _ = target_proxy.send_event(event);
+        }
+    }
+
+    let src_proxy = proxy.clone();
+    let src_handler = SourceChangedEventHandler::create(Box::new(move |sender, _| {
+        if let Some(view) = sender {
+            emit_url_state(&view, tab_id, window_id, &src_proxy);
+        }
+        Ok(())
+    }));
+    let mut src_token = 0_i64;
+    unsafe {
+        if let Err(err) = core.add_SourceChanged(&src_handler, &mut src_token) {
+            eprintln!("[NavIto] add_SourceChanged failed: {err}");
+        }
+    }
+
+    let hist_proxy = proxy;
+    let hist_handler = HistoryChangedEventHandler::create(Box::new(move |sender, _| {
+        if let Some(view) = sender {
+            emit_url_state(&view, tab_id, window_id, &hist_proxy);
+        }
+        Ok(())
+    }));
+    let mut hist_token = 0_i64;
+    unsafe {
+        if let Err(err) = core.add_HistoryChanged(&hist_handler, &mut hist_token) {
+            eprintln!("[NavIto] add_HistoryChanged failed: {err}");
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn attach_spa_navigation_handlers(
+    _webview: &WebView,
+    _tab_id: TabId,
+    _window_id: Option<WindowId>,
+    _proxy: EventLoopProxy<AppEvent>,
+) {
+}
+
+#[cfg(target_os = "windows")]
+const MAX_FAVICON_BYTES: usize = 512 * 1024;
+
+#[cfg(target_os = "windows")]
+fn read_istream_limited(
+    stream: &windows::Win32::System::Com::IStream,
+    max_bytes: usize,
+) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut buf = [0_u8; 8192];
+    loop {
+        if out.len() >= max_bytes {
+            return Vec::new();
+        }
+        let to_read = buf.len().min(max_bytes - out.len()) as u32;
+        let mut read = 0_u32;
+        let hr = unsafe {
+            stream.Read(
+                buf.as_mut_ptr() as *mut core::ffi::c_void,
+                to_read,
+                Some(&mut read),
+            )
+        };
+        if hr.is_err() || read == 0 {
+            break;
+        }
+        out.extend_from_slice(&buf[..read as usize]);
+    }
+    out
+}
+
+#[cfg(target_os = "windows")]
+fn attach_favicon_handler(
+    webview: &WebView,
+    tab_id: TabId,
+    window_id: Option<WindowId>,
+    proxy: EventLoopProxy<AppEvent>,
+) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG, ICoreWebView2_15,
+    };
+    use webview2_com::{FaviconChangedEventHandler, GetFaviconCompletedHandler};
+    use windows_core::Interface;
+    use wry::WebViewExtWindows;
+
+    let Ok(core15) = webview.webview().cast::<ICoreWebView2_15>() else {
+        return;
+    };
+
+    let handler = FaviconChangedEventHandler::create(Box::new(move |sender, _| {
+        let Some(view) = sender else {
+            return Ok(());
+        };
+        let Ok(view15) = view.cast::<ICoreWebView2_15>() else {
+            return Ok(());
+        };
+        let completed_proxy = proxy.clone();
+        let completed = GetFaviconCompletedHandler::create(Box::new(move |hr, stream| {
+            let favicon = if hr.is_ok()
+                && let Some(icon_stream) = stream
+            {
+                let bytes = read_istream_limited(&icon_stream, MAX_FAVICON_BYTES);
+                if bytes.is_empty() {
+                    String::new()
+                } else {
+                    format!("data:image/png;base64,{}", encode_base64(&bytes))
+                }
+            } else {
+                String::new()
+            };
+            let event = match window_id {
+                Some(win_id) => AppEvent::DetachedTabFaviconUpdated {
+                    window_id: win_id,
+                    tab_id,
+                    favicon,
+                },
+                None => AppEvent::TabFaviconUpdated { tab_id, favicon },
+            };
+            let _ = completed_proxy.send_event(event);
+            Ok(())
+        }));
+        unsafe {
+            if let Err(err) = view15.GetFavicon(COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG, &completed) {
+                eprintln!("[NavIto] GetFavicon failed: {err}");
+            }
+        }
+        Ok(())
+    }));
+
+    let mut token = 0_i64;
+    unsafe {
+        if let Err(err) = core15.add_FaviconChanged(&handler, &mut token) {
+            eprintln!("[NavIto] add_FaviconChanged failed: {err}");
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn attach_favicon_handler(
+    _webview: &WebView,
+    _tab_id: TabId,
+    _window_id: Option<WindowId>,
+    _proxy: EventLoopProxy<AppEvent>,
+) {
+}
+
+#[cfg(target_os = "windows")]
+fn move_webview_focus_programmatic(webview: &WebView) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC;
+    use wry::WebViewExtWindows;
+
+    unsafe {
+        if let Err(err) = webview
+            .controller()
+            .MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC)
+        {
+            eprintln!("[NavIto] MoveFocus failed: {err}");
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn move_webview_focus_programmatic(webview: &WebView) {
+    let _ = webview.focus();
+}
+
+#[cfg(target_os = "windows")]
+fn copy_text_to_clipboard(text: &str) -> Result<(), String> {
+    const CF_UNICODETEXT: u32 = 13;
+    const GMEM_MOVEABLE: u32 = 0x0002;
+
+    unsafe extern "system" {
+        fn OpenClipboard(hwnd_new_owner: isize) -> i32;
+        fn EmptyClipboard() -> i32;
+        fn SetClipboardData(u_format: u32, h_mem: isize) -> isize;
+        fn CloseClipboard() -> i32;
+        fn GlobalAlloc(u_flags: u32, dw_bytes: usize) -> isize;
+        fn GlobalLock(h_mem: isize) -> *mut u8;
+        fn GlobalUnlock(h_mem: isize) -> i32;
+        fn GlobalFree(h_mem: isize) -> isize;
+    }
+
+    let utf16: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+    let byte_len = utf16
+        .len()
+        .checked_mul(std::mem::size_of::<u16>())
+        .ok_or_else(|| "clipboard buffer overflow".to_string())?;
+
+    unsafe {
+        if OpenClipboard(0) == 0 {
+            return Err("OpenClipboard failed".to_string());
+        }
+        if EmptyClipboard() == 0 {
+            let _ = CloseClipboard();
+            return Err("EmptyClipboard failed".to_string());
+        }
+        let hmem = GlobalAlloc(GMEM_MOVEABLE, byte_len);
+        if hmem == 0 {
+            let _ = CloseClipboard();
+            return Err("GlobalAlloc failed".to_string());
+        }
+        let ptr = GlobalLock(hmem);
+        if ptr.is_null() {
+            let _ = GlobalFree(hmem);
+            let _ = CloseClipboard();
+            return Err("GlobalLock failed".to_string());
+        }
+        std::ptr::copy_nonoverlapping(utf16.as_ptr() as *const u8, ptr, byte_len);
+        let _ = GlobalUnlock(hmem);
+        if SetClipboardData(CF_UNICODETEXT, hmem) == 0 {
+            let _ = GlobalFree(hmem);
+            let _ = CloseClipboard();
+            return Err("SetClipboardData failed".to_string());
+        }
+        let _ = CloseClipboard();
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "windows"))]
+fn copy_text_to_clipboard(_text: &str) -> Result<(), String> {
+    Err("Clipboard helper is only implemented on Windows".to_string())
+}
+
+pub fn encode_base64(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as usize;
+        let b1 = if chunk.len() > 1 {
+            chunk[1] as usize
+        } else {
+            0
+        };
+        let b2 = if chunk.len() > 2 {
+            chunk[2] as usize
+        } else {
+            0
+        };
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[(n >> 18) & 0x3F] as char);
+        out.push(TABLE[(n >> 12) & 0x3F] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[(n >> 6) & 0x3F] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[n & 0x3F] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
 
 #[cfg(target_os = "windows")]
 fn win32_clear_webview_region(webview: &WebView) {
@@ -9179,5 +9802,15 @@ mod tests {
                 assert_invariants(mode, collapsed, bookmarks, w, h, scale);
             }
         }
+    }
+
+    #[test]
+    fn encodes_base64_rfc4648_vectors() {
+        assert_eq!(encode_base64(b""), "");
+        assert_eq!(encode_base64(b"f"), "Zg==");
+        assert_eq!(encode_base64(b"fo"), "Zm8=");
+        assert_eq!(encode_base64(b"foo"), "Zm9v");
+        assert_eq!(encode_base64(b"foobar"), "Zm9vYmFy");
+        assert_eq!(encode_base64(&[0x89, 0x50, 0x4E, 0x47]), "iVBORw==");
     }
 }

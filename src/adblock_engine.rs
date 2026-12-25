@@ -55,7 +55,7 @@ const FILTER_LISTS: [(&str, &str); 8] = [
 
 pub const YOUTUBE_ADBLOCK_JS: &str = r#"(() => {
   const host = (location.hostname || '').toLowerCase();
-  if (host !== 'youtube.com' && host !== 'www.youtube.com' && host !== 'm.youtube.com' && host !== 'music.youtube.com') {
+  if (host !== 'youtube.com' && !host.endsWith('.youtube.com')) {
     return;
   }
   if (window.__navitoYtShieldLoaded) {
@@ -161,11 +161,19 @@ pub const YOUTUBE_ADBLOCK_JS: &str = r#"(() => {
       'ytd-engagement-panel-section-list-renderer[target-id="engagement-panel-ads"]',
       '#player-ads',
       '#masthead-ad',
-      '.ytp-ad-module',
       '.ytp-ad-overlay-container',
       '.ytd-merch-shelf-renderer'
     ].join(', ') + ' { display: none !important; }';
     (document.head || document.documentElement).appendChild(style);
+  }
+
+  function clickSkipAdButton() {
+    const skipBtn = document.querySelector(
+      '.ytp-skip-ad-button, .ytp-ad-skip-button-modern, .ytp-ad-skip-button'
+    );
+    if (skipBtn && typeof skipBtn.click === 'function') {
+      skipBtn.click();
+    }
   }
 
   function handlePlaybackAndEnforcement() {
@@ -179,10 +187,9 @@ pub const YOUTUBE_ADBLOCK_JS: &str = r#"(() => {
           video.currentTime = video.duration;
         }
       }
-      const skipBtn = document.querySelector('.ytp-skip-ad-button, .ytp-ad-skip-button-modern, .ytp-skip-ad-button-text');
-      if (skipBtn) {
-        skipBtn.click();
-      }
+      clickSkipAdButton();
+    } else {
+      clickSkipAdButton();
     }
 
     const enforcement = document.querySelectorAll('ytd-enforcement-message-view-model');
@@ -240,12 +247,10 @@ const DEFAULT_FILTER_RULES: &[&str] = &[
     "||youtube.com/pagead/",
     "||youtube.com/ptracking",
     "||googlevideo.com/videoplayback?*oad=",
-    "||s.ytimg.com/yts/jsbin/player_ias",
     "youtube.com##ytd-ad-slot-renderer",
     "youtube.com##ytd-in-feed-ad-layout-renderer",
     "youtube.com##ytd-promoted-sparkles-web-renderer",
     "youtube.com##ytd-banner-promo-renderer",
-    "youtube.com##.ytp-ad-module",
     "youtube.com###masthead-ad",
 ];
 
@@ -355,10 +360,12 @@ impl AdblockShields {
         if let Ok(mut guard) = self.state.write() {
             guard.global_enabled = enabled;
         }
-        let _ = storage.set_setting(
+        if let Err(err) = storage.set_setting(
             SETTING_ADBLOCK_ENABLED,
             if enabled { "true" } else { "false" },
-        );
+        ) {
+            eprintln!("[NavIto] Failed to persist adblock global state: {err}");
+        }
         enabled
     }
 
@@ -377,7 +384,9 @@ impl AdblockShields {
                 site_enabled = false;
             }
         }
-        let _ = storage.set_adblock_whitelisted(&key, !site_enabled);
+        if let Err(err) = storage.set_adblock_whitelisted(&key, !site_enabled) {
+            eprintln!("[NavIto] Failed to persist adblock whitelist for '{key}': {err}");
+        }
         site_enabled
     }
 
@@ -444,6 +453,9 @@ impl AdblockShields {
         if is_netflix_drm_domain(&target_domain) || is_netflix_drm_domain(&source_domain) {
             return false;
         }
+        if is_youtube_player_control_url(url) {
+            return false;
+        }
         let Ok(guard) = self.state.read() else {
             return false;
         };
@@ -485,7 +497,7 @@ impl AdblockShields {
                 .collect();
             if domain == "youtube.com" || domain.ends_with(".youtube.com") {
                 rules.push(
-                    "ytd-ad-slot-renderer, ytd-in-feed-ad-layout-renderer, ytd-promoted-sparkles-web-renderer, .ytp-ad-module, #masthead-ad { display: none !important; }".to_string(),
+                    "ytd-ad-slot-renderer, ytd-in-feed-ad-layout-renderer, ytd-promoted-sparkles-web-renderer, #masthead-ad { display: none !important; }".to_string(),
                 );
             }
             (rules.join("\n"), resources.injected_script)
@@ -857,7 +869,30 @@ pub fn sync_youtube_script(_webview: &WebView, _tab_id: TabId, _shields: &Adbloc
 
 pub fn is_youtube_domain(domain: &str) -> bool {
     let norm = normalize_domain(domain);
-    norm == "youtube.com" || norm == "m.youtube.com" || norm == "music.youtube.com"
+    norm == "youtube.com" || norm.ends_with(".youtube.com")
+}
+
+pub fn is_youtube_player_control_url(url: &str) -> bool {
+    let lower = url.trim().to_ascii_lowercase();
+    let domain = extract_domain(&lower);
+    if domain == "youtube.com" || domain.ends_with(".youtube.com") {
+        if lower.contains("/api/stats/ads")
+            || lower.contains("/pagead/")
+            || lower.contains("/ptracking")
+        {
+            return false;
+        }
+        return lower.contains("/s/player/")
+            || lower.contains("/yts/jsbin/player")
+            || lower.contains("/youtubei/v1/player")
+            || lower.contains("/youtubei/v1/next");
+    }
+    if domain == "ytimg.com" || domain.ends_with(".ytimg.com") {
+        return lower.contains("/s/player/")
+            || lower.contains("/yts/jsbin/player")
+            || lower.contains("/www-player");
+    }
+    false
 }
 
 pub fn is_netflix_drm_domain(domain: &str) -> bool {
@@ -903,7 +938,7 @@ pub fn extract_domain(url: &str) -> String {
 }
 
 pub fn normalize_domain(domain: &str) -> String {
-    let lower = domain.trim().to_ascii_lowercase();
+    let lower = domain.trim().trim_end_matches('.').to_ascii_lowercase();
     lower.strip_prefix("www.").unwrap_or(&lower).to_string()
 }
 
@@ -1028,5 +1063,38 @@ mod tests {
         assert!(is_drm_streaming_url("https://www.disneyplus.com"));
         assert!(is_drm_streaming_url("https://play.max.com"));
         assert!(!is_drm_streaming_url("https://example.com"));
+    }
+
+    #[test]
+    fn normalizes_domains_and_protects_youtube_player_controls() {
+        assert_eq!(normalize_domain("  WWW.YouTube.COM. "), "youtube.com");
+        assert_eq!(normalize_domain("m.youtube.com"), "m.youtube.com");
+        assert!(is_youtube_domain("studio.youtube.com"));
+
+        let (_storage, shields) = test_shields();
+        assert!(!shields.should_block(
+            "https://www.youtube.com/s/player/abc123/player_ias.vflset/en_US/base.js",
+            "https://www.youtube.com/watch?v=123",
+            "script",
+            "GET"
+        ));
+        assert!(!shields.should_block(
+            "https://s.ytimg.com/yts/jsbin/player_ias-vfl123/base.js",
+            "https://www.youtube.com/watch?v=123",
+            "script",
+            "GET"
+        ));
+        assert!(!shields.should_block(
+            "https://www.youtube.com/youtubei/v1/player?key=abc",
+            "https://www.youtube.com/watch?v=123",
+            "fetch",
+            "POST"
+        ));
+        assert!(shields.should_block(
+            "https://www.youtube.com/api/stats/ads?adformat=15_2_1",
+            "https://www.youtube.com/watch?v=123",
+            "xmlhttprequest",
+            "GET"
+        ));
     }
 }

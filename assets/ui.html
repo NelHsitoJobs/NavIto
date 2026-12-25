@@ -105,6 +105,9 @@
             <line x1="12" y1="15" x2="12" y2="3" />
           </svg>
           <span id="downloads-dot" class="downloads-dot hidden"></span>
+          <span id="downloads-progress-track" class="downloads-progress-track hidden" aria-hidden="true">
+            <span id="downloads-progress-fill" class="downloads-progress-fill"></span>
+          </span>
         </button>
         <button id="btn-tiling" class="icon-btn tiling-btn" type="button" title="Tiling" aria-label="Tiling" data-i18n-title="ui.tiling">
           <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round">
@@ -318,6 +321,7 @@
         </svg>
       </button>
     </div>
+    <div id="chrome-toast" class="chrome-toast hidden" role="status" aria-live="polite"></div>
   </header>
   <script src="/i18n.js"></script>
   <script src="/ui.js"></script>

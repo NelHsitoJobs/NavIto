@@ -254,10 +254,13 @@ function updateShieldVisualState(globalEnabled, siteEnabled) {
   shieldView.classList.toggle("paused", !active);
   if (!currentShieldDomain) {
     shieldSiteState.textContent = tr("add.internal");
+    shieldSiteToggle.title = "";
   } else if (!globalEnabled) {
     shieldSiteState.textContent = tr("add.paused_global");
+    shieldSiteToggle.title = "";
   } else {
-    shieldSiteState.textContent = siteEnabled ? tr("add.active") : tr("add.paused_site");
+    shieldSiteState.textContent = siteEnabled ? tr("add.disable_site") : tr("add.enable_site");
+    shieldSiteToggle.title = shieldSiteState.textContent;
   }
 }
 
@@ -444,6 +447,28 @@ window.__rustyNavReceive = (event) => {
       recentDownloads = Array.isArray(event.items) ? event.items : [];
       if (document.body.dataset.mode === "downloads") {
         renderRecentDownloads();
+      }
+      break;
+    case "DownloadProgress":
+      if (typeof event.id === "number") {
+        const idx = recentDownloads.findIndex((item) => item && item.id === event.id);
+        if (idx >= 0) {
+          const target = recentDownloads[idx];
+          target.received_bytes = Number(event.received_bytes || 0);
+          if (Number(event.total_bytes || 0) > 0) {
+            target.total_bytes = Number(event.total_bytes);
+          }
+          if (event.state === "Completed") {
+            target.status = "completed";
+          } else if (event.state === "Interrupted") {
+            target.status = "failed";
+          } else {
+            target.status = "in_progress";
+          }
+          if (document.body.dataset.mode === "downloads") {
+            renderRecentDownloads();
+          }
+        }
       }
       break;
     case "AdblockStatsUpdated":

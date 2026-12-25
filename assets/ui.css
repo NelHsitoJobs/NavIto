@@ -211,11 +211,6 @@ body.solid-mode .chrome-shell {
   box-shadow: var(--shadow-tab-active), inset 0 -2px 0 var(--accent);
 }
 
-.tab.tiled-tab .tab-dot {
-  background: var(--accent);
-  box-shadow: 0 0 6px var(--accent-glow);
-}
-
 .tab.dragging {
   opacity: 0.52;
 }
@@ -241,17 +236,46 @@ body.solid-mode .chrome-shell {
   right: -2px;
 }
 
-.tab-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
+.tab-favicon {
+  width: 16px;
+  height: 16px;
+  border-radius: 3px;
   flex-shrink: 0;
-  background: var(--status-info);
-  opacity: 0.85;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  color: var(--text-secondary);
 }
 
-.tab.transparent-tab .tab-dot {
-  background: var(--status-success);
+.tab-favicon img {
+  width: 16px;
+  height: 16px;
+  object-fit: contain;
+  display: block;
+}
+
+.tab-favicon.brand {
+  color: var(--accent);
+}
+
+.tab.tiled-tab .tab-favicon.globe {
+  color: var(--accent);
+}
+
+@keyframes tabSpinner {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.tab-spinner {
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  border: 1.75px solid var(--bg-track);
+  border-top-color: var(--accent);
+  animation: tabSpinner 750ms linear infinite;
 }
 
 .tab-title {
@@ -669,13 +693,68 @@ body.on-newtab.layout-compact .bookmarks-bar {
 
 .downloads-dot {
   position: absolute;
-  bottom: 5px;
+  bottom: 4px;
   right: 5px;
-  width: 6px;
-  height: 6px;
+  width: 4px;
+  height: 4px;
   border-radius: 50%;
   background: var(--accent);
-  box-shadow: 0 0 6px var(--accent);
+  box-shadow: 0 0 5px var(--accent);
+}
+
+.downloads-progress-track {
+  position: absolute;
+  left: 50%;
+  bottom: 3px;
+  transform: translateX(-50%);
+  width: 16px;
+  height: 2px;
+  border-radius: var(--radius-pill);
+  background: rgba(255, 255, 255, 0.14);
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.downloads-progress-fill {
+  display: block;
+  height: 100%;
+  width: 0%;
+  border-radius: var(--radius-pill);
+  background: var(--accent);
+  transition: width 180ms linear;
+}
+
+@keyframes dlIndeterminate {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(220%);
+  }
+}
+
+.downloads-progress-fill.indeterminate {
+  width: 45%;
+  transition: none;
+  animation: dlIndeterminate 1.1s ease-in-out infinite;
+}
+
+.chrome-toast {
+  position: absolute;
+  left: 50%;
+  bottom: 6px;
+  transform: translateX(-50%);
+  z-index: 40;
+  padding: 4px 12px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-surface-solid);
+  border: var(--border-glass);
+  box-shadow: var(--shadow-popover);
+  color: var(--text-primary);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+  pointer-events: none;
 }
 
 @keyframes dlPulse {

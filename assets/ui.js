@@ -41,6 +41,9 @@ const detachIndicator = document.getElementById("detach-indicator");
 const tabContextMenu = document.getElementById("tab-context-menu");
 const btnDownloads = document.getElementById("btn-downloads");
 const downloadsDot = document.getElementById("downloads-dot");
+const downloadsProgressTrack = document.getElementById("downloads-progress-track");
+const downloadsProgressFill = document.getElementById("downloads-progress-fill");
+const chromeToast = document.getElementById("chrome-toast");
 const permissionOverlay = document.getElementById("permission-overlay");
 const permIconEl = document.getElementById("perm-icon");
 const permTextEl = document.getElementById("perm-text");
@@ -72,6 +75,11 @@ const PERMISSION_ICONS = {
 
 let currentTabs = [];
 let activeTabId = null;
+let loadingTabIds = new Set();
+let tabFavicons = new Map();
+let downloadProgressMap = new Map();
+let hasCompletedDownloadDot = false;
+let chromeToastTimer = null;
 let tiledTabIds = new Set();
 let enableTabDetach = true;
 let enableTiling = true;
@@ -95,6 +103,7 @@ let dismissedUpdateVersion = null;
 let lastBookmarksItems = [];
 let lastIsCurrentBookmarked = false;
 let lastActiveUrl = "app://newtab";
+let omniboxUserDirty = false;
 let lastShieldEvent = null;
 let lastResourceEvent = null;
 let lastDangerousDownloadName = "";
@@ -103,6 +112,82 @@ let lastSplitRoot = null;
 
 const RELOAD_ICON_SVG = `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>`;
 const STOP_ICON_SVG = `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>`;
+const NAVITO_LOGO_SVG = `<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polygon points="3 11 22 2 13 21 11 13 3 11"></polygon></svg>`;
+const GLOBE_FALLBACK_SVG = `<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6"/><path d="M2 8h12M8 2a9.5 9.5 0 0 1 0 12M8 2a9.5 9.5 0 0 0 0 12"/></svg>`;
+
+function stripNavitoPrefix(title) {
+  const trimmed = String(title || "").trim();
+  const prefixes = ["navito - ", "navito – ", "navito — "];
+  const lower = trimmed.toLowerCase();
+  for (const prefix of prefixes) {
+    if (lower.startsWith(prefix)) {
+      const cleaned = trimmed.slice(prefix.length).trim();
+      if (cleaned) {
+        return cleaned;
+      }
+    }
+  }
+  return trimmed;
+}
+
+function showChromeToast(message) {
+  if (!chromeToast) {
+    return;
+  }
+  chromeToast.textContent = message;
+  chromeToast.classList.remove("hidden");
+  clearTimeout(chromeToastTimer);
+  chromeToastTimer = setTimeout(() => {
+    chromeToast.classList.add("hidden");
+  }, 1600);
+}
+
+function buildTabFaviconElement(tab) {
+  const wrap = document.createElement("span");
+  wrap.className = "tab-favicon";
+  if (loadingTabIds.has(tab.id)) {
+    const spinner = document.createElement("span");
+    spinner.className = "tab-spinner";
+    wrap.appendChild(spinner);
+    return wrap;
+  }
+  const url = String(tab.url || "").toLowerCase();
+  if (url.startsWith("app://")) {
+    wrap.classList.add("brand");
+    wrap.innerHTML = NAVITO_LOGO_SVG;
+    return wrap;
+  }
+  const favicon = tabFavicons.get(tab.id) || tab.favicon || "";
+  if (favicon && (favicon.startsWith("data:image/") || favicon.startsWith("https://") || favicon.startsWith("http://"))) {
+    const img = document.createElement("img");
+    img.alt = "";
+    img.src = favicon;
+    img.addEventListener("error", () => {
+      wrap.classList.add("globe");
+      wrap.innerHTML = GLOBE_FALLBACK_SVG;
+    });
+    wrap.appendChild(img);
+    return wrap;
+  }
+  wrap.classList.add("globe");
+  wrap.innerHTML = GLOBE_FALLBACK_SVG;
+  return wrap;
+}
+
+function updateTabFaviconInPlace(tabId) {
+  const tab = currentTabs.find((item) => item && item.id === tabId);
+  if (!tab) {
+    return;
+  }
+  const node = tabsEl.querySelector('.tab[data-tab-id="' + tabId + '"]');
+  if (!node) {
+    return;
+  }
+  const existing = node.querySelector(".tab-favicon");
+  if (existing) {
+    existing.replaceWith(buildTabFaviconElement(tab));
+  }
+}
 
 function opacityLabel(mode) {
   switch (mode) {
@@ -131,7 +216,7 @@ function permissionLabel(kind) {
 }
 
 function displayTabTitle(tab) {
-  const raw = tab && tab.title ? String(tab.title) : "";
+  const raw = stripNavitoPrefix(tab && tab.title ? String(tab.title) : "");
   const url = tab && tab.url ? String(tab.url).toLowerCase() : "";
   if (url === "app://newtab" || raw === "Nueva pestaña" || raw === "New Tab") {
     return tr("ui.new_tab");
@@ -386,15 +471,42 @@ function tabDomainInitial(tab) {
   return ((tab.title || "V")[0] || "V").toUpperCase();
 }
 
+function isNewTabUrl(url) {
+  const normalized = String(url ?? "").trim().toLowerCase();
+  return (
+    normalized === "" ||
+    normalized === "about:blank" ||
+    normalized === "app://newtab" ||
+    normalized === "app://newtab/" ||
+    normalized === "app://newtab/newtab.html" ||
+    normalized === "http://app.localhost/newtab" ||
+    normalized === "http://app.localhost/newtab/" ||
+    normalized === "https://app.localhost/newtab" ||
+    normalized === "https://app.localhost/newtab/"
+  );
+}
+
+function formatOmniboxUrl(url) {
+  return isNewTabUrl(url) ? "" : String(url);
+}
+
+function syncOmniboxForUrl(url, force) {
+  if (force || document.activeElement !== omniboxInput) {
+    omniboxInput.value = formatOmniboxUrl(url);
+    omniboxUserDirty = false;
+    updateBangPill(omniboxInput.value);
+  }
+}
+
 function updateSiteIndicator(url) {
-  lastActiveUrl = url || "app://newtab";
-  const isNewtab = lastActiveUrl.toLowerCase() === "app://newtab";
+  lastActiveUrl = isNewTabUrl(url) ? "app://newtab" : String(url);
+  const isNewtab = isNewTabUrl(lastActiveUrl);
   document.body.classList.toggle("on-newtab", isNewtab);
   const isSecure = typeof url === "string" && url.startsWith("https://");
   siteIndicator.classList.toggle("secure", isSecure);
   if (isSecure) {
     siteIndicator.title = tr("ui.site_secure");
-  } else if (url === "app://newtab") {
+  } else if (isNewtab) {
     siteIndicator.title = tr("ui.site_newtab");
   } else {
     siteIndicator.title = tr("ui.site_web");
@@ -863,8 +975,21 @@ window.addEventListener("pointercancel", resetDragState);
 window.addEventListener("blur", resetDragState);
 
 function renderTabs(tabs, activeId) {
+  const prevActiveId = activeTabId;
+  const tabSwitched = activeId !== prevActiveId;
   currentTabs = Array.isArray(tabs) ? tabs : [];
   activeTabId = activeId;
+  const validIds = new Set(currentTabs.map((t) => t.id));
+  for (const key of Array.from(tabFavicons.keys())) {
+    if (!validIds.has(key)) {
+      tabFavicons.delete(key);
+    }
+  }
+  for (const key of Array.from(loadingTabIds)) {
+    if (!validIds.has(key)) {
+      loadingTabIds.delete(key);
+    }
+  }
   tabsEl.innerHTML = "";
   const pinnedCount = currentTabs.filter((tab) => tab && tab.pinned).length;
   const regularCount = currentTabs.length - pinnedCount;
@@ -873,6 +998,9 @@ function renderTabs(tabs, activeId) {
   tabsEl.style.setProperty("--tab-gaps", String(Math.max(0, currentTabs.length - 1)));
 
   for (const tab of currentTabs) {
+    if (typeof tab.favicon === "string" && tab.favicon) {
+      tabFavicons.set(tab.id, tab.favicon);
+    }
     const isTiled = tiledTabIds.has(tab.id);
     const isPinned = Boolean(tab.pinned);
     const el = document.createElement("div");
@@ -884,7 +1012,7 @@ function renderTabs(tabs, activeId) {
       (isPinned ? " pinned" : "") +
       (tab.hibernated ? " hibernated" : "");
     el.dataset.tabId = String(tab.id);
-    el.title = tab.title || tab.url || "";
+    el.title = displayTabTitle(tab) || tab.url || "";
     el.setAttribute("draggable", "false");
     el.addEventListener("pointerdown", (event) => startTabPointerDrag(event, tab.id, el));
     el.addEventListener("contextmenu", (event) => openTabContextMenu(event, tab.id));
@@ -903,8 +1031,7 @@ function renderTabs(tabs, activeId) {
       el.appendChild(initial);
       tabsEl.appendChild(el);
     } else {
-      const dot = document.createElement("span");
-      dot.className = "tab-dot";
+      const faviconEl = buildTabFaviconElement(tab);
 
       const title = document.createElement("span");
       title.className = "tab-title";
@@ -935,7 +1062,7 @@ function renderTabs(tabs, activeId) {
         sendIpc({ type: "CloseTab", id: tab.id });
       });
 
-      el.appendChild(dot);
+      el.appendChild(faviconEl);
       el.appendChild(title);
       if (audioBtn) {
         el.appendChild(audioBtn);
@@ -945,10 +1072,7 @@ function renderTabs(tabs, activeId) {
     }
 
     if (tab.id === activeId) {
-      if (document.activeElement !== omniboxInput) {
-        omniboxInput.value = tab.url === "app://newtab" ? "" : tab.url;
-        updateBangPill(omniboxInput.value);
-      }
+      syncOmniboxForUrl(tab.url, tabSwitched);
       updateSiteIndicator(tab.url);
       btnBack.disabled = !tab.can_go_back;
       btnForward.disabled = !tab.can_go_forward;
@@ -996,14 +1120,64 @@ function closePalette() {
 }
 
 function renderDownloads() {
-  const hasActive = downloadsState.some((item) => item.status === "in_progress");
-  downloadsDot.classList.toggle("hidden", !hasActive);
+  const activeItems = [];
+  const seenIds = new Set();
+
+  for (const [id, prog] of downloadProgressMap.entries()) {
+    if (prog && prog.state === "InProgress") {
+      activeItems.push({
+        received: Number(prog.received_bytes || 0),
+        total: Number(prog.total_bytes || 0)
+      });
+      seenIds.add(id);
+    }
+  }
+  for (const item of downloadsState) {
+    if (item && item.status === "in_progress" && !seenIds.has(item.id)) {
+      activeItems.push({
+        received: Number(item.received_bytes || 0),
+        total: Number(item.total_bytes || 0)
+      });
+    }
+  }
+
+  if (activeItems.length > 0) {
+    downloadsDot.classList.add("hidden");
+    downloadsProgressTrack.classList.remove("hidden");
+    let hasUnknown = false;
+    let sumReceived = 0;
+    let sumTotal = 0;
+    for (const entry of activeItems) {
+      if (!entry.total || entry.total <= 0) {
+        hasUnknown = true;
+      } else {
+        sumReceived += Math.min(entry.received, entry.total);
+        sumTotal += entry.total;
+      }
+    }
+    if (hasUnknown || sumTotal <= 0) {
+      downloadsProgressFill.classList.add("indeterminate");
+      downloadsProgressFill.style.width = "";
+    } else {
+      const pct = Math.max(2, Math.min(100, Math.round((sumReceived / sumTotal) * 100)));
+      downloadsProgressFill.classList.remove("indeterminate");
+      downloadsProgressFill.style.width = pct + "%";
+    }
+    return;
+  }
+
+  downloadsProgressTrack.classList.add("hidden");
+  downloadsProgressFill.classList.remove("indeterminate");
+  downloadsProgressFill.style.width = "0%";
+  downloadsDot.classList.toggle("hidden", !hasCompletedDownloadDot);
 }
 
 function openDownloads() {
   closePalette();
   closeFind();
   closeTiling();
+  hasCompletedDownloadDot = false;
+  renderDownloads();
   const rect = btnDownloads.getBoundingClientRect();
   sendIpc({
     type: "ToggleDownloadsPanel",
@@ -1222,11 +1396,39 @@ window.__rustyNavReceive = (event) => {
   if (event.type === "TabsUpdated") {
     renderTabs(event.tabs, event.active_id);
   } else if (event.type === "UrlChanged") {
-    if (document.activeElement !== omniboxInput) {
-      omniboxInput.value = event.url === "app://newtab" ? "" : event.url;
-      updateBangPill(omniboxInput.value);
+    const isTabChange = typeof event.tab_id === "number" && event.tab_id !== activeTabId;
+    if (isTabChange) {
+      activeTabId = event.tab_id;
     }
+    syncOmniboxForUrl(event.url, isTabChange);
     updateSiteIndicator(event.url);
+  } else if (event.type === "TabUrlUpdated") {
+    if (event.tab_id === activeTabId) {
+      syncOmniboxForUrl(event.url, false);
+      updateSiteIndicator(event.url);
+      if (typeof event.can_go_back === "boolean") {
+        btnBack.disabled = !event.can_go_back;
+      }
+      if (typeof event.can_go_forward === "boolean") {
+        btnForward.disabled = !event.can_go_forward;
+      }
+    }
+  } else if (event.type === "TabFaviconUpdated") {
+    if (typeof event.tab_id === "number") {
+      const nextFav = typeof event.favicon === "string" ? event.favicon : "";
+      if (nextFav) {
+        tabFavicons.set(event.tab_id, nextFav);
+      } else {
+        tabFavicons.delete(event.tab_id);
+      }
+      const tab = currentTabs.find((item) => item && item.id === event.tab_id);
+      if (tab) {
+        tab.favicon = nextFav;
+      }
+      updateTabFaviconInPlace(event.tab_id);
+    }
+  } else if (event.type === "CleanUrlCopied") {
+    showChromeToast(tr("ui.clean_url_copied"));
   } else if (event.type === "SearchResults") {
     if (paletteOpen) {
       lastHostResults = Array.isArray(event.results) ? event.results : [];
@@ -1235,12 +1437,32 @@ window.__rustyNavReceive = (event) => {
   } else if (event.type === "PanelMode") {
     currentPanelMode = event.mode || "closed";
     downloadsOpen = currentPanelMode === "downloads";
+    if (downloadsOpen) {
+      hasCompletedDownloadDot = false;
+      renderDownloads();
+    }
     btnAddons.classList.toggle("active", event.mode === "hub");
     btnShield.classList.toggle("open", event.mode === "shield");
     btnDownloads.classList.toggle("active", downloadsOpen);
   } else if (event.type === "DownloadsList") {
     downloadsState = Array.isArray(event.items) ? event.items : [];
     renderDownloads();
+  } else if (event.type === "DownloadProgress") {
+    if (typeof event.id === "number") {
+      if (event.state === "InProgress") {
+        downloadProgressMap.set(event.id, {
+          received_bytes: Number(event.received_bytes || 0),
+          total_bytes: Number(event.total_bytes || 0),
+          state: "InProgress"
+        });
+      } else {
+        downloadProgressMap.delete(event.id);
+        if (event.state === "Completed" && !downloadsOpen) {
+          hasCompletedDownloadDot = true;
+        }
+      }
+      renderDownloads();
+    }
   } else if (event.type === "DownloadUpdated") {
     const dl = event.download;
     if (dl && typeof dl.id === "number") {
@@ -1255,6 +1477,14 @@ window.__rustyNavReceive = (event) => {
         if (dl.status === "in_progress") {
           pulseDownloadsIcon();
         }
+      }
+      if (dl.status === "completed") {
+        downloadProgressMap.delete(dl.id);
+        if (!downloadsOpen) {
+          hasCompletedDownloadDot = true;
+        }
+      } else if (dl.status === "failed") {
+        downloadProgressMap.delete(dl.id);
       }
       renderDownloads();
     }
@@ -1300,6 +1530,14 @@ window.__rustyNavReceive = (event) => {
   } else if (event.type === "OpenResourceMonitor") {
     openResourceMonitor();
   } else if (event.type === "TabLoadingChanged") {
+    if (typeof event.tab_id === "number") {
+      if (event.is_loading) {
+        loadingTabIds.add(event.tab_id);
+      } else {
+        loadingTabIds.delete(event.tab_id);
+      }
+      updateTabFaviconInPlace(event.tab_id);
+    }
     if (event.tab_id === activeTabId) {
       setReloadButtonState(event.is_loading);
     }
@@ -1356,11 +1594,16 @@ window.__rustyNavReceive = (event) => {
     if (paletteOpen) {
       closePalette();
     }
-    const raw = (omniboxInput.value || "").trim().toLowerCase();
-    omniboxInput.focus();
-    if (!raw || raw === "app://newtab" || raw === "http://app.localhost/newtab") {
+    const activeTab = currentTabs.find((t) => t.id === activeTabId);
+    const activeUrl = activeTab ? activeTab.url : lastActiveUrl;
+    const raw = (omniboxInput.value || "").trim();
+    if (isNewTabUrl(raw) || (isNewTabUrl(activeUrl) && !omniboxUserDirty)) {
       omniboxInput.value = "";
+      omniboxUserDirty = false;
+      updateBangPill("");
+      omniboxInput.focus();
     } else {
+      omniboxInput.focus();
       omniboxInput.select();
     }
   } else if (event.type === "OpenCommandPalette") {
@@ -1368,7 +1611,12 @@ window.__rustyNavReceive = (event) => {
   }
 };
 
-document.getElementById("btn-new-tab").addEventListener("click", () => sendIpc({ type: "NewTab" }));
+document.getElementById("btn-new-tab").addEventListener("click", () => {
+  omniboxInput.value = "";
+  omniboxUserDirty = false;
+  updateBangPill("");
+  sendIpc({ type: "NewTab" });
+});
 btnBack.addEventListener("click", () => sendIpc({ type: "Back" }));
 btnForward.addEventListener("click", () => sendIpc({ type: "Forward" }));
 btnReload.addEventListener("click", () => {
@@ -1596,6 +1844,7 @@ tabBar.addEventListener("mousedown", (event) => {
 omniboxInput.addEventListener("input", (event) => {
   const inputType = event.inputType || "";
   lastInputWasDeletion = inputType.startsWith("delete");
+  omniboxUserDirty = true;
   updateBangPill(omniboxInput.value);
   const val = omniboxInput.value;
   if (!lastInputWasDeletion && val.length >= 2 && !val.includes(" ") && !val.startsWith("!")) {
@@ -1628,6 +1877,7 @@ omniboxInput.addEventListener("focus", () => omniboxInput.select());
 
 omniboxForm.addEventListener("submit", (event) => {
   event.preventDefault();
+  omniboxUserDirty = false;
   sendIpc({ type: "Navigate", url: omniboxInput.value });
   omniboxInput.blur();
 });
@@ -1757,6 +2007,9 @@ document.addEventListener("keydown", (event) => {
     sendIpc({ type: "ResetZoom" });
   } else if (key === "t") {
     event.preventDefault();
+    omniboxInput.value = "";
+    omniboxUserDirty = false;
+    updateBangPill("");
     sendIpc({ type: "NewTab" });
   } else if (key === "w") {
     event.preventDefault();
@@ -1771,6 +2024,9 @@ document.addEventListener("keydown", (event) => {
   } else if (key === "r") {
     event.preventDefault();
     sendIpc({ type: "Reload" });
+  } else if (key === "c" && event.shiftKey) {
+    event.preventDefault();
+    sendIpc({ type: "CopyCleanUrl" });
   }
 });
 

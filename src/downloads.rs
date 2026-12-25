@@ -206,6 +206,60 @@ impl DownloadManager {
     }
 }
 
+// --- Cálculo puro de progreso combinado ---
+
+#[cfg_attr(not(test), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum CombinedDownloadProgress {
+    None,
+    Indeterminate,
+    Determinate {
+        received_bytes: u64,
+        total_bytes: u64,
+        fraction: f64,
+        percent: u8,
+    },
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn compute_combined_progress(items: &[DownloadInfo]) -> CombinedDownloadProgress {
+    let mut active_count = 0_usize;
+    let mut has_indeterminate = false;
+    let mut received_sum = 0_u64;
+    let mut total_sum = 0_u64;
+
+    for item in items {
+        if item.status != DownloadStatus::InProgress {
+            continue;
+        }
+        active_count += 1;
+        match item.total_bytes {
+            Some(total) if total > 0 => {
+                received_sum = received_sum.saturating_add(item.received_bytes.min(total));
+                total_sum = total_sum.saturating_add(total);
+            }
+            _ => {
+                has_indeterminate = true;
+            }
+        }
+    }
+
+    if active_count == 0 {
+        return CombinedDownloadProgress::None;
+    }
+    if has_indeterminate || total_sum == 0 {
+        return CombinedDownloadProgress::Indeterminate;
+    }
+    let fraction = (received_sum as f64 / total_sum as f64).clamp(0.0, 1.0);
+    let percent = (fraction * 100.0).round() as u8;
+    CombinedDownloadProgress::Determinate {
+        received_bytes: received_sum,
+        total_bytes: total_sum,
+        fraction,
+        percent,
+    }
+}
+
 // --- Resolución de rutas y sufijos sin sobrescritura ---
 
 pub fn user_downloads_dir() -> PathBuf {
@@ -433,5 +487,63 @@ mod tests {
         assert_ne!(fallback.as_ref(), Some(&missing));
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    fn make_dl(id: u64, status: DownloadStatus, received: u64, total: Option<u64>) -> DownloadInfo {
+        DownloadInfo {
+            id,
+            name: format!("file_{id}.bin"),
+            path: String::new(),
+            url: format!("https://example.com/{id}"),
+            status,
+            received_bytes: received,
+            total_bytes: total,
+            started_at: 0,
+        }
+    }
+
+    #[test]
+    fn computes_combined_download_progress() {
+        assert_eq!(
+            compute_combined_progress(&[]),
+            CombinedDownloadProgress::None
+        );
+        assert_eq!(
+            compute_combined_progress(&[make_dl(1, DownloadStatus::Completed, 100, Some(100))]),
+            CombinedDownloadProgress::None
+        );
+        assert_eq!(
+            compute_combined_progress(&[make_dl(1, DownloadStatus::InProgress, 50, None)]),
+            CombinedDownloadProgress::Indeterminate
+        );
+        assert_eq!(
+            compute_combined_progress(&[
+                make_dl(1, DownloadStatus::InProgress, 50, Some(100)),
+                make_dl(2, DownloadStatus::InProgress, 10, Some(0)),
+            ]),
+            CombinedDownloadProgress::Indeterminate
+        );
+        assert_eq!(
+            compute_combined_progress(&[
+                make_dl(1, DownloadStatus::InProgress, 50, Some(100)),
+                make_dl(2, DownloadStatus::InProgress, 50, Some(300)),
+                make_dl(3, DownloadStatus::Completed, 999, Some(999)),
+            ]),
+            CombinedDownloadProgress::Determinate {
+                received_bytes: 100,
+                total_bytes: 400,
+                fraction: 0.25,
+                percent: 25,
+            }
+        );
+        assert_eq!(
+            compute_combined_progress(&[make_dl(1, DownloadStatus::InProgress, 250, Some(100))]),
+            CombinedDownloadProgress::Determinate {
+                received_bytes: 100,
+                total_bytes: 100,
+                fraction: 1.0,
+                percent: 100,
+            }
+        );
     }
 }

@@ -275,6 +275,7 @@ pub fn is_privileged_command(command: &UiCommand) -> bool {
             | UiCommand::ToggleAdblock { .. }
             | UiCommand::ToggleAdblockGlobal
             | UiCommand::ToggleAdblockSite { .. }
+            | UiCommand::ToggleAdblockWhitelist { .. }
             | UiCommand::ToggleAddon { .. }
             | UiCommand::DeleteAddon { .. }
             | UiCommand::UpdateAdblockLists
@@ -359,10 +360,58 @@ pub fn is_command_allowed_from_origin(
                     | UiCommand::ToggleAlwaysOnTop
                     | UiCommand::ToggleBookmarksBar
                     | UiCommand::OpenResourceMonitor
+                    | UiCommand::CopyCleanUrl
                     | UiCommand::Navigate { .. }
             )
         }
     }
+}
+
+// --- Limpieza de parámetros de rastreo en URLs ---
+
+pub fn strip_tracking_params(raw_url: &str) -> String {
+    let trimmed = raw_url.trim();
+    if trimmed.is_empty() || is_internal_app_url(trimmed) {
+        return trimmed.to_string();
+    }
+    let (without_fragment, fragment) = match trimmed.split_once('#') {
+        Some((before, frag)) => (before, Some(frag)),
+        None => (trimmed, None),
+    };
+    let (base, query) = match without_fragment.split_once('?') {
+        Some((b, q)) => (b, q),
+        None => return trimmed.to_string(),
+    };
+    let kept: Vec<&str> = query
+        .split('&')
+        .filter(|pair| {
+            if pair.is_empty() {
+                return false;
+            }
+            let key = pair
+                .split_once('=')
+                .map(|(k, _)| k)
+                .unwrap_or(pair)
+                .to_ascii_lowercase();
+            !(key.starts_with("utm_")
+                || key == "fbclid"
+                || key == "gclid"
+                || key == "si"
+                || key == "ref_src")
+        })
+        .collect();
+
+    let mut result = String::with_capacity(trimmed.len());
+    result.push_str(base);
+    if !kept.is_empty() {
+        result.push('?');
+        result.push_str(&kept.join("&"));
+    }
+    if let Some(frag) = fragment {
+        result.push('#');
+        result.push_str(frag);
+    }
+    result
 }
 
 // --- Validación de descargas y argumentos WebView2 ---
@@ -671,5 +720,34 @@ mod tests {
             Some("https://evil.example"),
             &cmd
         ));
+    }
+
+    #[test]
+    fn strips_tracking_params_and_preserves_query_and_fragment() {
+        assert_eq!(
+            strip_tracking_params(
+                "https://www.youtube.com/watch?v=dQw4w9WgXcQ&si=abc123&t=42s#comments"
+            ),
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=42s#comments"
+        );
+        assert_eq!(
+            strip_tracking_params(
+                "https://example.com/article?utm_source=x&UTM_CAMPAIGN=y&fbclid=1&gclid=2&ref_src=tw"
+            ),
+            "https://example.com/article"
+        );
+        assert_eq!(
+            strip_tracking_params("https://example.com/?si=xyz#top"),
+            "https://example.com/#top"
+        );
+        assert_eq!(
+            strip_tracking_params("https://example.com/search?q=rust&utm=keep&id=7"),
+            "https://example.com/search?q=rust&utm=keep&id=7"
+        );
+        assert_eq!(
+            strip_tracking_params("https://example.com/plain#section"),
+            "https://example.com/plain#section"
+        );
+        assert_eq!(strip_tracking_params("app://newtab"), "app://newtab");
     }
 }

@@ -113,7 +113,8 @@ CREATE TABLE IF NOT EXISTS settings (
 );
 
 CREATE TABLE IF NOT EXISTS adblock_whitelist (
-    domain TEXT PRIMARY KEY
+    domain TEXT PRIMARY KEY,
+    created_at INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS session_state (
@@ -243,6 +244,17 @@ impl Storage {
                 if !msg.contains("duplicate column") {
                     eprintln!("[NavIto] SQLite migration warning ({col}): {err}");
                 }
+            }
+        }
+        if let Err(err) = self.conn.execute(
+            "ALTER TABLE adblock_whitelist ADD COLUMN created_at INTEGER NOT NULL DEFAULT 0",
+            [],
+        ) {
+            let msg = err.to_string().to_ascii_lowercase();
+            if !msg.contains("duplicate column") {
+                eprintln!(
+                    "[NavIto] SQLite migration warning (adblock_whitelist.created_at): {err}"
+                );
             }
         }
     }
@@ -745,20 +757,24 @@ impl Storage {
         let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
         let mut set = HashSet::new();
         for entry in rows {
-            set.insert(entry?);
+            let normalized = crate::adblock_engine::normalize_domain(&entry?);
+            if !normalized.is_empty() {
+                set.insert(normalized);
+            }
         }
         Ok(set)
     }
 
     pub fn set_adblock_whitelisted(&self, domain: &str, whitelisted: bool) -> rusqlite::Result<()> {
-        let clean = domain.trim().to_ascii_lowercase();
+        let clean = crate::adblock_engine::normalize_domain(domain);
         if clean.is_empty() {
             return Ok(());
         }
         if whitelisted {
+            let now = unix_timestamp();
             self.conn.execute(
-                "INSERT OR IGNORE INTO adblock_whitelist (domain) VALUES (?1)",
-                params![clean],
+                "INSERT OR IGNORE INTO adblock_whitelist (domain, created_at) VALUES (?1, ?2)",
+                params![clean, now],
             )?;
         } else {
             self.conn.execute(
@@ -1281,4 +1297,48 @@ fn sanitize_fts_query(raw: &str) -> String {
         })
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn migrates_adblock_whitelist_and_normalizes_domains() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE adblock_whitelist (domain TEXT PRIMARY KEY);")
+            .unwrap();
+        conn.execute(
+            "INSERT INTO adblock_whitelist (domain) VALUES (?1)",
+            params!["www.Example.COM"],
+        )
+        .unwrap();
+
+        let storage = Storage { conn };
+        storage.init().unwrap();
+        storage.migrate_settings_schema();
+
+        let loaded = storage.load_adblock_whitelist().unwrap();
+        assert!(loaded.contains("example.com"));
+
+        storage
+            .set_adblock_whitelisted("  WWW.YouTube.COM ", true)
+            .unwrap();
+        let created_at: i64 = storage
+            .conn
+            .query_row(
+                "SELECT created_at FROM adblock_whitelist WHERE domain = ?1",
+                params!["youtube.com"],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(created_at > 0);
+
+        storage
+            .set_adblock_whitelisted("www.youtube.com", false)
+            .unwrap();
+        let loaded_after = storage.load_adblock_whitelist().unwrap();
+        assert!(!loaded_after.contains("youtube.com"));
+        assert!(loaded_after.contains("example.com"));
+    }
 }
