@@ -444,6 +444,64 @@ impl Storage {
         Ok(changed > 0)
     }
 
+    pub fn add_bookmarks_batch(
+        &mut self,
+        items: &[(String, String, String)],
+    ) -> rusqlite::Result<(usize, usize)> {
+        if items.is_empty() {
+            return Ok((0, 0));
+        }
+        let now = unix_timestamp();
+        let tx = self.conn.transaction()?;
+        let mut seen: HashSet<String> = {
+            let mut stmt = tx.prepare("SELECT url FROM bookmarks")?;
+            let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+            let mut set = HashSet::new();
+            for row in rows {
+                let existing = row?;
+                let normalized = crate::importer::normalize_bookmark_url(&existing)
+                    .unwrap_or_else(|| existing.trim().to_ascii_lowercase());
+                set.insert(normalized);
+            }
+            set
+        };
+
+        let mut imported = 0_usize;
+        let mut skipped = 0_usize;
+        {
+            let mut stmt = tx.prepare(
+                "INSERT OR IGNORE INTO bookmarks (url, title, folder, created_at)
+                 VALUES (?1, ?2, ?3, ?4)",
+            )?;
+            for (url, title, folder) in items {
+                let normalized = crate::importer::normalize_bookmark_url(url)
+                    .unwrap_or_else(|| url.trim().to_ascii_lowercase());
+                if !seen.insert(normalized.clone()) {
+                    skipped += 1;
+                    continue;
+                }
+                let display_title = if title.trim().is_empty() {
+                    normalized.as_str()
+                } else {
+                    title.trim()
+                };
+                let clean_folder = if folder.trim().is_empty() {
+                    "imported"
+                } else {
+                    folder.trim()
+                };
+                let changed = stmt.execute(params![normalized, display_title, clean_folder, now])?;
+                if changed > 0 {
+                    imported += 1;
+                } else {
+                    skipped += 1;
+                }
+            }
+        }
+        tx.commit()?;
+        Ok((imported, skipped))
+    }
+
     pub fn is_bookmarked(&self, url: &str) -> rusqlite::Result<bool> {
         let found: Option<i64> = self
             .conn
@@ -1128,6 +1186,35 @@ impl Storage {
         Ok(())
     }
 
+    pub fn import_encrypted_passwords_batch(
+        &mut self,
+        items: &[(String, String, Vec<u8>, Vec<u8>)],
+    ) -> rusqlite::Result<(usize, usize)> {
+        if items.is_empty() {
+            return Ok((0, 0));
+        }
+        let now = unix_timestamp();
+        let tx = self.conn.transaction()?;
+        let mut imported = 0_usize;
+        let mut skipped = 0_usize;
+        {
+            let mut stmt = tx.prepare(
+                "INSERT OR IGNORE INTO passwords (origin, username, password_nonce, password_ciphertext, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+            )?;
+            for (origin, username, nonce, ciphertext) in items {
+                let changed = stmt.execute(params![origin, username, nonce, ciphertext, now])?;
+                if changed > 0 {
+                    imported += 1;
+                } else {
+                    skipped += 1;
+                }
+            }
+        }
+        tx.commit()?;
+        Ok((imported, skipped))
+    }
+
     pub fn list_password_summaries(&self) -> rusqlite::Result<Vec<PasswordSummary>> {
         let mut stmt = self.conn.prepare(
             "SELECT id, origin, username, updated_at
@@ -1340,5 +1427,71 @@ mod tests {
         let loaded_after = storage.load_adblock_whitelist().unwrap();
         assert!(!loaded_after.contains("youtube.com"));
         assert!(loaded_after.contains("example.com"));
+    }
+
+    #[test]
+    fn batch_imports_bookmarks_and_passwords_without_overwriting() {
+        let mut storage = Storage::open_in_memory().unwrap();
+        storage
+            .add_bookmark("https://rust-lang.org/", "Rust Original", "barra")
+            .unwrap();
+
+        let bm_batch = vec![
+            (
+                "https://rust-lang.org".to_string(),
+                "Rust Dup".to_string(),
+                "imported".to_string(),
+            ),
+            (
+                "https://docs.rs/".to_string(),
+                "Docs.rs".to_string(),
+                "Dev".to_string(),
+            ),
+            (
+                "https://docs.rs".to_string(),
+                "Docs Dup".to_string(),
+                "Dev".to_string(),
+            ),
+        ];
+        let (bm_imported, bm_skipped) = storage.add_bookmarks_batch(&bm_batch).unwrap();
+        assert_eq!((bm_imported, bm_skipped), (1, 2));
+
+        let pw_existing = vec![(
+            "https://github.com".to_string(),
+            "nel".to_string(),
+            vec![1u8; 12],
+            vec![2u8; 16],
+        )];
+        assert_eq!(
+            storage
+                .import_encrypted_passwords_batch(&pw_existing)
+                .unwrap(),
+            (1, 0)
+        );
+        let pw_second = vec![
+            (
+                "https://github.com".to_string(),
+                "nel".to_string(),
+                vec![9u8; 12],
+                vec![9u8; 16],
+            ),
+            (
+                "https://gitlab.com".to_string(),
+                "nel".to_string(),
+                vec![3u8; 12],
+                vec![4u8; 16],
+            ),
+        ];
+        assert_eq!(
+            storage
+                .import_encrypted_passwords_batch(&pw_second)
+                .unwrap(),
+            (1, 1)
+        );
+        let stored = storage
+            .get_encrypted_password_by_origin_user("https://github.com", "nel")
+            .unwrap()
+            .unwrap();
+        assert_eq!(stored, (vec![1u8; 12], vec![2u8; 16]));
     }
 }

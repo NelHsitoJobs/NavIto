@@ -505,6 +505,19 @@
         </div>
 
         <div class="card">
+          <div class="card-block">
+            <h2 data-i18n="set.import_ce_title">Import from Chrome / Edge</h2>
+            <p class="card-sub" data-i18n="set.import_ce_sub">Import exported bookmarks (.html) or passwords (.csv) locally. Duplicates are skipped.</p>
+          </div>
+          <div class="card-divider"></div>
+          <div class="row-actions">
+            <button id="btn-import-bookmarks-html" class="btn secondary" type="button" data-i18n="set.import_bm_html">Import Bookmarks (.html)</button>
+            <button id="btn-import-passwords-csv" class="btn secondary" type="button" data-i18n="set.import_pw_csv">Import Passwords (.csv)</button>
+          </div>
+          <div id="import-result-status" class="empty-note hidden" role="status"></div>
+        </div>
+
+        <div class="card">
           <div class="card-head">
             <h2 data-i18n="set.recent_history">Recent history</h2>
             <div class="search-box">

@@ -54,6 +54,9 @@ const displayAuditIssues = document.getElementById("display-audit-issues");
 
 const historySearch = document.getElementById("history-search");
 const historyGroups = document.getElementById("history-groups");
+const btnImportBookmarksHtml = document.getElementById("btn-import-bookmarks-html");
+const btnImportPasswordsCsv = document.getElementById("btn-import-passwords-csv");
+const importResultStatus = document.getElementById("import-result-status");
 const passwordSearch = document.getElementById("password-search");
 const passwordsList = document.getElementById("passwords-list");
 
@@ -543,6 +546,9 @@ window.__rustyNavReceive = (event) => {
     case "BookmarksImported":
       showToast(event.count > 0 ? tr("set.bm_imported", { count: event.count }) : tr("set.bm_imported_none"));
       break;
+    case "ImportResult":
+      handleImportResult(event);
+      break;
     case "PasswordsList":
       passwordsState = Array.isArray(event.items) ? event.items : [];
       renderPasswords();
@@ -770,6 +776,73 @@ historySearch.addEventListener("input", () => {
 document.getElementById("btn-import-chrome").addEventListener("click", () => {
   sendIpc({ type: "ImportChromeBookmarks" });
 });
+
+function setImportButtonsDisabled(disabled) {
+  if (btnImportBookmarksHtml) btnImportBookmarksHtml.disabled = disabled;
+  if (btnImportPasswordsCsv) btnImportPasswordsCsv.disabled = disabled;
+}
+
+function handleImportResult(event) {
+  setImportButtonsDisabled(false);
+  if (event && event.cancelled) {
+    if (importResultStatus) {
+      importResultStatus.classList.add("hidden");
+    }
+    return;
+  }
+  const kind = event && event.kind === "passwords" ? "passwords" : "bookmarks";
+  const imported = Number((event && event.imported) || 0);
+  const skipped = Number((event && event.skipped) || 0);
+  const invalid = Number((event && event.invalid) || 0);
+  const err = event && event.error ? String(event.error) : "";
+
+  if (importResultStatus) {
+    importResultStatus.classList.remove("hidden");
+    if (err) {
+      importResultStatus.style.color = "var(--status-danger-text)";
+      importResultStatus.textContent = tr("set.import_err", { err });
+      showToast(tr("set.import_err", { err }));
+      return;
+    }
+    importResultStatus.style.color = "var(--status-success-text)";
+    const baseMsg = tr(
+      kind === "passwords" ? "set.import_pw_done" : "set.import_bm_done",
+      { imported, skipped }
+    );
+    const fullMsg = invalid > 0
+      ? baseMsg + " · " + tr("set.import_invalid", { invalid })
+      : baseMsg;
+    importResultStatus.textContent = fullMsg;
+    showToast(fullMsg);
+  }
+  if (kind === "passwords" && imported > 0) {
+    sendIpc({ type: "ListPasswords" });
+  }
+}
+
+if (btnImportBookmarksHtml) {
+  btnImportBookmarksHtml.addEventListener("click", () => {
+    setImportButtonsDisabled(true);
+    if (importResultStatus) {
+      importResultStatus.classList.remove("hidden");
+      importResultStatus.style.color = "var(--text-secondary)";
+      importResultStatus.textContent = tr("set.import_running");
+    }
+    sendIpc({ type: "ImportBookmarksHtml" });
+  });
+}
+
+if (btnImportPasswordsCsv) {
+  btnImportPasswordsCsv.addEventListener("click", () => {
+    setImportButtonsDisabled(true);
+    if (importResultStatus) {
+      importResultStatus.classList.remove("hidden");
+      importResultStatus.style.color = "var(--text-secondary)";
+      importResultStatus.textContent = tr("set.import_running");
+    }
+    sendIpc({ type: "ImportPasswordsCsv" });
+  });
+}
 
 document.getElementById("btn-clear-data").addEventListener("click", () => {
   const history = document.getElementById("clr-history").checked;

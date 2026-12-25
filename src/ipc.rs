@@ -115,6 +115,15 @@ pub enum AppEvent {
     FileManagerPicked {
         path: String,
     },
+    BookmarksImportParsed {
+        result: Result<crate::importer::BookmarkParseResult, String>,
+    },
+    PasswordsImportParsed {
+        result: Result<crate::importer::PasswordParseResult, String>,
+    },
+    ImportCancelled {
+        kind: String,
+    },
     BrowsingDataCleared {
         ok: bool,
         error: Option<String>,
@@ -850,6 +859,11 @@ pub enum UiCommand {
     ToggleBookmarkCurrent,
     GetBookmarks,
     ImportChromeBookmarks,
+    ImportBookmarksHtml,
+    ImportPasswordsCsv,
+    StartDownloadDrag {
+        download_id: DownloadId,
+    },
     OmniboxAutocomplete {
         prefix: String,
     },
@@ -1067,6 +1081,15 @@ pub enum HostEvent {
     },
     BookmarksImported {
         count: usize,
+    },
+    ImportResult {
+        kind: String,
+        imported: usize,
+        skipped: usize,
+        invalid: usize,
+        error: Option<String>,
+        #[serde(default)]
+        cancelled: bool,
     },
     InlineAutocomplete {
         prefix: String,
@@ -1515,6 +1538,12 @@ mod tests {
             (UiCommand::ToggleBookmarkCurrent, "ToggleBookmarkCurrent"),
             (UiCommand::GetBookmarks, "GetBookmarks"),
             (UiCommand::ImportChromeBookmarks, "ImportChromeBookmarks"),
+            (UiCommand::ImportBookmarksHtml, "ImportBookmarksHtml"),
+            (UiCommand::ImportPasswordsCsv, "ImportPasswordsCsv"),
+            (
+                UiCommand::StartDownloadDrag { download_id: 9 },
+                "StartDownloadDrag",
+            ),
             (
                 UiCommand::OmniboxAutocomplete {
                     prefix: "you".to_string(),
@@ -1916,6 +1945,17 @@ mod tests {
             (
                 HostEvent::BookmarksImported { count: 4 },
                 "BookmarksImported",
+            ),
+            (
+                HostEvent::ImportResult {
+                    kind: "bookmarks".to_string(),
+                    imported: 12,
+                    skipped: 3,
+                    invalid: 1,
+                    error: None,
+                    cancelled: false,
+                },
+                "ImportResult",
             ),
             (
                 HostEvent::InlineAutocomplete {

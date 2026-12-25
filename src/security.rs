@@ -281,6 +281,9 @@ pub fn is_privileged_command(command: &UiCommand) -> bool {
             | UiCommand::DeleteAddon { .. }
             | UiCommand::UpdateAdblockLists
             | UiCommand::ImportChromeBookmarks
+            | UiCommand::ImportBookmarksHtml
+            | UiCommand::ImportPasswordsCsv
+            | UiCommand::StartDownloadDrag { .. }
             | UiCommand::HibernateTab { .. }
             | UiCommand::HibernateAllInactive
             | UiCommand::ToggleEcoMode
@@ -896,5 +899,37 @@ mod tests {
             "tok-abc",
             false
         ));
+    }
+
+    #[test]
+    fn restricts_import_and_download_drag_to_privileged_origins() {
+        let cases = [
+            UiCommand::ImportBookmarksHtml,
+            UiCommand::ImportPasswordsCsv,
+            UiCommand::StartDownloadDrag { download_id: 42 },
+        ];
+        for cmd in &cases {
+            assert!(is_privileged_command(cmd));
+            assert!(is_command_allowed_from_origin(
+                WebViewSource::ChromeUi,
+                None,
+                cmd
+            ));
+            assert!(is_command_allowed_from_origin(
+                WebViewSource::AddonsPanel,
+                None,
+                cmd
+            ));
+            assert!(is_command_allowed_from_origin(
+                WebViewSource::Tab(1),
+                Some("app://settings"),
+                cmd
+            ));
+            assert!(!is_command_allowed_from_origin(
+                WebViewSource::Tab(2),
+                Some("https://example.com"),
+                cmd
+            ));
+        }
     }
 }

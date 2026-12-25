@@ -397,6 +397,15 @@ const NAVITO_I18N = {
     "set.import_title": "Google Chrome Bookmarks",
     "set.import_sub": "Import your local bookmarks bar without duplicating URLs.",
     "set.import_btn": "Import Chrome bookmarks",
+    "set.import_ce_title": "Import from Chrome / Edge",
+    "set.import_ce_sub": "Import exported bookmarks (.html) or passwords (.csv) locally. Duplicates are skipped.",
+    "set.import_bm_html": "Import Bookmarks (.html)",
+    "set.import_pw_csv": "Import Passwords (.csv)",
+    "set.import_running": "Waiting for file selection and importing...",
+    "set.import_bm_done": "{imported} bookmarks imported, {skipped} skipped",
+    "set.import_pw_done": "{imported} passwords imported, {skipped} skipped",
+    "set.import_invalid": "{invalid} invalid skipped",
+    "set.import_err": "Import failed: {err}",
     "set.recent_history": "Recent history",
     "set.search_history_ph": "Search history...",
     "set.h_passwords": "Password Manager",
@@ -459,7 +468,8 @@ const NAVITO_I18N = {
     "dl.clear_history": "Clear list",
     "dl.open_folder": "Downloads folder",
     "dl.no_matches": "No matching downloads.",
-    "dl.unknown_size": "—"
+    "dl.unknown_size": "—",
+    "dl.drag_hint": "Drag to copy file to Desktop or another app"
   },
   es: {
     "ui.new_tab": "Nueva pestaña",
@@ -857,6 +867,15 @@ const NAVITO_I18N = {
     "set.import_title": "Marcadores de Google Chrome",
     "set.import_sub": "Importa tu barra de marcadores y otros favoritos locales sin duplicar URLs.",
     "set.import_btn": "Importar marcadores de Chrome",
+    "set.import_ce_title": "Importar desde Chrome / Edge",
+    "set.import_ce_sub": "Importa marcadores (.html) o contraseñas (.csv) en local. Los duplicados se omiten.",
+    "set.import_bm_html": "Importar Marcadores (.html)",
+    "set.import_pw_csv": "Importar Contraseñas (.csv)",
+    "set.import_running": "Esperando selección de archivo e importando...",
+    "set.import_bm_done": "{imported} marcadores importados, {skipped} omitidos",
+    "set.import_pw_done": "{imported} contraseñas importadas, {skipped} omitidas",
+    "set.import_invalid": "{invalid} inválidos omitidos",
+    "set.import_err": "Error al importar: {err}",
     "set.recent_history": "Historial reciente",
     "set.search_history_ph": "Buscar en historial...",
     "set.h_passwords": "Administrador de Contraseñas",
@@ -919,7 +938,8 @@ const NAVITO_I18N = {
     "dl.clear_history": "Limpiar lista",
     "dl.open_folder": "Carpeta de descargas",
     "dl.no_matches": "No hay descargas que coincidan.",
-    "dl.unknown_size": "—"
+    "dl.unknown_size": "—",
+    "dl.drag_hint": "Arrastra para copiar el archivo al Escritorio u otra app"
   }
 };
 

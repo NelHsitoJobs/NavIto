@@ -3,6 +3,45 @@ const listEl = document.getElementById("dl-list");
 
 let allDownloads = [];
 
+function attachDownloadDrag(card, downloadId) {
+  card.classList.add("draggable");
+  card.setAttribute("draggable", "false");
+  card.title = tr("dl.drag_hint");
+  card.addEventListener("pointerdown", (event) => {
+    if (event.button !== 0 || event.target.closest("button")) {
+      return;
+    }
+    const startX = event.clientX;
+    const startY = event.clientY;
+    let dispatched = false;
+
+    const cleanup = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onEnd);
+      window.removeEventListener("pointercancel", onEnd);
+    };
+
+    const onMove = (moveEvent) => {
+      if (dispatched) {
+        return;
+      }
+      if (Math.hypot(moveEvent.clientX - startX, moveEvent.clientY - startY) >= 6) {
+        dispatched = true;
+        cleanup();
+        sendIpc({ type: "StartDownloadDrag", download_id: downloadId });
+      }
+    };
+
+    const onEnd = () => {
+      cleanup();
+    };
+
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onEnd);
+    window.addEventListener("pointercancel", onEnd);
+  });
+}
+
 function tr(key, vars) {
   if (typeof window.t === "function") {
     return window.t(key, vars);
@@ -71,6 +110,9 @@ function renderList() {
   for (const item of filtered) {
     const card = document.createElement("div");
     card.className = "dl-card";
+    if (item.status === "completed") {
+      attachDownloadDrag(card, item.id);
+    }
 
     const icon = document.createElement("span");
     icon.className = "dl-icon " + item.status;

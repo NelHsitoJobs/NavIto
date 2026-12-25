@@ -31,6 +31,63 @@ let toastTimer = null;
 let panelOpenedAt = 0;
 let recentDownloads = [];
 let lastAddons = [];
+let isDraggingDownload = false;
+let dragResetTimer = null;
+
+function clearDraggingDownloadFlag() {
+  isDraggingDownload = false;
+  if (dragResetTimer) {
+    clearTimeout(dragResetTimer);
+    dragResetTimer = null;
+  }
+}
+
+function attachDownloadDrag(row, downloadId) {
+  row.classList.add("draggable");
+  row.setAttribute("draggable", "false");
+  row.title = tr("dl.drag_hint");
+  row.addEventListener("pointerdown", (event) => {
+    if (event.button !== 0 || event.target.closest("button")) {
+      return;
+    }
+    const startX = event.clientX;
+    const startY = event.clientY;
+    let dispatched = false;
+
+    const cleanup = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onEnd);
+      window.removeEventListener("pointercancel", onEnd);
+    };
+
+    const onMove = (moveEvent) => {
+      if (dispatched) {
+        return;
+      }
+      if (Math.hypot(moveEvent.clientX - startX, moveEvent.clientY - startY) >= 6) {
+        dispatched = true;
+        cleanup();
+        isDraggingDownload = true;
+        if (dragResetTimer) {
+          clearTimeout(dragResetTimer);
+        }
+        dragResetTimer = setTimeout(clearDraggingDownloadFlag, 800);
+        sendIpc({ type: "StartDownloadDrag", download_id: downloadId });
+      }
+    };
+
+    const onEnd = () => {
+      cleanup();
+      if (!dispatched) {
+        clearDraggingDownloadFlag();
+      }
+    };
+
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onEnd);
+    window.addEventListener("pointercancel", onEnd);
+  });
+}
 
 function tr(key, vars) {
   if (typeof window.t === "function") {
@@ -134,6 +191,9 @@ function renderRecentDownloads() {
     const status = String(item.status || "in_progress");
     const row = document.createElement("div");
     row.className = "dl-pop-item";
+    if (status === "completed") {
+      attachDownloadDrag(row, item.id);
+    }
 
     const icon = document.createElement("span");
     icon.className = "dl-file-icon " + status;
@@ -608,9 +668,22 @@ document.addEventListener("keydown", (event) => {
   }
 });
 
+window.addEventListener("pointerup", () => {
+  clearDraggingDownloadFlag();
+});
+
+window.addEventListener("pointercancel", () => {
+  clearDraggingDownloadFlag();
+});
+
+window.addEventListener("focus", () => {
+  clearDraggingDownloadFlag();
+});
+
 window.addEventListener("blur", () => {
   const mode = document.body.dataset.mode;
   if (
+    !isDraggingDownload &&
     (mode === "shield" || mode === "downloads" || mode === "hub") &&
     Date.now() - panelOpenedAt > 180
   ) {

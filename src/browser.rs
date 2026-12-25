@@ -30,6 +30,7 @@ use crate::addons::{self, AddonManager};
 use crate::bookmarks;
 use crate::display_audit::{self, AuditTarget};
 use crate::downloads::{self, DownloadManager};
+use crate::importer;
 use crate::ipc::{
     AppEvent, BackdropMode, BackgroundMode, DownloadId, HostEvent, OverlayRect, TabId, UiCommand,
     UiLayoutMode, WebViewSource,
@@ -2396,6 +2397,96 @@ impl BrowserApp {
                 self.broadcast_settings(&updated);
                 FlowAction::Continue
             }
+            AppEvent::BookmarksImportParsed { result } => {
+                let event = match result {
+                    Ok(parsed) => {
+                        let batch: Vec<(String, String, String)> = parsed
+                            .items
+                            .into_iter()
+                            .map(|b| (b.url, b.title, b.folder))
+                            .collect();
+                        match self.storage.add_bookmarks_batch(&batch) {
+                            Ok((imported, skipped)) => {
+                                if imported > 0 {
+                                    self.emit_bookmarks();
+                                }
+                                HostEvent::ImportResult {
+                                    kind: "bookmarks".to_string(),
+                                    imported,
+                                    skipped,
+                                    invalid: parsed.invalid,
+                                    error: None,
+                                    cancelled: false,
+                                }
+                            }
+                            Err(err) => HostEvent::ImportResult {
+                                kind: "bookmarks".to_string(),
+                                imported: 0,
+                                skipped: 0,
+                                invalid: parsed.invalid,
+                                error: Some(err.to_string()),
+                                cancelled: false,
+                            },
+                        }
+                    }
+                    Err(error) => HostEvent::ImportResult {
+                        kind: "bookmarks".to_string(),
+                        imported: 0,
+                        skipped: 0,
+                        invalid: 0,
+                        error: Some(error),
+                        cancelled: false,
+                    },
+                };
+                self.send_to_settings(&event);
+                FlowAction::Continue
+            }
+            AppEvent::PasswordsImportParsed { result } => {
+                let event = match result {
+                    Ok(parsed) => match self
+                        .passwords
+                        .import_passwords(&mut self.storage, &parsed.items)
+                    {
+                        Ok((imported, skipped)) => HostEvent::ImportResult {
+                            kind: "passwords".to_string(),
+                            imported,
+                            skipped,
+                            invalid: parsed.invalid,
+                            error: None,
+                            cancelled: false,
+                        },
+                        Err(error) => HostEvent::ImportResult {
+                            kind: "passwords".to_string(),
+                            imported: 0,
+                            skipped: 0,
+                            invalid: parsed.invalid,
+                            error: Some(error),
+                            cancelled: false,
+                        },
+                    },
+                    Err(error) => HostEvent::ImportResult {
+                        kind: "passwords".to_string(),
+                        imported: 0,
+                        skipped: 0,
+                        invalid: 0,
+                        error: Some(error),
+                        cancelled: false,
+                    },
+                };
+                self.send_to_settings(&event);
+                FlowAction::Continue
+            }
+            AppEvent::ImportCancelled { kind } => {
+                self.send_to_settings(&HostEvent::ImportResult {
+                    kind,
+                    imported: 0,
+                    skipped: 0,
+                    invalid: 0,
+                    error: None,
+                    cancelled: true,
+                });
+                FlowAction::Continue
+            }
             AppEvent::BrowsingDataCleared { ok, error } => {
                 self.send_to_active_and_chrome(&HostEvent::BrowsingDataCleared { ok, error });
                 FlowAction::Continue
@@ -2851,6 +2942,21 @@ impl BrowserApp {
             UiCommand::ShowDownloadInFolder { id } => {
                 let custom = self.settings.get().file_manager_path.as_deref();
                 let _ = self.downloads.show_in_folder(id, custom);
+            }
+            UiCommand::StartDownloadDrag { download_id } => {
+                match self.downloads.completed_file_path(download_id) {
+                    Ok(path) => {
+                        win32_release_capture();
+                        if let Err(err) = downloads::start_file_drag(&path) {
+                            eprintln!(
+                                "[NavIto] Drag-and-drop failed for download {download_id}: {err}"
+                            );
+                        }
+                    }
+                    Err(err) => {
+                        eprintln!("[NavIto] Cannot drag download {download_id}: {err}");
+                    }
+                }
             }
             UiCommand::ToggleDownloadsPanel {
                 anchor_x: _,
@@ -3421,6 +3527,40 @@ impl BrowserApp {
                 self.emit_bookmarks();
                 self.send_to_source(source, &HostEvent::BookmarksImported { count });
                 self.send_to_chrome(&HostEvent::BookmarksImported { count });
+            }
+            UiCommand::ImportBookmarksHtml => {
+                let pick_proxy = self.proxy.clone();
+                std::thread::spawn(move || {
+                    let Some(path) = rfd::FileDialog::new()
+                        .add_filter("HTML Bookmarks", &["html", "htm"])
+                        .pick_file()
+                    else {
+                        let _ = pick_proxy.send_event(AppEvent::ImportCancelled {
+                            kind: "bookmarks".to_string(),
+                        });
+                        return;
+                    };
+                    let result = importer::read_import_file_utf8(&path, importer::MAX_IMPORT_FILE_BYTES)
+                        .map(|raw| importer::parse_netscape_bookmarks_html(&raw));
+                    let _ = pick_proxy.send_event(AppEvent::BookmarksImportParsed { result });
+                });
+            }
+            UiCommand::ImportPasswordsCsv => {
+                let pick_proxy = self.proxy.clone();
+                std::thread::spawn(move || {
+                    let Some(path) = rfd::FileDialog::new()
+                        .add_filter("CSV Passwords", &["csv"])
+                        .pick_file()
+                    else {
+                        let _ = pick_proxy.send_event(AppEvent::ImportCancelled {
+                            kind: "passwords".to_string(),
+                        });
+                        return;
+                    };
+                    let result = importer::read_import_file_utf8(&path, importer::MAX_IMPORT_FILE_BYTES)
+                        .and_then(|raw| importer::parse_chrome_passwords_csv(&raw));
+                    let _ = pick_proxy.send_event(AppEvent::PasswordsImportParsed { result });
+                });
             }
             UiCommand::OmniboxAutocomplete { prefix } => {
                 let completion = self.search.inline_autocomplete(&self.storage, &prefix);
@@ -4730,6 +4870,27 @@ impl BrowserApp {
             for tab in detached.tabs.all_tabs() {
                 if let Some(wv) = tab.webview.as_ref() {
                     apply_webview_surface_color(wv, tab.is_transparent && use_transparent);
+                }
+            }
+        }
+    }
+
+    fn send_to_settings(&self, event: &HostEvent) {
+        if let Ok(script) = event.to_script() {
+            for tab in self.tabs.all_tabs() {
+                if is_settings_url(&tab.url)
+                    && let Some(wv) = tab.webview.as_ref()
+                {
+                    let _ = wv.evaluate_script(&script);
+                }
+            }
+            for detached in self.detached_windows.values() {
+                for tab in detached.tabs.all_tabs() {
+                    if is_settings_url(&tab.url)
+                        && let Some(wv) = tab.webview.as_ref()
+                    {
+                        let _ = wv.evaluate_script(&script);
+                    }
                 }
             }
         }

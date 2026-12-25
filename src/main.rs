@@ -8,6 +8,7 @@ mod bookmarks;
 mod browser;
 mod display_audit;
 mod downloads;
+mod importer;
 mod ipc;
 mod mcp;
 mod passwords;
