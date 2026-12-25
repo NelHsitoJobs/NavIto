@@ -244,6 +244,14 @@ pub struct OverlayRect {
     pub height: f64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceSnapshotSummary {
+    pub id: String,
+    pub name: String,
+    pub tab_count: usize,
+    pub created_at: i64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TiledPaneInfo {
     pub tab_id: TabId,
@@ -912,6 +920,18 @@ pub enum UiCommand {
         token: String,
     },
     NewWindow,
+    ListWorkspaceSnapshots,
+    SaveWorkspaceSnapshot {
+        #[serde(default)]
+        name: Option<String>,
+    },
+    RestoreWorkspaceSnapshot {
+        id: String,
+    },
+    DeleteWorkspaceSnapshot {
+        id: String,
+    },
+    FocusActiveTab,
 }
 
 fn default_true() -> bool {
@@ -1159,6 +1179,12 @@ pub enum HostEvent {
     ReaderModeChanged {
         tab_id: TabId,
         active: bool,
+    },
+    WorkspaceSnapshotsUpdated {
+        items: Vec<WorkspaceSnapshotSummary>,
+    },
+    WorkspaceSnapshotError {
+        error: String,
     },
 }
 
@@ -1618,6 +1644,26 @@ mod tests {
                 "ExitReaderMode",
             ),
             (UiCommand::NewWindow, "NewWindow"),
+            (UiCommand::ListWorkspaceSnapshots, "ListWorkspaceSnapshots"),
+            (
+                UiCommand::SaveWorkspaceSnapshot {
+                    name: Some("Focus".to_string()),
+                },
+                "SaveWorkspaceSnapshot",
+            ),
+            (
+                UiCommand::RestoreWorkspaceSnapshot {
+                    id: "ws-1".to_string(),
+                },
+                "RestoreWorkspaceSnapshot",
+            ),
+            (
+                UiCommand::DeleteWorkspaceSnapshot {
+                    id: "ws-1".to_string(),
+                },
+                "DeleteWorkspaceSnapshot",
+            ),
+            (UiCommand::FocusActiveTab, "FocusActiveTab"),
         ];
 
         for (cmd, tag) in commands {
@@ -2082,6 +2128,23 @@ mod tests {
                     active: true,
                 },
                 "ReaderModeChanged",
+            ),
+            (
+                HostEvent::WorkspaceSnapshotsUpdated {
+                    items: vec![WorkspaceSnapshotSummary {
+                        id: "ws-1".to_string(),
+                        name: "Dev".to_string(),
+                        tab_count: 3,
+                        created_at: 1700000000,
+                    }],
+                },
+                "WorkspaceSnapshotsUpdated",
+            ),
+            (
+                HostEvent::WorkspaceSnapshotError {
+                    error: "invalid layout".to_string(),
+                },
+                "WorkspaceSnapshotError",
             ),
         ];
 

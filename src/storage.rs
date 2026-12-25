@@ -9,7 +9,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::ipc::{
     AddonKind, ClearRange, HistoryEntry, InstalledAddon, PasswordSummary, PermissionDecision,
-    PermissionKind, SearchResult, SearchSource, Shortcut,
+    PermissionKind, SearchResult, SearchSource, Shortcut, WorkspaceSnapshotSummary,
 };
 
 const SCHEMA_SQL: &str = "
@@ -159,6 +159,14 @@ CREATE TABLE IF NOT EXISTS security_exceptions (
     host TEXT PRIMARY KEY,
     allow_http INTEGER NOT NULL DEFAULT 0,
     allow_invalid_cert INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS workspace_snapshots (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    layout_json TEXT NOT NULL,
+    tab_count INTEGER NOT NULL,
     created_at INTEGER NOT NULL
 );
 ";
@@ -1306,6 +1314,63 @@ impl Storage {
         self.conn.execute("DELETE FROM downloads", [])?;
         Ok(())
     }
+
+    // --- Snapshots de workspaces BSP ---
+
+    pub fn save_workspace_snapshot(
+        &mut self,
+        id: &str,
+        name: &str,
+        layout_json: &str,
+        tab_count: usize,
+    ) -> rusqlite::Result<()> {
+        let now = unix_timestamp();
+        self.conn.execute(
+            "INSERT INTO workspace_snapshots (id, name, layout_json, tab_count, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(id) DO UPDATE SET
+                 name = excluded.name,
+                 layout_json = excluded.layout_json,
+                 tab_count = excluded.tab_count,
+                 created_at = excluded.created_at",
+            params![id, name, layout_json, tab_count as i64, now],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_workspace_snapshots(&self) -> rusqlite::Result<Vec<WorkspaceSnapshotSummary>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, name, tab_count, created_at
+             FROM workspace_snapshots
+             ORDER BY created_at DESC, rowid DESC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok(WorkspaceSnapshotSummary {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                tab_count: row.get::<_, i64>(2)?.max(0) as usize,
+                created_at: row.get(3)?,
+            })
+        })?;
+        rows.collect()
+    }
+
+    pub fn get_workspace_snapshot(&self, id: &str) -> rusqlite::Result<Option<(String, String)>> {
+        self.conn
+            .query_row(
+                "SELECT name, layout_json FROM workspace_snapshots WHERE id = ?1",
+                params![id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+    }
+
+    pub fn delete_workspace_snapshot(&mut self, id: &str) -> rusqlite::Result<bool> {
+        let changed = self
+            .conn
+            .execute("DELETE FROM workspace_snapshots WHERE id = ?1", params![id])?;
+        Ok(changed > 0)
+    }
 }
 
 fn permission_kind_key(kind: PermissionKind) -> &'static str {
@@ -1468,5 +1533,51 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(stored, (vec![1u8; 12], vec![2u8; 16]));
+    }
+
+    #[test]
+    fn workspace_snapshots_crud_and_idempotent_init() {
+        let mut storage = Storage::open_in_memory().unwrap();
+        storage.init().unwrap();
+
+        assert!(storage.list_workspace_snapshots().unwrap().is_empty());
+
+        storage
+            .save_workspace_snapshot(
+                "ws-1",
+                "Research",
+                r#"{"kind":"leaf","url":"https://rust-lang.org","title":"Rust"}"#,
+                1,
+            )
+            .unwrap();
+        storage
+            .save_workspace_snapshot(
+                "ws-2",
+                "Split Dev",
+                r#"{"kind":"split","direction":"horizontal","ratio":0.5,"first":{"kind":"leaf","url":"https://docs.rs","title":"Docs"},"second":{"kind":"leaf","url":"app://newtab","title":"New Tab"}}"#,
+                2,
+            )
+            .unwrap();
+
+        let list = storage.list_workspace_snapshots().unwrap();
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].id, "ws-2");
+        assert_eq!(list[0].tab_count, 2);
+        assert_eq!(list[1].id, "ws-1");
+        assert_eq!(list[1].tab_count, 1);
+
+        let loaded = storage.get_workspace_snapshot("ws-1").unwrap().unwrap();
+        assert_eq!(loaded.0, "Research");
+        assert!(loaded.1.contains("https://rust-lang.org"));
+        assert!(storage.get_workspace_snapshot("missing").unwrap().is_none());
+
+        storage.init().unwrap();
+        assert_eq!(storage.list_workspace_snapshots().unwrap().len(), 2);
+
+        assert!(storage.delete_workspace_snapshot("ws-1").unwrap());
+        assert!(!storage.delete_workspace_snapshot("ws-1").unwrap());
+        let after = storage.list_workspace_snapshots().unwrap();
+        assert_eq!(after.len(), 1);
+        assert_eq!(after[0].id, "ws-2");
     }
 }

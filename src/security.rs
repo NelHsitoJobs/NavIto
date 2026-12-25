@@ -295,7 +295,61 @@ pub fn is_privileged_command(command: &UiCommand) -> bool {
             | UiCommand::ToggleReaderMode
             | UiCommand::NewWindow
             | UiCommand::SetChromeOverlayRects { .. }
+            | UiCommand::ListWorkspaceSnapshots
+            | UiCommand::SaveWorkspaceSnapshot { .. }
+            | UiCommand::RestoreWorkspaceSnapshot { .. }
+            | UiCommand::DeleteWorkspaceSnapshot { .. }
+            | UiCommand::FocusActiveTab
     )
+}
+
+pub const MAX_SNAPSHOT_NAME_CHARS: usize = 60;
+
+pub fn is_allowed_snapshot_url(url: &str) -> bool {
+    if url.is_empty() || url.len() > 2048 {
+        return false;
+    }
+    if url.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return false;
+    }
+    let lower = url.to_ascii_lowercase();
+    if let Some(rest) = lower
+        .strip_prefix("http://")
+        .or_else(|| lower.strip_prefix("https://"))
+    {
+        return !rest.is_empty() && !rest.starts_with('/');
+    }
+    if lower == "app://newtab"
+        || lower.starts_with("app://newtab/")
+        || lower.starts_with("app://newtab?")
+        || lower.starts_with("app://newtab#")
+    {
+        return true;
+    }
+    if lower == "app://settings"
+        || lower.starts_with("app://settings/")
+        || lower.starts_with("app://settings?")
+        || lower.starts_with("app://settings#")
+    {
+        return true;
+    }
+    false
+}
+
+pub fn sanitize_snapshot_name(raw: Option<&str>, fallback_index: usize) -> String {
+    let cleaned: String = raw
+        .unwrap_or_default()
+        .trim()
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(MAX_SNAPSHOT_NAME_CHARS)
+        .collect();
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        format!("Workspace {fallback_index}")
+    } else {
+        trimmed.to_string()
+    }
 }
 
 pub fn is_privileged_tab_url(url: &str) -> bool {
@@ -922,5 +976,79 @@ mod tests {
                 cmd
             ));
         }
+    }
+
+    #[test]
+    fn restricts_workspace_snapshot_commands_to_privileged_origins() {
+        let cases = [
+            UiCommand::ListWorkspaceSnapshots,
+            UiCommand::SaveWorkspaceSnapshot {
+                name: Some("Work".to_string()),
+            },
+            UiCommand::RestoreWorkspaceSnapshot {
+                id: "ws-1".to_string(),
+            },
+            UiCommand::DeleteWorkspaceSnapshot {
+                id: "ws-1".to_string(),
+            },
+            UiCommand::FocusActiveTab,
+        ];
+        for cmd in &cases {
+            assert!(is_privileged_command(cmd));
+            assert!(is_command_allowed_from_origin(
+                WebViewSource::ChromeUi,
+                None,
+                cmd
+            ));
+            assert!(is_command_allowed_from_origin(
+                WebViewSource::Tab(1),
+                Some("app://settings"),
+                cmd
+            ));
+            assert!(!is_command_allowed_from_origin(
+                WebViewSource::Tab(2),
+                Some("https://example.com"),
+                cmd
+            ));
+        }
+    }
+
+    #[test]
+    fn validates_allowed_snapshot_urls() {
+        assert!(is_allowed_snapshot_url("https://example.com"));
+        assert!(is_allowed_snapshot_url("HTTP://localhost:3000/test"));
+        assert!(is_allowed_snapshot_url("app://newtab"));
+        assert!(is_allowed_snapshot_url("app://newtab/"));
+        assert!(is_allowed_snapshot_url("app://newtab?foo=1"));
+        assert!(is_allowed_snapshot_url("app://settings#privacy"));
+        assert!(is_allowed_snapshot_url("APP://SETTINGS"));
+
+        assert!(!is_allowed_snapshot_url(""));
+        assert!(!is_allowed_snapshot_url("https://"));
+        assert!(!is_allowed_snapshot_url("http:///no-host"));
+        assert!(!is_allowed_snapshot_url("https://example.com/a b"));
+        assert!(!is_allowed_snapshot_url("https://example.com/\n"));
+        assert!(!is_allowed_snapshot_url("javascript:alert(1)"));
+        assert!(!is_allowed_snapshot_url("data:text/html,<script>1</script>"));
+        assert!(!is_allowed_snapshot_url("file:///C:/Windows/win.ini"));
+        assert!(!is_allowed_snapshot_url("chrome://settings"));
+        assert!(!is_allowed_snapshot_url("edge://flags"));
+        assert!(!is_allowed_snapshot_url("about:blank"));
+        assert!(!is_allowed_snapshot_url("app://newtab-evil"));
+        assert!(!is_allowed_snapshot_url("app://settings2"));
+        assert!(!is_allowed_snapshot_url("app://blocked?url=x"));
+    }
+
+    #[test]
+    fn sanitizes_snapshot_names() {
+        assert_eq!(sanitize_snapshot_name(None, 3), "Workspace 3");
+        assert_eq!(sanitize_snapshot_name(Some("   "), 2), "Workspace 2");
+        assert_eq!(sanitize_snapshot_name(Some("\n\t\r"), 1), "Workspace 1");
+        assert_eq!(
+            sanitize_snapshot_name(Some("  Dev\u{0007} Split  "), 4),
+            "Dev Split"
+        );
+        let long = "a".repeat(120);
+        assert_eq!(sanitize_snapshot_name(Some(&long), 1).chars().count(), 60);
     }
 }

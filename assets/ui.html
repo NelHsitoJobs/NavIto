@@ -143,27 +143,6 @@
 
     <div id="bookmarks-bar" class="bookmarks-bar hidden" aria-label="Bookmarks bar"></div>
 
-    <div id="palette-overlay" class="palette-overlay hidden" role="dialog" aria-label="Command palette">
-      <div class="palette-top">
-        <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
-          <circle cx="7" cy="7" r="4.5" />
-          <path d="M10.5 10.5L13.5 13.5" />
-        </svg>
-        <input
-          id="palette-input"
-          class="palette-input"
-          type="text"
-          autocomplete="off"
-          spellcheck="false"
-          placeholder="Open tabs, history, bookmarks, bangs or math (e.g. (12+8)*3)"
-          data-i18n-placeholder="ui.palette_ph"
-        />
-        <span id="palette-status" class="palette-status hidden"></span>
-        <button id="btn-palette-close" class="kbd-trigger" type="button">Esc</button>
-      </div>
-      <div id="palette-results" class="palette-results"></div>
-    </div>
-
     <div id="dock-overlay" class="dock-overlay hidden" aria-label="Dock zones">
       <span class="dock-label" data-i18n="ui.dock_label">Dock:</span>
       <button class="dock-zone" type="button" data-zone="left" data-i18n="ui.dock_left">Left</button>
@@ -375,6 +354,38 @@
     </button>
   </div>
 
+  <div id="palette-overlay" class="palette-overlay hidden" role="dialog" aria-label="Command palette" data-i18n-aria="ui.menu_palette">
+    <div class="palette-top">
+      <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
+        <circle cx="7" cy="7" r="4.5" />
+        <path d="M10.5 10.5L13.5 13.5" />
+      </svg>
+      <input
+        id="palette-input"
+        class="palette-input"
+        type="text"
+        autocomplete="off"
+        spellcheck="false"
+        placeholder="Search tabs, > actions, @ tabs, # workspaces, or math..."
+        data-i18n-placeholder="ui.palette_ph"
+      />
+      <span id="palette-status" class="palette-status hidden"></span>
+      <button id="btn-palette-close" class="kbd-trigger" type="button">Esc</button>
+    </div>
+    <div class="palette-hints">
+      <button class="palette-hint-btn" type="button" data-prefix=">" data-i18n="ui.palette_hint_actions">&gt; Actions</button>
+      <button class="palette-hint-btn" type="button" data-prefix="@" data-i18n="ui.palette_hint_tabs">@ Tabs</button>
+      <button class="palette-hint-btn" type="button" data-prefix="#" data-i18n="ui.palette_hint_workspaces"># Workspaces</button>
+    </div>
+    <div id="palette-results" class="palette-results" role="listbox"></div>
+    <div class="palette-footer">
+      <span data-i18n="ui.palette_footer_nav">↑↓ Navigate</span>
+      <span data-i18n="ui.palette_footer_run">Enter Run</span>
+      <span data-i18n="ui.palette_footer_newtab">Ctrl+Enter New tab</span>
+      <span data-i18n="ui.palette_footer_prefix">Tab Prefix</span>
+    </div>
+  </div>
+
   <div id="tiling-overlay" class="tiling-overlay hidden" role="dialog" aria-label="Tiling" data-i18n-aria="ui.tiling_title">
     <div class="tiling-head">
       <span class="overlay-title" data-i18n="ui.tiling_title">Tiling</span>
@@ -410,6 +421,24 @@
         <span data-i18n="ui.tile_single">Single View</span>
       </button>
       <div id="tiling-splits" class="tiling-splits hidden"></div>
+    </div>
+    <div class="more-divider" role="separator"></div>
+    <div class="tiling-workspaces">
+      <div class="more-section-label" data-i18n="ui.workspaces_title">Workspaces / Snapshots</div>
+      <div class="snapshot-save-row">
+        <input
+          id="snapshot-name-input"
+          class="snapshot-name-input"
+          type="text"
+          maxlength="60"
+          autocomplete="off"
+          spellcheck="false"
+          placeholder="Workspace name (optional)"
+          data-i18n-placeholder="ui.snapshot_ph"
+        />
+        <button id="btn-save-snapshot" class="snapshot-save-btn" type="button" data-i18n="ui.snapshot_save">Save layout</button>
+      </div>
+      <div id="workspace-snapshots-list" class="workspace-snapshots-list"></div>
     </div>
   </div>
 

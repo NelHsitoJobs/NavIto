@@ -18,6 +18,88 @@ pub const MIN_SPLIT_RATIO: f32 = 0.2;
 pub const MAX_SPLIT_RATIO: f32 = 0.8;
 pub const DEFAULT_SPLIT_RATIO: f32 = 0.5;
 pub const MAX_CLOSED_TABS: usize = 20;
+pub const MAX_SNAPSHOT_LEAVES: usize = 8;
+pub const MAX_SNAPSHOT_DEPTH: usize = 8;
+pub const MAX_SNAPSHOT_TITLE_LEN: usize = 200;
+pub const MAX_SNAPSHOT_URL_LEN: usize = 2048;
+
+// --- Snapshots serializables del árbol BSP ---
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum WorkspaceSnapshotNode {
+    Leaf {
+        url: String,
+        title: String,
+    },
+    Split {
+        direction: SplitDir,
+        ratio: f32,
+        first: Box<WorkspaceSnapshotNode>,
+        second: Box<WorkspaceSnapshotNode>,
+    },
+}
+
+pub fn normalize_snapshot_ratios(node: &mut WorkspaceSnapshotNode) {
+    if let WorkspaceSnapshotNode::Split {
+        ratio,
+        first,
+        second,
+        ..
+    } = node
+    {
+        *ratio = clamp_split_ratio(*ratio);
+        normalize_snapshot_ratios(first);
+        normalize_snapshot_ratios(second);
+    }
+}
+
+pub fn validate_snapshot_node(node: &WorkspaceSnapshotNode) -> Result<usize, String> {
+    fn visit(node: &WorkspaceSnapshotNode, depth: usize) -> Result<usize, String> {
+        if depth > MAX_SNAPSHOT_DEPTH {
+            return Err("Snapshot layout exceeds maximum nesting depth".to_string());
+        }
+        match node {
+            WorkspaceSnapshotNode::Leaf { url, title } => {
+                if url.len() > MAX_SNAPSHOT_URL_LEN {
+                    return Err("Snapshot URL exceeds maximum length".to_string());
+                }
+                if !crate::security::is_allowed_snapshot_url(url) {
+                    return Err("Snapshot contains a disallowed URL scheme".to_string());
+                }
+                if title.chars().count() > MAX_SNAPSHOT_TITLE_LEN {
+                    return Err("Snapshot title exceeds maximum length".to_string());
+                }
+                Ok(1)
+            }
+            WorkspaceSnapshotNode::Split {
+                ratio,
+                first,
+                second,
+                ..
+            } => {
+                if !ratio.is_finite() {
+                    return Err("Snapshot split ratio must be finite".to_string());
+                }
+                let left = visit(first, depth + 1)?;
+                let right = visit(second, depth + 1)?;
+                let total = left + right;
+                if total > MAX_SNAPSHOT_LEAVES {
+                    return Err(format!(
+                        "Snapshot exceeds maximum pane limit ({MAX_SNAPSHOT_LEAVES})"
+                    ));
+                }
+                Ok(total)
+            }
+        }
+    }
+
+    let count = visit(node, 0)?;
+    if count == 0 {
+        return Err("Snapshot must contain at least one pane".to_string());
+    }
+    Ok(count)
+}
 
 // --- Tipos del árbol BSP ---
 
@@ -1143,10 +1225,88 @@ impl TabManager {
         id
     }
 
-    fn allocate_split_id(&mut self) -> u64 {
+    pub fn allocate_split_id(&mut self) -> u64 {
         let id = self.next_split_id;
         self.next_split_id += 1;
         id
+    }
+
+    pub fn capture_workspace_snapshot(&self) -> Result<(WorkspaceSnapshotNode, usize), String> {
+        let build_leaf = |tab_id: TabId| -> Result<WorkspaceSnapshotNode, String> {
+            let tab = self
+                .tabs
+                .get(&tab_id)
+                .ok_or_else(|| "Snapshot references a missing tab".to_string())?;
+            let safe_url = if crate::security::is_allowed_snapshot_url(&tab.url) {
+                tab.url.clone()
+            } else {
+                "app://newtab".to_string()
+            };
+            let safe_title: String = tab
+                .title
+                .chars()
+                .filter(|c| !c.is_control())
+                .take(MAX_SNAPSHOT_TITLE_LEN)
+                .collect();
+            Ok(WorkspaceSnapshotNode::Leaf {
+                url: safe_url,
+                title: safe_title,
+            })
+        };
+
+        let capture_node = |root: &TileNode| -> Result<WorkspaceSnapshotNode, String> {
+            fn walk(
+                node: &TileNode,
+                build_leaf: &impl Fn(TabId) -> Result<WorkspaceSnapshotNode, String>,
+            ) -> Result<WorkspaceSnapshotNode, String> {
+                match node {
+                    TileNode::Leaf { tab_id } => build_leaf(*tab_id),
+                    TileNode::Split {
+                        direction,
+                        ratio,
+                        first,
+                        second,
+                        ..
+                    } => Ok(WorkspaceSnapshotNode::Split {
+                        direction: *direction,
+                        ratio: clamp_split_ratio(*ratio),
+                        first: Box::new(walk(first, build_leaf)?),
+                        second: Box::new(walk(second, build_leaf)?),
+                    }),
+                }
+            }
+            walk(root, &build_leaf)
+        };
+
+        let mut snapshot = if let Some(root) = self.tile_root.as_ref() {
+            capture_node(root)?
+        } else if let Some(active_id) = self.active_id {
+            build_leaf(active_id)?
+        } else {
+            return Err("No active tab available to snapshot".to_string());
+        };
+        normalize_snapshot_ratios(&mut snapshot);
+        let leaf_count = validate_snapshot_node(&snapshot)?;
+        Ok((snapshot, leaf_count))
+    }
+
+    pub fn insert_tab_for_restore(&mut self, mut tab: Tab) -> TabId {
+        let id = tab.id;
+        tab.last_active_at = std::time::Instant::now();
+        if let Some(wv) = tab.webview.as_ref() {
+            let _ = wv.set_visible(false);
+        }
+        self.order.push(id);
+        self.tabs.insert(id, tab);
+        id
+    }
+
+    pub fn replace_tile_root(&mut self, root: TileNode, active_id: TabId, area: (f64, f64, f64, f64)) {
+        self.saved_tile_root = None;
+        self.tile_root = Some(root);
+        self.active_id = Some(active_id);
+        self.resize_layout(area.0, area.1, area.2, area.3);
+        self.focus_active();
     }
 
     pub fn insert_and_activate(&mut self, mut tab: Tab, bounds: Rect) -> TabId {
@@ -2554,5 +2714,196 @@ mod tests {
             auto_hibernate_threshold(true, 15),
             std::time::Duration::from_secs(3 * 60)
         );
+    }
+
+    #[test]
+    fn workspace_snapshot_roundtrip_and_validation() {
+        let mut mgr = TabManager::new();
+        for (id, url, title) in [
+            (1_u64, "https://rust-lang.org", "Rust"),
+            (2_u64, "https://docs.rs", "Docs"),
+            (3_u64, "javascript:alert(1)", "Unsafe"),
+        ] {
+            mgr.order.push(id);
+            mgr.tabs.insert(
+                id,
+                Tab {
+                    id,
+                    title: title.to_string(),
+                    url: url.to_string(),
+                    favicon: String::new(),
+                    is_transparent: false,
+                    is_playing_audio: false,
+                    is_muted: false,
+                    pinned: false,
+                    hibernated: false,
+                    last_active_at: std::time::Instant::now(),
+                    zoom_factor: 1.0,
+                    webview: None,
+                },
+            );
+        }
+        mgr.active_id = Some(1);
+        mgr.tile_root = Some(TileNode::Split {
+            id: 1,
+            direction: SplitDir::Horizontal,
+            ratio: 0.35,
+            first: Box::new(TileNode::leaf(1)),
+            second: Box::new(TileNode::Split {
+                id: 2,
+                direction: SplitDir::Vertical,
+                ratio: 0.95,
+                first: Box::new(TileNode::leaf(2)),
+                second: Box::new(TileNode::leaf(3)),
+            }),
+        });
+
+        let (snap, count) = mgr.capture_workspace_snapshot().unwrap();
+        assert_eq!(count, 3);
+        let json = serde_json::to_string(&snap).unwrap();
+        let mut decoded: WorkspaceSnapshotNode = serde_json::from_str(&json).unwrap();
+        normalize_snapshot_ratios(&mut decoded);
+        assert_eq!(validate_snapshot_node(&decoded).unwrap(), 3);
+
+        match decoded {
+            WorkspaceSnapshotNode::Split {
+                direction,
+                ratio,
+                first,
+                second,
+            } => {
+                assert_eq!(direction, SplitDir::Horizontal);
+                assert!((ratio - 0.35).abs() < 1e-5);
+                assert_eq!(
+                    *first,
+                    WorkspaceSnapshotNode::Leaf {
+                        url: "https://rust-lang.org".to_string(),
+                        title: "Rust".to_string(),
+                    }
+                );
+                match *second {
+                    WorkspaceSnapshotNode::Split {
+                        direction: d2,
+                        ratio: r2,
+                        second: leaf3,
+                        ..
+                    } => {
+                        assert_eq!(d2, SplitDir::Vertical);
+                        assert_eq!(r2, MAX_SPLIT_RATIO);
+                        assert_eq!(
+                            *leaf3,
+                            WorkspaceSnapshotNode::Leaf {
+                                url: "app://newtab".to_string(),
+                                title: "Unsafe".to_string(),
+                            }
+                        );
+                    }
+                    _ => panic!("expected nested split"),
+                }
+            }
+            _ => panic!("expected root split"),
+        }
+    }
+
+    #[test]
+    fn workspace_snapshot_clamps_bad_ratios_and_rejects_bad_nodes() {
+        let mut nan_node = WorkspaceSnapshotNode::Split {
+            direction: SplitDir::Horizontal,
+            ratio: f32::NAN,
+            first: Box::new(WorkspaceSnapshotNode::Leaf {
+                url: "https://example.com".to_string(),
+                title: "A".to_string(),
+            }),
+            second: Box::new(WorkspaceSnapshotNode::Leaf {
+                url: "app://settings".to_string(),
+                title: "B".to_string(),
+            }),
+        };
+        assert!(validate_snapshot_node(&nan_node).is_err());
+        normalize_snapshot_ratios(&mut nan_node);
+        assert_eq!(validate_snapshot_node(&nan_node).unwrap(), 2);
+        if let WorkspaceSnapshotNode::Split { ratio, .. } = nan_node {
+            assert_eq!(ratio, DEFAULT_SPLIT_RATIO);
+        }
+
+        let mut inf_node = WorkspaceSnapshotNode::Split {
+            direction: SplitDir::Vertical,
+            ratio: f32::INFINITY,
+            first: Box::new(WorkspaceSnapshotNode::Leaf {
+                url: "https://a.example".to_string(),
+                title: "A".to_string(),
+            }),
+            second: Box::new(WorkspaceSnapshotNode::Leaf {
+                url: "https://b.example".to_string(),
+                title: "B".to_string(),
+            }),
+        };
+        normalize_snapshot_ratios(&mut inf_node);
+        if let WorkspaceSnapshotNode::Split { ratio, .. } = inf_node {
+            assert_eq!(ratio, DEFAULT_SPLIT_RATIO);
+        }
+
+        for bad_url in ["javascript:alert(1)", "file:///C:/secret.txt", "data:text/html,x"] {
+            let bad = WorkspaceSnapshotNode::Leaf {
+                url: bad_url.to_string(),
+                title: "Bad".to_string(),
+            };
+            assert!(validate_snapshot_node(&bad).is_err());
+        }
+
+        let mut tree = WorkspaceSnapshotNode::Leaf {
+            url: "https://example.com/0".to_string(),
+            title: "0".to_string(),
+        };
+        for i in 1..=MAX_SNAPSHOT_LEAVES {
+            tree = WorkspaceSnapshotNode::Split {
+                direction: SplitDir::Horizontal,
+                ratio: 0.5,
+                first: Box::new(tree),
+                second: Box::new(WorkspaceSnapshotNode::Leaf {
+                    url: format!("https://example.com/{i}"),
+                    title: format!("{i}"),
+                }),
+            };
+        }
+        assert!(validate_snapshot_node(&tree).is_err());
+    }
+
+    #[test]
+    fn replace_tile_root_clears_saved_root_and_sets_active() {
+        let mut mgr = TabManager::new();
+        for id in [1_u64, 2_u64, 3_u64] {
+            mgr.order.push(id);
+            mgr.tabs.insert(
+                id,
+                Tab {
+                    id,
+                    title: format!("T{id}"),
+                    url: "https://example.com".to_string(),
+                    favicon: String::new(),
+                    is_transparent: false,
+                    is_playing_audio: false,
+                    is_muted: false,
+                    pinned: false,
+                    hibernated: false,
+                    last_active_at: std::time::Instant::now(),
+                    zoom_factor: 1.0,
+                    webview: None,
+                },
+            );
+        }
+        mgr.saved_tile_root = Some(TileNode::leaf(3));
+        mgr.active_id = Some(3);
+        let new_root = TileNode::Split {
+            id: 42,
+            direction: SplitDir::Horizontal,
+            ratio: 0.4,
+            first: Box::new(TileNode::leaf(1)),
+            second: Box::new(TileNode::leaf(2)),
+        };
+        mgr.replace_tile_root(new_root.clone(), 1, (0.0, 78.0, 1000.0, 700.0));
+        assert!(mgr.saved_tile_root.is_none());
+        assert_eq!(mgr.active_id(), Some(1));
+        assert_eq!(mgr.tile_root, Some(new_root));
     }
 }

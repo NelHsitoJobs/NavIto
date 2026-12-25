@@ -3047,6 +3047,7 @@ impl BrowserApp {
                 }
                 if kind == "chrome" {
                     self.emit_downloads_list();
+                    self.emit_workspace_snapshots();
                 }
             }
             UiCommand::RespondPermission {
@@ -3871,6 +3872,60 @@ impl BrowserApp {
                     detached.window.set_focus();
                 }
             }
+            UiCommand::ListWorkspaceSnapshots => {
+                self.emit_workspace_snapshots();
+            }
+            UiCommand::SaveWorkspaceSnapshot { name } => {
+                let result = (|| -> Result<(), String> {
+                    let (snapshot, tab_count) = self.tabs.capture_workspace_snapshot()?;
+                    let fallback_idx = self
+                        .storage
+                        .list_workspace_snapshots()
+                        .map(|items| items.len() + 1)
+                        .unwrap_or(1);
+                    let safe_name =
+                        security::sanitize_snapshot_name(name.as_deref(), fallback_idx);
+                    let layout_json = serde_json::to_string(&snapshot)
+                        .map_err(|e| format!("Failed to serialize snapshot: {e}"))?;
+                    let ts = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_millis())
+                        .unwrap_or(0);
+                    let nonce = mcp::generate_token();
+                    let short: String = nonce.chars().take(8).collect();
+                    let id = format!("ws-{ts}-{short}");
+                    self.storage
+                        .save_workspace_snapshot(&id, &safe_name, &layout_json, tab_count)
+                        .map_err(|e| format!("Failed to save snapshot: {e}"))?;
+                    Ok(())
+                })();
+                match result {
+                    Ok(()) => self.emit_workspace_snapshots(),
+                    Err(error) => {
+                        eprintln!("[NavIto] Save workspace snapshot error: {error}");
+                        self.send_to_chrome(&HostEvent::WorkspaceSnapshotError { error });
+                    }
+                }
+            }
+            UiCommand::RestoreWorkspaceSnapshot { id } => {
+                if let Err(error) = self.restore_workspace_snapshot(&id) {
+                    eprintln!("[NavIto] Restore workspace snapshot error ({id}): {error}");
+                    self.send_to_chrome(&HostEvent::WorkspaceSnapshotError { error });
+                }
+            }
+            UiCommand::DeleteWorkspaceSnapshot { id } => {
+                match self.storage.delete_workspace_snapshot(&id) {
+                    Ok(_) => self.emit_workspace_snapshots(),
+                    Err(err) => {
+                        let error = format!("Failed to delete snapshot: {err}");
+                        eprintln!("[NavIto] {error}");
+                        self.send_to_chrome(&HostEvent::WorkspaceSnapshotError { error });
+                    }
+                }
+            }
+            UiCommand::FocusActiveTab => {
+                self.tabs.focus_active();
+            }
         }
 
         FlowAction::Continue
@@ -4446,6 +4501,125 @@ impl BrowserApp {
     fn broadcast_tabs(&self) {
         let (tabs, active_id) = self.tabs.snapshot();
         self.send_to_chrome(&HostEvent::TabsUpdated { tabs, active_id });
+    }
+
+    fn emit_workspace_snapshots(&self) {
+        match self.storage.list_workspace_snapshots() {
+            Ok(items) => {
+                self.send_to_chrome(&HostEvent::WorkspaceSnapshotsUpdated { items });
+            }
+            Err(err) => {
+                let error = format!("Failed to load workspace snapshots: {err}");
+                eprintln!("[NavIto] {error}");
+                self.send_to_chrome(&HostEvent::WorkspaceSnapshotError { error });
+            }
+        }
+    }
+
+    fn restore_workspace_snapshot(&mut self, id: &str) -> Result<(), String> {
+        let Some((_name, layout_json)) = self
+            .storage
+            .get_workspace_snapshot(id)
+            .map_err(|e| format!("Failed to read snapshot: {e}"))?
+        else {
+            return Err("Workspace snapshot not found".to_string());
+        };
+        let mut snapshot: crate::tabs::WorkspaceSnapshotNode =
+            serde_json::from_str(&layout_json)
+                .map_err(|e| format!("Invalid snapshot layout: {e}"))?;
+        crate::tabs::normalize_snapshot_ratios(&mut snapshot);
+        crate::tabs::validate_snapshot_node(&snapshot)?;
+
+        fn collect_leaves<'a>(
+            node: &'a crate::tabs::WorkspaceSnapshotNode,
+            out: &mut Vec<(&'a str, &'a str)>,
+        ) {
+            match node {
+                crate::tabs::WorkspaceSnapshotNode::Leaf { url, title } => {
+                    out.push((url.as_str(), title.as_str()));
+                }
+                crate::tabs::WorkspaceSnapshotNode::Split { first, second, .. } => {
+                    collect_leaves(first, out);
+                    collect_leaves(second, out);
+                }
+            }
+        }
+
+        let mut leaf_specs = Vec::new();
+        collect_leaves(&snapshot, &mut leaf_specs);
+        let mut built_tabs = Vec::with_capacity(leaf_specs.len());
+        for (url, title) in leaf_specs {
+            let (mut tab, _bounds) = self
+                .build_tab(url)
+                .map_err(|e| format!("Failed to create pane tab: {e}"))?;
+            if !title.trim().is_empty() && !tab.is_transparent {
+                tab.title = title.trim().to_string();
+            }
+            built_tabs.push(tab);
+        }
+
+        let mut iter = built_tabs.into_iter();
+        fn build_tree(
+            node: &crate::tabs::WorkspaceSnapshotNode,
+            tabs: &mut TabManager,
+            iter: &mut std::vec::IntoIter<Tab>,
+            first_tab_id: &mut Option<TabId>,
+        ) -> Result<crate::tabs::TileNode, String> {
+            match node {
+                crate::tabs::WorkspaceSnapshotNode::Leaf { .. } => {
+                    let tab = iter
+                        .next()
+                        .ok_or_else(|| "Snapshot tab count mismatch".to_string())?;
+                    let tab_id = tabs.insert_tab_for_restore(tab);
+                    if first_tab_id.is_none() {
+                        *first_tab_id = Some(tab_id);
+                    }
+                    Ok(crate::tabs::TileNode::leaf(tab_id))
+                }
+                crate::tabs::WorkspaceSnapshotNode::Split {
+                    direction,
+                    ratio,
+                    first,
+                    second,
+                } => {
+                    let first_node = build_tree(first, tabs, iter, first_tab_id)?;
+                    let second_node = build_tree(second, tabs, iter, first_tab_id)?;
+                    Ok(crate::tabs::TileNode::Split {
+                        id: tabs.allocate_split_id(),
+                        direction: *direction,
+                        ratio: crate::tabs::clamp_split_ratio(*ratio),
+                        first: Box::new(first_node),
+                        second: Box::new(second_node),
+                    })
+                }
+            }
+        }
+
+        let mut first_tab_id = None;
+        let root = build_tree(&snapshot, &mut self.tabs, &mut iter, &mut first_tab_id)?;
+        let active_id =
+            first_tab_id.ok_or_else(|| "Snapshot contained no panes".to_string())?;
+
+        let area = self.current_content_area();
+        self.tabs.replace_tile_root(root, active_id, area);
+        self.reconcile_window_geometry(self.window.id());
+        if let Some(active) = self.tabs.active_tab() {
+            self.send_to_chrome(&HostEvent::UrlChanged {
+                tab_id: active.id,
+                url: active.url.clone(),
+                title: active.title.clone(),
+                is_transparent: active.is_transparent,
+            });
+            self.emit_adblock_stats(active.id, &active.url);
+        }
+        self.schedule_suspend_for_hidden_tabs();
+        self.broadcast_tabs();
+        self.broadcast_tile_layout();
+        if self.resource_monitor_open {
+            self.emit_resource_stats();
+        }
+        self.save_session();
+        Ok(())
     }
 
     fn sync_dividers_for_window(&mut self, window_id: WindowId) {
@@ -7275,6 +7449,31 @@ impl BrowserApp {
                 };
                 if changed {
                     self.reconcile_window_geometry(window_id);
+                }
+            }
+            UiCommand::FocusActiveTab => {
+                if let Some(detached) = self.detached_windows.get(&window_id) {
+                    detached.tabs.focus_active();
+                }
+            }
+            UiCommand::ListWorkspaceSnapshots => {
+                if let Some(detached) = self.detached_windows.get(&window_id)
+                    && let Ok(items) = self.storage.list_workspace_snapshots()
+                    && let Ok(script) = (HostEvent::WorkspaceSnapshotsUpdated { items }).to_script()
+                {
+                    let _ = detached.chrome_ui.evaluate_script(&script);
+                }
+            }
+            UiCommand::SaveWorkspaceSnapshot { .. }
+            | UiCommand::RestoreWorkspaceSnapshot { .. }
+            | UiCommand::DeleteWorkspaceSnapshot { .. } => {
+                if let Some(detached) = self.detached_windows.get(&window_id)
+                    && let Ok(script) = (HostEvent::WorkspaceSnapshotError {
+                        error: "Workspace snapshots are managed from the main window".to_string(),
+                    })
+                    .to_script()
+                {
+                    let _ = detached.chrome_ui.evaluate_script(&script);
                 }
             }
             _ => {}
