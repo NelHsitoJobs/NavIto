@@ -12,6 +12,7 @@ mod ipc;
 mod mcp;
 mod passwords;
 mod permissions;
+mod popup;
 mod search;
 mod security;
 mod settings;

@@ -202,6 +202,23 @@ pub enum AppEvent {
         tab_id: TabId,
         generation: u64,
     },
+    PopupCreated {
+        hwnd: isize,
+        parent_hwnd: isize,
+        url: String,
+        title: String,
+    },
+    PopupUpdated {
+        hwnd: isize,
+        url: Option<String>,
+        title: Option<String>,
+    },
+    PopupCloseRequested {
+        hwnd: isize,
+    },
+    PopupClosed {
+        hwnd: isize,
+    },
 }
 
 // --- Modelos serializables ---

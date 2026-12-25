@@ -206,6 +206,7 @@ struct ReconcileSnapshot {
 pub struct BrowserApp {
     window: Window,
     detached_windows: HashMap<WindowId, DetachedWindow>,
+    popups: HashMap<isize, crate::popup::PopupWindow>,
     web_context: WebContext,
     chrome_ui: WebView,
     addons_panel: Option<WebView>,
@@ -398,6 +399,7 @@ impl BrowserApp {
         let mut app = Self {
             window,
             detached_windows: HashMap::new(),
+            popups: HashMap::new(),
             web_context,
             chrome_ui,
             addons_panel: None,
@@ -476,11 +478,60 @@ impl BrowserApp {
 
     // --- Geometría y redimensionado ---
 
+    fn close_all_popups(&mut self) {
+        let all_hwnds: Vec<isize> = self.popups.keys().copied().collect();
+        for hwnd in all_hwnds {
+            self.popups.remove(&hwnd);
+            crate::popup::close_popup_window(hwnd);
+        }
+    }
+
+    fn close_popups_for_parent(&mut self, parent_hwnd: isize) {
+        let child_hwnds: Vec<isize> = self
+            .popups
+            .values()
+            .filter(|popup| popup.parent_hwnd == parent_hwnd)
+            .map(|popup| popup.hwnd)
+            .collect();
+        for hwnd in child_hwnds {
+            self.popups.remove(&hwnd);
+            crate::popup::close_popup_window(hwnd);
+        }
+    }
+
+    fn close_popups_for_detached_window(&mut self, window_id: WindowId) {
+        #[cfg(target_os = "windows")]
+        let detached_hwnd = {
+            use tao::platform::windows::WindowExtWindows;
+            self.detached_windows
+                .get(&window_id)
+                .map(|d| d.window.hwnd())
+        };
+        #[cfg(not(target_os = "windows"))]
+        let detached_hwnd: Option<isize> = None;
+        if let Some(hwnd) = detached_hwnd {
+            self.close_popups_for_parent(hwnd);
+        }
+    }
+
+    fn close_popups_for_main_window(&mut self) {
+        #[cfg(target_os = "windows")]
+        let main_hwnd = {
+            use tao::platform::windows::WindowExtWindows;
+            self.window.hwnd()
+        };
+        #[cfg(not(target_os = "windows"))]
+        let main_hwnd: isize = 0;
+        self.close_popups_for_parent(main_hwnd);
+    }
+
     pub fn handle_close_requested(&mut self, window_id: WindowId) -> bool {
         if window_id == self.window.id() {
             if self.detached_windows.is_empty() {
+                self.close_all_popups();
                 return true;
             }
+            self.close_popups_for_main_window();
             self.save_session();
             self.window.set_visible(false);
             self.main_window_hidden = true;
@@ -503,8 +554,13 @@ impl BrowserApp {
         }
         self.last_reconciled.remove(&window_id);
         self.pending_omnibox_focus.remove(&window_id);
+        self.close_popups_for_detached_window(window_id);
         self.detached_windows.remove(&window_id);
-        self.main_window_hidden && self.detached_windows.is_empty()
+        if self.main_window_hidden && self.detached_windows.is_empty() {
+            self.close_all_popups();
+            return true;
+        }
+        false
     }
 
     fn snapshot_for_window(
@@ -1286,6 +1342,13 @@ impl BrowserApp {
         let load_proxy = self.proxy.clone();
         let title_proxy = self.proxy.clone();
         let new_win_proxy = self.proxy.clone();
+        #[cfg(target_os = "windows")]
+        let parent_hwnd = {
+            use tao::platform::windows::WindowExtWindows;
+            self.window.hwnd()
+        };
+        #[cfg(not(target_os = "windows"))]
+        let parent_hwnd: isize = 0;
         let dl_start_proxy = self.proxy.clone();
         let dl_done_proxy = self.proxy.clone();
         let dl_seq = Arc::clone(&self.download_seq);
@@ -1344,12 +1407,26 @@ impl BrowserApp {
                 }
                 true
             })
-            .with_new_window_req_handler(move |url, _features| {
+            .with_new_window_req_handler(move |url, features| {
                 if let Some(kind) = addons::detect_addon_url(&url) {
                     addons::spawn_addon_download(url, kind, new_win_proxy.clone());
-                } else {
-                    let _ = new_win_proxy.send_event(AppEvent::OpenUrlInTab { url, focus: true });
+                    return NewWindowResponse::Deny;
                 }
+                if crate::popup::classify_new_window(
+                    features.size.is_some(),
+                    features.position.is_some(),
+                    None,
+                    None,
+                ) == crate::popup::NewWindowKind::Popup
+                {
+                    return crate::popup::create_oauth_popup_response(
+                        &url,
+                        &features,
+                        parent_hwnd,
+                        new_win_proxy.clone(),
+                    );
+                }
+                let _ = new_win_proxy.send_event(AppEvent::OpenUrlInTab { url, focus: true });
                 NewWindowResponse::Deny
             })
             .with_download_started_handler(move |url, dest| {
@@ -1521,6 +1598,38 @@ impl BrowserApp {
         target: &EventLoopWindowTarget<AppEvent>,
     ) -> FlowAction {
         match event {
+            AppEvent::PopupCreated {
+                hwnd,
+                parent_hwnd,
+                url,
+                title,
+            } => {
+                self.popups.insert(
+                    hwnd,
+                    crate::popup::PopupWindow::new(hwnd, parent_hwnd, url, title),
+                );
+                FlowAction::Continue
+            }
+            AppEvent::PopupUpdated { hwnd, url, title } => {
+                if let Some(popup) = self.popups.get_mut(&hwnd) {
+                    popup.update(url, title);
+                }
+                FlowAction::Continue
+            }
+            AppEvent::PopupCloseRequested { hwnd } => {
+                let parent_hwnd = self.popups.remove(&hwnd).map(|p| p.parent_hwnd);
+                crate::popup::close_popup_window(hwnd);
+                if let Some(parent) = parent_hwnd {
+                    crate::popup::restore_parent_focus(parent);
+                }
+                FlowAction::Continue
+            }
+            AppEvent::PopupClosed { hwnd } => {
+                if let Some(popup) = self.popups.remove(&hwnd) {
+                    crate::popup::restore_parent_focus(popup.parent_hwnd);
+                }
+                FlowAction::Continue
+            }
             AppEvent::Ipc { source, message } => self.handle_ipc(source, &message, target),
             AppEvent::DetachedIpc { window_id, message } => {
                 self.handle_detached_ipc(window_id, &message, target)
@@ -3349,8 +3458,10 @@ impl BrowserApp {
 
     fn close_main_window(&mut self) -> FlowAction {
         if self.detached_windows.is_empty() {
+            self.close_all_popups();
             return FlowAction::Exit;
         }
+        self.close_popups_for_main_window();
         self.window.set_visible(false);
         self.main_window_hidden = true;
         if let Some(detached) = self.detached_windows.values().next() {
@@ -4633,7 +4744,7 @@ impl BrowserApp {
     fn create_detached_tab(&mut self, window_id: WindowId, target_url: &str) -> Option<TabId> {
         let canonical = canonical_url(target_url);
         let transparent = is_transparent_url(&canonical);
-        let (tab_id, bounds) = {
+        let (tab_id, bounds, parent_hwnd) = {
             let detached = self.detached_windows.get_mut(&window_id)?;
             let id = detached.tabs.allocate_id();
             let (size, scale) = win32_client_size_and_scale(&detached.window);
@@ -4642,7 +4753,14 @@ impl BrowserApp {
                 .window_rects_physical(size, scale)
                 .1
                 .to_wry_rect();
-            (id, rect)
+            #[cfg(target_os = "windows")]
+            let hwnd = {
+                use tao::platform::windows::WindowExtWindows;
+                detached.window.hwnd()
+            };
+            #[cfg(not(target_os = "windows"))]
+            let hwnd: isize = 0;
+            (id, rect, hwnd)
         };
 
         let ipc_proxy = self.proxy.clone();
@@ -4710,16 +4828,30 @@ impl BrowserApp {
                 }
                 true
             })
-            .with_new_window_req_handler(move |url, _features| {
+            .with_new_window_req_handler(move |url, features| {
                 if let Some(kind) = addons::detect_addon_url(&url) {
                     addons::spawn_addon_download(url, kind, new_win_proxy.clone());
-                } else {
-                    let _ = new_win_proxy.send_event(AppEvent::DetachedOpenUrlInTab {
-                        window_id,
-                        url,
-                        focus: true,
-                    });
+                    return NewWindowResponse::Deny;
                 }
+                if crate::popup::classify_new_window(
+                    features.size.is_some(),
+                    features.position.is_some(),
+                    None,
+                    None,
+                ) == crate::popup::NewWindowKind::Popup
+                {
+                    return crate::popup::create_oauth_popup_response(
+                        &url,
+                        &features,
+                        parent_hwnd,
+                        new_win_proxy.clone(),
+                    );
+                }
+                let _ = new_win_proxy.send_event(AppEvent::DetachedOpenUrlInTab {
+                    window_id,
+                    url,
+                    focus: true,
+                });
                 NewWindowResponse::Deny
             })
             .with_on_page_load_handler(move |event, url| {
@@ -5883,8 +6015,10 @@ impl BrowserApp {
                             false
                         };
                     if should_close {
+                        self.close_popups_for_detached_window(window_id);
                         self.detached_windows.remove(&window_id);
                         if self.main_window_hidden && self.detached_windows.is_empty() {
+                            self.close_all_popups();
                             return FlowAction::Exit;
                         }
                     } else {
@@ -6162,8 +6296,10 @@ impl BrowserApp {
                     false
                 };
                 if empty {
+                    self.close_popups_for_detached_window(window_id);
                     self.detached_windows.remove(&window_id);
                     if self.main_window_hidden && self.detached_windows.is_empty() {
+                        self.close_all_popups();
                         return FlowAction::Exit;
                     }
                 } else {
@@ -6411,8 +6547,10 @@ impl BrowserApp {
                 }
             }
             UiCommand::WindowClose => {
+                self.close_popups_for_detached_window(window_id);
                 self.detached_windows.remove(&window_id);
                 if self.main_window_hidden && self.detached_windows.is_empty() {
+                    self.close_all_popups();
                     return FlowAction::Exit;
                 }
             }
