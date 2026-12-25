@@ -434,8 +434,12 @@ pub fn strip_windows_verbatim_prefix(raw: &str) -> String {
 
 #[cfg(any(target_os = "windows", test))]
 pub fn normalize_windows_absolute_path(path: &Path) -> Result<PathBuf, String> {
-    let abs = std::path::absolute(path)
-        .map_err(|err| format!("Could not resolve absolute path for {}: {err}", path.display()))?;
+    let abs = std::path::absolute(path).map_err(|err| {
+        format!(
+            "Could not resolve absolute path for {}: {err}",
+            path.display()
+        )
+    })?;
     Ok(PathBuf::from(strip_windows_verbatim_prefix(
         &abs.to_string_lossy(),
     )))
@@ -1234,8 +1238,7 @@ fn apply_zip_windows(
     extract_binary_from_zip(zip_path, &staged_new_exe)?;
 
     let old_exe = exe_dir.join(OLD_BINARY_NAME_WIN);
-    let log_path = updater_log_path()
-        .unwrap_or_else(|| stage_dir.join(UPDATER_LOG_FILE));
+    let log_path = updater_log_path().unwrap_or_else(|| stage_dir.join(UPDATER_LOG_FILE));
     let script_path = stage_dir.join(APPLY_SCRIPT_NAME_WIN);
     let script_content = build_apply_update_ps1(
         std::process::id(),

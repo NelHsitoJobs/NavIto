@@ -83,6 +83,12 @@
             data-i18n-placeholder="ui.omnibox_ph"
           />
           <button id="btn-zoom-pill" class="zoom-pill hidden" type="button" title="Reset zoom (Ctrl+0)" data-i18n-title="ui.zoom_reset">100%</button>
+          <button id="btn-reader" class="star-btn reader-btn hidden" type="button" title="Reader Mode" aria-label="Reader Mode" data-i18n-title="ui.reader_mode">
+            <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M2.5 3.2h4a1.5 1.5 0 0 1 1.5 1.5v8.2a1.2 1.2 0 0 0-1.2-1.2H2.5z" />
+              <path d="M13.5 3.2h-4A1.5 1.5 0 0 0 8 4.7v8.2a1.2 1.2 0 0 1 1.2-1.2h4.3z" />
+            </svg>
+          </button>
           <button id="btn-star" class="star-btn" type="button" title="Add or remove bookmark" aria-label="Bookmark" data-i18n-title="ui.bookmark">
             <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linejoin="round">
               <path d="M8 2.2l1.75 3.6 4 .58-2.9 2.82.68 3.98L8 11.3l-3.53 1.88.68-3.98-2.9-2.82 4-.58z" />
@@ -104,6 +110,11 @@
           </svg>
           <span id="shield-badge" class="shield-badge hidden">0</span>
         </button>
+        <button id="btn-addons" class="icon-btn addons-btn" type="button" title="Extensions" aria-label="Extensions" data-i18n-title="ui.extensions">
+          <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M11.5 3.5a2 2 0 1 1 2 2H16a1 1 0 0 1 1 1v3a2 2 0 1 0 0 4v2.5a1 1 0 0 1-1 1h-3a2 2 0 1 0-4 0H6a1 1 0 0 1-1-1v-2.5a2 2 0 1 1 0-4V6.5a1 1 0 0 1 1-1h2.5a2 2 0 0 1 3-2z" />
+          </svg>
+        </button>
         <button id="btn-downloads" class="icon-btn downloads-btn" type="button" title="Downloads" aria-label="Downloads" data-i18n-title="ui.downloads">
           <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
             <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
@@ -122,49 +133,12 @@
             <rect x="3" y="13" width="8" height="8" rx="1.5" />
           </svg>
         </button>
-        <button id="btn-settings" class="icon-btn settings-btn" type="button" title="Settings" aria-label="Settings" data-i18n-title="ui.settings">
-          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-            <line x1="4" y1="21" x2="4" y2="14" /><line x1="4" y1="10" x2="4" y2="3" />
-            <line x1="12" y1="21" x2="12" y2="12" /><line x1="12" y1="8" x2="12" y2="3" />
-            <line x1="20" y1="21" x2="20" y2="16" /><line x1="20" y1="12" x2="20" y2="3" />
-            <line x1="1" y1="14" x2="7" y2="14" /><line x1="9" y1="8" x2="15" y2="8" /><line x1="17" y1="16" x2="23" y2="16" />
-          </svg>
-        </button>
         <button id="btn-more" class="icon-btn more-btn" type="button" title="More actions" aria-label="More actions" data-i18n-title="ui.more_actions">
           <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
             <circle cx="12" cy="5" r="1" /><circle cx="12" cy="12" r="1" /><circle cx="12" cy="19" r="1" />
           </svg>
         </button>
       </div>
-    </div>
-
-    <div id="more-menu" class="more-menu hidden" role="menu" aria-label="More actions">
-      <button id="btn-addons" class="more-item addons-btn" type="button" title="Stores and addons" aria-label="Stores and addons" data-i18n-title="ui.addons">
-        <svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M11.5 3.5a2 2 0 1 1 2 2H16a1 1 0 0 1 1 1v3a2 2 0 1 0 0 4v2.5a1 1 0 0 1-1 1h-3a2 2 0 1 0-4 0H6a1 1 0 0 1-1-1v-2.5a2 2 0 1 1 0-4V6.5a1 1 0 0 1 1-1h2.5a2 2 0 0 1 3-2z" />
-        </svg>
-        <span data-i18n="ui.addons">Stores and addons</span>
-      </button>
-      <button id="btn-pin" class="more-item pin-btn" type="button" title="Always on top (Ctrl+Shift+P)" aria-label="Always on top" data-i18n-title="ui.pin">
-        <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M9.5 2.5l4 4-1.8 1.2-2.2 2.2.3 2.1-1.3 1.3-2.6-2.6L2.5 14l3.3-3.4-2.6-2.6 1.3-1.3 2.1.3 2.2-2.2z" />
-        </svg>
-        <span data-i18n="ui.pin">Always on top (Ctrl+Shift+P)</span>
-      </button>
-      <button id="btn-opacity" class="more-item opacity-btn" type="button" title="Cycle toolbar opacity" aria-label="Cycle toolbar opacity" data-i18n-title="ui.opacity">
-        <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M8 2.2C6 5.2 4 7.4 4 9.7a4 4 0 0 0 8 0c0-2.3-2-4.5-4-7.5z" />
-          <path d="M8 13.7V2.2" opacity="0.45" />
-        </svg>
-        <span data-i18n="ui.opacity">Cycle toolbar opacity</span>
-      </button>
-      <button id="btn-palette" class="more-item" type="button" title="Command palette (Ctrl+K)" data-i18n-title="ui.palette_title">
-        <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
-          <circle cx="7" cy="7" r="4.5" />
-          <path d="M10.5 10.5L13.5 13.5" />
-        </svg>
-        <span data-i18n="ui.palette_title">Command palette (Ctrl+K)</span>
-      </button>
     </div>
 
     <div id="bookmarks-bar" class="bookmarks-bar hidden" aria-label="Bookmarks bar"></div>
@@ -190,43 +164,6 @@
       <div id="palette-results" class="palette-results"></div>
     </div>
 
-    <div id="tiling-overlay" class="tiling-overlay hidden" role="dialog" aria-label="Tiling">
-      <div class="tiling-head">
-        <span class="overlay-title" data-i18n="ui.tiling_title">Tiling</span>
-        <button id="btn-tiling-close" class="kbd-trigger" type="button">Esc</button>
-      </div>
-      <div class="tiling-actions">
-        <button id="btn-tile-vertical" class="tile-action-btn" type="button">
-          <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round">
-            <rect x="2" y="2.5" width="12" height="11" rx="1.5" />
-            <path d="M2 8h12" />
-          </svg>
-          <span data-i18n="ui.tile_vertical">Split Vertical</span>
-        </button>
-        <button id="btn-tile-horizontal" class="tile-action-btn" type="button">
-          <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round">
-            <rect x="2" y="2.5" width="12" height="11" rx="1.5" />
-            <path d="M8 2.5v11" />
-          </svg>
-          <span data-i18n="ui.tile_horizontal">Split Horizontal</span>
-        </button>
-        <button id="btn-tile-grid" class="tile-action-btn" type="button">
-          <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round">
-            <rect x="2" y="2.5" width="12" height="11" rx="1.5" />
-            <path d="M8 2.5v11M2 8h12" />
-          </svg>
-          <span data-i18n="ui.tile_grid">Grid 2x2</span>
-        </button>
-        <button id="btn-tile-single" class="tile-action-btn" type="button">
-          <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round">
-            <rect x="2" y="2.5" width="12" height="11" rx="1.5" />
-          </svg>
-          <span data-i18n="ui.tile_single">Single View</span>
-        </button>
-        <div id="tiling-splits" class="tiling-splits hidden"></div>
-      </div>
-    </div>
-
     <div id="dock-overlay" class="dock-overlay hidden" aria-label="Dock zones">
       <span class="dock-label" data-i18n="ui.dock_label">Dock:</span>
       <button class="dock-zone" type="button" data-zone="left" data-i18n="ui.dock_left">Left</button>
@@ -249,21 +186,6 @@
       <div class="close-confirm-actions">
         <button id="btn-dl-warn-cancel" class="perm-btn deny" type="button" data-i18n="ui.cancel">Cancel</button>
         <button id="btn-dl-warn-open" class="perm-btn danger-confirm" type="button" data-i18n="ui.open_anyway">Open anyway</button>
-      </div>
-    </div>
-
-    <div id="permission-overlay" class="permission-overlay hidden" role="dialog" aria-label="Permission request">
-      <div class="permission-info">
-        <span id="perm-icon" class="perm-icon"></span>
-        <span id="perm-text" class="perm-text"></span>
-      </div>
-      <div class="permission-actions">
-        <label class="perm-remember">
-          <input id="perm-remember" type="checkbox" checked />
-          <span data-i18n="ui.perm_remember">Remember for this site</span>
-        </label>
-        <button id="btn-perm-deny" class="perm-btn deny" type="button" data-i18n="ui.perm_deny">Block</button>
-        <button id="btn-perm-allow" class="perm-btn allow" type="button" data-i18n="ui.perm_allow">Allow</button>
       </div>
     </div>
 
@@ -321,8 +243,175 @@
         </svg>
       </button>
     </div>
-    <div id="chrome-toast" class="chrome-toast hidden" role="status" aria-live="polite"></div>
   </header>
+
+  <div id="floating-stack" class="floating-stack">
+    <div id="permission-overlay" class="permission-overlay hidden" role="dialog" aria-label="Permission request">
+      <div class="permission-info">
+        <span id="perm-icon" class="perm-icon"></span>
+        <span id="perm-text" class="perm-text"></span>
+      </div>
+      <label class="perm-remember">
+        <input id="perm-remember" type="checkbox" checked />
+        <span data-i18n="ui.perm_remember">Remember for this site</span>
+      </label>
+      <div class="permission-actions">
+        <button id="btn-perm-deny" class="perm-btn deny" type="button" data-i18n="ui.perm_deny">Block</button>
+        <button id="btn-perm-allow" class="perm-btn allow" type="button" data-i18n="ui.perm_allow">Allow</button>
+      </div>
+    </div>
+    <div id="chrome-toast" class="chrome-toast hidden" role="status" aria-live="polite"></div>
+  </div>
+
+  <div id="more-menu" class="more-menu hidden" role="menu" aria-label="More actions" data-i18n-aria="ui.more_actions">
+    <div class="more-section-label" data-i18n="ui.menu_sec_nav">Quick Navigation</div>
+    <button id="menu-new-tab" class="more-item" type="button" role="menuitem">
+      <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
+        <path d="M8 3v10M3 8h10" />
+      </svg>
+      <span class="more-item-label" data-i18n="ui.new_tab">New Tab</span>
+      <kbd class="menu-kbd">Ctrl+T</kbd>
+    </button>
+    <button id="menu-new-window" class="more-item" type="button" role="menuitem">
+      <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linejoin="round">
+        <rect x="2" y="3" width="12" height="10" rx="1.8" />
+        <path d="M2 6h12" />
+      </svg>
+      <span class="more-item-label" data-i18n="ui.menu_new_window">New window</span>
+      <kbd class="menu-kbd">Ctrl+N</kbd>
+    </button>
+    <button id="menu-history" class="more-item" type="button" role="menuitem">
+      <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M3 8a5 5 0 1 1 1.4 3.5" />
+        <path d="M3 11.5V8.5h3" />
+        <path d="M8 5.2V8l2 1.2" />
+      </svg>
+      <span class="more-item-label" data-i18n="ui.menu_history">History</span>
+    </button>
+    <button id="menu-downloads" class="more-item" type="button" role="menuitem">
+      <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M8 2.5v7.5M5 7.5l3 3 3-3M2.5 13h11" />
+      </svg>
+      <span class="more-item-label" data-i18n="ui.downloads">Downloads</span>
+      <kbd class="menu-kbd">Ctrl+J</kbd>
+    </button>
+    <button id="menu-bookmarks" class="more-item" type="button" role="menuitem">
+      <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linejoin="round">
+        <path d="M8 2.2l1.75 3.6 4 .58-2.9 2.82.68 3.98L8 11.3l-3.53 1.88.68-3.98-2.9-2.82 4-.58z" />
+      </svg>
+      <span class="more-item-label" data-i18n="ui.menu_bookmarks">Bookmarks bar</span>
+      <kbd class="menu-kbd">Ctrl+Shift+B</kbd>
+    </button>
+
+    <div class="more-divider" role="separator"></div>
+    <div class="more-section-label" data-i18n="ui.menu_sec_tools">Tools</div>
+    <button id="menu-reader" class="more-item" type="button" role="menuitem" disabled>
+      <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M2.5 3.2h4a1.5 1.5 0 0 1 1.5 1.5v8.2a1.2 1.2 0 0 0-1.2-1.2H2.5z" />
+        <path d="M13.5 3.2h-4A1.5 1.5 0 0 0 8 4.7v8.2a1.2 1.2 0 0 1 1.2-1.2h4.3z" />
+      </svg>
+      <span class="more-item-label" data-i18n="ui.reader_mode">Reader Mode</span>
+    </button>
+    <button id="menu-addons" class="more-item" type="button" role="menuitem">
+      <svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M11.5 3.5a2 2 0 1 1 2 2H16a1 1 0 0 1 1 1v3a2 2 0 1 0 0 4v2.5a1 1 0 0 1-1 1h-3a2 2 0 1 0-4 0H6a1 1 0 0 1-1-1v-2.5a2 2 0 1 1 0-4V6.5a1 1 0 0 1 1-1h2.5a2 2 0 0 1 3-2z" />
+      </svg>
+      <span class="more-item-label" data-i18n="ui.extensions">Extensions</span>
+    </button>
+    <button id="menu-resources" class="more-item" type="button" role="menuitem">
+      <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M2 9h2.6l1.7-4.5 2.4 7 1.7-4.5H14" />
+      </svg>
+      <span class="more-item-label" data-i18n="ui.resource_title">Resource Monitor</span>
+      <kbd class="menu-kbd">Shift+Esc</kbd>
+    </button>
+    <button id="menu-find" class="more-item" type="button" role="menuitem">
+      <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round">
+        <circle cx="7" cy="7" r="4.5" />
+        <path d="M10.5 10.5L13.5 13.5" />
+      </svg>
+      <span class="more-item-label" data-i18n="ui.menu_find">Find in page</span>
+      <kbd class="menu-kbd">Ctrl+F</kbd>
+    </button>
+    <button id="btn-palette" class="more-item" type="button" role="menuitem" title="Command palette (Ctrl+K)" data-i18n-title="ui.palette_title">
+      <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M3 4.5l3 3-3 3M8.5 11.5H13" />
+      </svg>
+      <span class="more-item-label" data-i18n="ui.menu_palette">Command palette</span>
+      <kbd class="menu-kbd">Ctrl+K</kbd>
+    </button>
+
+    <div class="more-divider" role="separator"></div>
+    <div class="more-section-label" data-i18n="ui.menu_sec_system">Appearance &amp; System</div>
+    <button id="btn-pin" class="more-item pin-btn" type="button" role="menuitem" title="Always on top (Ctrl+Shift+P)" aria-label="Always on top" data-i18n-title="ui.pin">
+      <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M9.5 2.5l4 4-1.8 1.2-2.2 2.2.3 2.1-1.3 1.3-2.6-2.6L2.5 14l3.3-3.4-2.6-2.6 1.3-1.3 2.1.3 2.2-2.2z" />
+      </svg>
+      <span class="more-item-label" data-i18n="ui.menu_pin">Always on top</span>
+      <kbd class="menu-kbd">Ctrl+Shift+P</kbd>
+    </button>
+    <button id="btn-opacity" class="more-item opacity-btn" type="button" role="menuitem" title="Cycle toolbar opacity" aria-label="Cycle toolbar opacity" data-i18n-title="ui.opacity">
+      <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M8 2.2C6 5.2 4 7.4 4 9.7a4 4 0 0 0 8 0c0-2.3-2-4.5-4-7.5z" />
+        <path d="M8 13.7V2.2" opacity="0.45" />
+      </svg>
+      <span class="more-item-label" data-i18n="ui.menu_opacity">Cycle backdrop</span>
+    </button>
+    <button id="menu-check-updates" class="more-item" type="button" role="menuitem">
+      <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M8 12.5V3.5M5 6.5l3-3 3 3M3 13.5h10" />
+      </svg>
+      <span class="more-item-label" data-i18n="ui.menu_check_updates">Check for updates</span>
+    </button>
+    <div class="more-divider" role="separator"></div>
+    <button id="menu-settings" class="more-item" type="button" role="menuitem">
+      <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+        <line x1="4" y1="21" x2="4" y2="14" /><line x1="4" y1="10" x2="4" y2="3" />
+        <line x1="12" y1="21" x2="12" y2="12" /><line x1="12" y1="8" x2="12" y2="3" />
+        <line x1="20" y1="21" x2="20" y2="16" /><line x1="20" y1="12" x2="20" y2="3" />
+        <line x1="1" y1="14" x2="7" y2="14" /><line x1="9" y1="8" x2="15" y2="8" /><line x1="17" y1="16" x2="23" y2="16" />
+      </svg>
+      <span class="more-item-label" data-i18n="ui.settings">Settings</span>
+    </button>
+  </div>
+
+  <div id="tiling-overlay" class="tiling-overlay hidden" role="dialog" aria-label="Tiling" data-i18n-aria="ui.tiling_title">
+    <div class="tiling-head">
+      <span class="overlay-title" data-i18n="ui.tiling_title">Tiling</span>
+      <button id="btn-tiling-close" class="kbd-trigger" type="button">Esc</button>
+    </div>
+    <div class="more-divider" role="separator"></div>
+    <div class="tiling-actions">
+      <button id="btn-tile-vertical" class="tile-action-btn" type="button">
+        <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round">
+          <rect x="2" y="2.5" width="12" height="11" rx="1.5" />
+          <path d="M2 8h12" />
+        </svg>
+        <span data-i18n="ui.tile_vertical">Split Vertical</span>
+      </button>
+      <button id="btn-tile-horizontal" class="tile-action-btn" type="button">
+        <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round">
+          <rect x="2" y="2.5" width="12" height="11" rx="1.5" />
+          <path d="M8 2.5v11" />
+        </svg>
+        <span data-i18n="ui.tile_horizontal">Split Horizontal</span>
+      </button>
+      <button id="btn-tile-grid" class="tile-action-btn" type="button">
+        <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round">
+          <rect x="2" y="2.5" width="12" height="11" rx="1.5" />
+          <path d="M8 2.5v11M2 8h12" />
+        </svg>
+        <span data-i18n="ui.tile_grid">Grid 2x2</span>
+      </button>
+      <button id="btn-tile-single" class="tile-action-btn" type="button">
+        <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round">
+          <rect x="2" y="2.5" width="12" height="11" rx="1.5" />
+        </svg>
+        <span data-i18n="ui.tile_single">Single View</span>
+      </button>
+      <div id="tiling-splits" class="tiling-splits hidden"></div>
+    </div>
+  </div>
 
   <aside id="resource-overlay" class="resource-overlay hidden" role="dialog" aria-label="Resource Monitor">
     <div class="resource-head">

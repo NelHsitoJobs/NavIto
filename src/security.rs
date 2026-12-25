@@ -298,6 +298,9 @@ pub fn is_privileged_command(command: &UiCommand) -> bool {
             | UiCommand::CompleteOnboarding { .. }
             | UiCommand::OpenDefaultBrowserSettings
             | UiCommand::OpenWindowsTransparencySettings
+            | UiCommand::ToggleReaderMode
+            | UiCommand::NewWindow
+            | UiCommand::SetChromeOverlayRects { .. }
     )
 }
 
@@ -366,9 +369,21 @@ pub fn is_command_allowed_from_origin(
                     | UiCommand::OpenResourceMonitor
                     | UiCommand::CopyCleanUrl
                     | UiCommand::Navigate { .. }
+                    | UiCommand::ExitReaderMode { .. }
             )
         }
     }
+}
+
+pub fn should_accept_reader_exit(
+    expected_token: Option<&str>,
+    provided_token: &str,
+    is_active_tab: bool,
+) -> bool {
+    if !is_active_tab || provided_token.is_empty() {
+        return false;
+    }
+    expected_token.is_some_and(|expected| !expected.is_empty() && expected == provided_token)
 }
 
 // --- Limpieza de parámetros de rastreo en URLs ---
@@ -829,6 +844,57 @@ mod tests {
             WebViewSource::Tab(2),
             Some("https://example.com"),
             &cmd
+        ));
+    }
+
+    #[test]
+    fn restricts_reader_new_window_and_overlay_rects_to_privileged_origins() {
+        let cases = [
+            UiCommand::ToggleReaderMode,
+            UiCommand::NewWindow,
+            UiCommand::SetChromeOverlayRects {
+                rects: vec![crate::ipc::OverlayRect {
+                    x: 10.0,
+                    y: 84.0,
+                    width: 248.0,
+                    height: 360.0,
+                }],
+            },
+        ];
+        for cmd in &cases {
+            assert!(is_privileged_command(cmd));
+            assert!(is_command_allowed_from_origin(
+                WebViewSource::ChromeUi,
+                None,
+                cmd
+            ));
+            assert!(!is_command_allowed_from_origin(
+                WebViewSource::Tab(2),
+                Some("https://example.com"),
+                cmd
+            ));
+        }
+    }
+
+    #[test]
+    fn validates_exit_reader_mode_token_and_active_tab() {
+        let exit_cmd = UiCommand::ExitReaderMode {
+            token: "tok-abc".to_string(),
+        };
+        assert!(!is_privileged_command(&exit_cmd));
+        assert!(is_command_allowed_from_origin(
+            WebViewSource::Tab(5),
+            Some("https://example.com/article"),
+            &exit_cmd
+        ));
+        assert!(should_accept_reader_exit(Some("tok-abc"), "tok-abc", true));
+        assert!(!should_accept_reader_exit(Some("tok-abc"), "wrong", true));
+        assert!(!should_accept_reader_exit(Some("tok-abc"), "", true));
+        assert!(!should_accept_reader_exit(None, "tok-abc", true));
+        assert!(!should_accept_reader_exit(
+            Some("tok-abc"),
+            "tok-abc",
+            false
         ));
     }
 }

@@ -1,7 +1,7 @@
 // --- Núcleo del navegador, protocolo app:// y modo transparente ---
 
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::PathBuf;
@@ -31,8 +31,8 @@ use crate::bookmarks;
 use crate::display_audit::{self, AuditTarget};
 use crate::downloads::{self, DownloadManager};
 use crate::ipc::{
-    AppEvent, BackdropMode, BackgroundMode, DownloadId, HostEvent, TabId, UiCommand, UiLayoutMode,
-    WebViewSource,
+    AppEvent, BackdropMode, BackgroundMode, DownloadId, HostEvent, OverlayRect, TabId, UiCommand,
+    UiLayoutMode, WebViewSource,
 };
 use crate::mcp::{self, McpCommand, McpReply, McpServer};
 use crate::passwords::{self, PasswordVault};
@@ -166,6 +166,7 @@ struct DetachedWindow {
     tabs: TabManager,
     split_dividers: Arc<Mutex<Vec<crate::tabs::SplitDivider>>>,
     split_handles: SplitHandlePool,
+    overlay_rects: Vec<OverlayRect>,
     is_incognito: bool,
     is_always_on_top: bool,
     dragging_for_dock: bool,
@@ -245,6 +246,9 @@ pub struct BrowserApp {
     job_guard: Option<crate::ProcessJobGuard>,
     resource_monitor: crate::resources::ResourceMonitor,
     resource_monitor_open: bool,
+    chrome_overlay_rects: Vec<OverlayRect>,
+    reader_mode_tabs: HashSet<TabId>,
+    reader_mode_tokens: HashMap<TabId, String>,
     auto_hibernate_ticker_started: bool,
     reconcile_gen: Arc<AtomicU64>,
     proxy: EventLoopProxy<AppEvent>,
@@ -459,6 +463,9 @@ impl BrowserApp {
             job_guard,
             resource_monitor: crate::resources::ResourceMonitor::new(),
             resource_monitor_open: false,
+            chrome_overlay_rects: Vec::new(),
+            reader_mode_tabs: HashSet::new(),
+            reader_mode_tokens: HashMap::new(),
             auto_hibernate_ticker_started: false,
             reconcile_gen: Arc::new(AtomicU64::new(0)),
             proxy,
@@ -646,7 +653,9 @@ impl BrowserApp {
                 self.tabs.resize_active(full_rect.to_wry_rect());
             } else {
                 self.tabs.set_dpi_scale(scale);
-                if self.resource_monitor_open {
+                let has_overlay =
+                    self.resource_monitor_open || !self.chrome_overlay_rects.is_empty();
+                if has_overlay {
                     let full_rect = PhysRect {
                         x: 0,
                         y: 0,
@@ -654,12 +663,37 @@ impl BrowserApp {
                         height: size.height.max(1),
                     };
                     apply_webview_bounds_with_scale(&self.chrome_ui, full_rect, scale);
-                    let sidebar_w_px = (360.0 * scale).round() as i32;
-                    win32_set_resource_sidebar_region(
+                    let mut extra_rects = Vec::with_capacity(self.chrome_overlay_rects.len() + 1);
+                    if self.resource_monitor_open {
+                        let win_w = i64::from(size.width.max(1)).min(i64::from(i32::MAX));
+                        let win_h = i64::from(size.height.max(1)).min(i64::from(i32::MAX));
+                        let sidebar_w = (360.0 * scale.max(0.1)).round().clamp(0.0, win_w as f64) as i64;
+                        let chrome_bottom = i64::from(snap.chrome.y)
+                            .saturating_add(i64::from(snap.chrome.height))
+                            .clamp(0, win_h);
+                        let sidebar_top = if snap.chrome.width >= size.width {
+                            chrome_bottom
+                        } else {
+                            0
+                        };
+                        let sidebar_h = (win_h - sidebar_top).max(0) as u32;
+                        extra_rects.push(PhysRect {
+                            x: 0,
+                            y: sidebar_top as i32,
+                            width: sidebar_w as u32,
+                            height: sidebar_h,
+                        });
+                    }
+                    for rect in &self.chrome_overlay_rects {
+                        if let Some(scaled) = scale_overlay_rect(*rect, scale, size) {
+                            extra_rects.push(scaled);
+                        }
+                    }
+                    win32_set_chrome_overlay_region(
                         &self.chrome_ui,
                         snap.chrome,
                         size,
-                        sidebar_w_px,
+                        &extra_rects,
                     );
                 } else {
                     apply_webview_bounds_with_scale(&self.chrome_ui, snap.chrome, scale);
@@ -744,7 +778,25 @@ impl BrowserApp {
         let backdrop_mode = "non_windows";
         #[cfg(not(debug_assertions))]
         let _ = backdrop_mode;
-        apply_webview_bounds_with_scale(&detached.chrome_ui, snap.chrome, scale);
+        if !detached.overlay_rects.is_empty() {
+            let full_rect = PhysRect {
+                x: 0,
+                y: 0,
+                width: size.width.max(1),
+                height: size.height.max(1),
+            };
+            apply_webview_bounds_with_scale(&detached.chrome_ui, full_rect, scale);
+            let mut extra_rects = Vec::with_capacity(detached.overlay_rects.len());
+            for rect in &detached.overlay_rects {
+                if let Some(scaled) = scale_overlay_rect(*rect, scale, size) {
+                    extra_rects.push(scaled);
+                }
+            }
+            win32_set_chrome_overlay_region(&detached.chrome_ui, snap.chrome, size, &extra_rects);
+        } else {
+            apply_webview_bounds_with_scale(&detached.chrome_ui, snap.chrome, scale);
+            win32_clear_webview_region(&detached.chrome_ui);
+        }
         apply_webview_surface_color(&detached.chrome_ui, chrome_transparent);
         detached.tabs.resize_layout(
             snap.content.x as f64,
@@ -1217,10 +1269,7 @@ impl BrowserApp {
             .ok()?;
             apply_webview_surface_color(&panel, true);
             shortcuts::attach_accelerator_handler(&panel, main_window_id, self.proxy.clone());
-            send_event_to_webview(
-                &panel,
-                &build_settings_updated_event(self.settings.get()),
-            );
+            send_event_to_webview(&panel, &build_settings_updated_event(self.settings.get()));
             self.addons_panel = Some(panel);
         }
         self.addons_panel.as_ref()
@@ -1904,6 +1953,13 @@ impl BrowserApp {
                     if let Some(wv) = self.tabs.get(tab_id).and_then(|t| t.webview.as_ref()) {
                         apply_tab_surface(wv, is_transparent);
                     }
+                    if !finished && self.reader_mode_tabs.remove(&tab_id) {
+                        self.reader_mode_tokens.remove(&tab_id);
+                        self.send_to_chrome(&HostEvent::ReaderModeChanged {
+                            tab_id,
+                            active: false,
+                        });
+                    }
                     if !finished && !is_internal_url(&normalized) {
                         self.shields.reset_tab_count(tab_id);
                         if adblock_engine::is_drm_streaming_url(&normalized)
@@ -1989,6 +2045,10 @@ impl BrowserApp {
                         self.send_to_chrome(&HostEvent::TabLoadingChanged {
                             tab_id,
                             is_loading: !finished,
+                        });
+                        self.send_to_chrome(&HostEvent::ReaderModeChanged {
+                            tab_id,
+                            active: self.reader_mode_tabs.contains(&tab_id),
                         });
                         self.emit_adblock_stats(tab_id, &normalized);
                         self.emit_bookmarks();
@@ -2133,6 +2193,10 @@ impl BrowserApp {
                             title: tab.title.clone(),
                             is_transparent: tab.is_transparent,
                         });
+                        self.send_to_chrome(&HostEvent::ReaderModeChanged {
+                            tab_id: tab.id,
+                            active: self.reader_mode_tabs.contains(&tab.id),
+                        });
                         self.emit_adblock_stats(tab.id, &tab.url);
                     }
                     self.broadcast_tabs();
@@ -2255,6 +2319,7 @@ impl BrowserApp {
                     self.set_panel_mode(PanelMode::Closed);
                 }
                 if window_id == self.window.id() {
+                    self.send_ui_signal("CloseMoreMenu");
                     if self.tabs.set_active_if_visible(tab_id) {
                         if let Some(active) = self.tabs.active_tab() {
                             self.send_to_chrome(&HostEvent::UrlChanged {
@@ -2263,17 +2328,33 @@ impl BrowserApp {
                                 title: active.title.clone(),
                                 is_transparent: active.is_transparent,
                             });
+                            self.send_to_chrome(&HostEvent::ReaderModeChanged {
+                                tab_id: active.id,
+                                active: self.reader_mode_tabs.contains(&active.id),
+                            });
                             self.emit_adblock_stats(active.id, &active.url);
                         }
                         self.broadcast_tabs();
                         self.broadcast_tile_layout();
                     }
-                } else if let Some(detached) = self.detached_windows.get_mut(&window_id)
-                    && detached.tabs.set_active_if_visible(tab_id)
-                {
-                    self.broadcast_detached_tabs(window_id);
-                    self.emit_detached_active_url(window_id);
-                    self.sync_tiled_panes_overlay(window_id);
+                } else if let Some(detached) = self.detached_windows.get_mut(&window_id) {
+                    let _ = detached.chrome_ui.evaluate_script(
+                        "window.__rustyNavReceive && window.__rustyNavReceive({type:\"CloseMoreMenu\"});",
+                    );
+                    if detached.tabs.set_active_if_visible(tab_id) {
+                        if let Some(active) = detached.tabs.active_tab() {
+                            send_event_to_webview(
+                                &detached.chrome_ui,
+                                &HostEvent::ReaderModeChanged {
+                                    tab_id: active.id,
+                                    active: self.reader_mode_tabs.contains(&active.id),
+                                },
+                            );
+                        }
+                        self.broadcast_detached_tabs(window_id);
+                        self.emit_detached_active_url(window_id);
+                        self.sync_tiled_panes_overlay(window_id);
+                    }
                 }
                 FlowAction::Continue
             }
@@ -2393,6 +2474,28 @@ impl BrowserApp {
                 self.emit_update_status(&event);
                 FlowAction::Continue
             }
+            AppEvent::ReaderModeResult { tab_id, active } => {
+                if active {
+                    self.reader_mode_tabs.insert(tab_id);
+                } else {
+                    self.reader_mode_tabs.remove(&tab_id);
+                    self.reader_mode_tokens.remove(&tab_id);
+                }
+                if self.tabs.get(tab_id).is_some() {
+                    self.send_to_chrome(&HostEvent::ReaderModeChanged { tab_id, active });
+                } else {
+                    for detached in self.detached_windows.values() {
+                        if detached.tabs.get(tab_id).is_some() {
+                            send_event_to_webview(
+                                &detached.chrome_ui,
+                                &HostEvent::ReaderModeChanged { tab_id, active },
+                            );
+                            break;
+                        }
+                    }
+                }
+                FlowAction::Continue
+            }
             AppEvent::AutoHibernateTick => {
                 let eco_mode = self.settings.get().eco_mode;
                 let minutes = self.settings.get().auto_hibernate_minutes;
@@ -2488,6 +2591,10 @@ impl BrowserApp {
                             title: tab.title.clone(),
                             is_transparent: tab.is_transparent,
                         });
+                        self.send_to_chrome(&HostEvent::ReaderModeChanged {
+                            tab_id: tab.id,
+                            active: self.reader_mode_tabs.contains(&tab.id),
+                        });
                         self.emit_adblock_stats(tab.id, &tab.url);
                         self.emit_bookmarks();
                     }
@@ -2504,6 +2611,8 @@ impl BrowserApp {
                 let area = self.current_content_area();
                 if let Some(next_active) = self.tabs.close_tab(id, area) {
                     self.shields.remove_tab_count(id);
+                    self.reader_mode_tabs.remove(&id);
+                    self.reader_mode_tokens.remove(&id);
                     if self.tabs.is_empty() {
                         return self.close_main_window();
                     }
@@ -2518,6 +2627,10 @@ impl BrowserApp {
                             url: active.url.clone(),
                             title: active.title.clone(),
                             is_transparent: active.is_transparent,
+                        });
+                        self.send_to_chrome(&HostEvent::ReaderModeChanged {
+                            tab_id: active.id,
+                            active: self.reader_mode_tabs.contains(&active.id),
                         });
                         self.emit_adblock_stats(active.id, &active.url);
                     }
@@ -2805,10 +2918,7 @@ impl BrowserApp {
             }
             UiCommand::UiReady { surface } => {
                 let kind = surface.as_deref().unwrap_or("chrome");
-                self.send_to_source(
-                    source,
-                    &build_settings_updated_event(self.settings.get()),
-                );
+                self.send_to_source(source, &build_settings_updated_event(self.settings.get()));
                 self.send_to_source(source, &self.last_update_status);
                 if kind == "downloads" {
                     self.send_to_source(
@@ -3551,6 +3661,74 @@ impl BrowserApp {
             }
             UiCommand::OpenWindowsTransparencySettings => {
                 open_windows_transparency_settings();
+            }
+            UiCommand::SetChromeOverlayRects { rects } => {
+                let sanitized = sanitize_overlay_rects(rects);
+                if sanitized != self.chrome_overlay_rects {
+                    self.chrome_overlay_rects = sanitized;
+                    self.reconcile_window_geometry(self.window.id());
+                }
+            }
+            UiCommand::ToggleReaderMode => {
+                let Some(active) = self.tabs.active_tab() else {
+                    return FlowAction::Continue;
+                };
+                let tab_id = active.id;
+                let url_lower = active.url.trim().to_ascii_lowercase();
+                let is_http = url_lower.starts_with("http://") || url_lower.starts_with("https://");
+                if is_internal_url(&active.url) || !is_http {
+                    return FlowAction::Continue;
+                }
+                if let Some(wv) = active.webview.as_ref() {
+                    let token = mcp::generate_token();
+                    self.reader_mode_tokens.insert(tab_id, token.clone());
+                    #[cfg(target_os = "windows")]
+                    {
+                        toggle_reader_mode_webview(wv, tab_id, &token, self.proxy.clone());
+                    }
+                    #[cfg(not(target_os = "windows"))]
+                    {
+                        let script = build_reader_mode_toggle_js(&token);
+                        let _ = wv.evaluate_script(&script);
+                        let now_active = if self.reader_mode_tabs.contains(&tab_id) {
+                            self.reader_mode_tabs.remove(&tab_id);
+                            self.reader_mode_tokens.remove(&tab_id);
+                            false
+                        } else {
+                            self.reader_mode_tabs.insert(tab_id);
+                            true
+                        };
+                        self.send_to_chrome(&HostEvent::ReaderModeChanged {
+                            tab_id,
+                            active: now_active,
+                        });
+                    }
+                }
+            }
+            UiCommand::ExitReaderMode { token } => {
+                if let WebViewSource::Tab(tab_id) = source
+                    && security::should_accept_reader_exit(
+                        self.reader_mode_tokens.get(&tab_id).map(String::as_str),
+                        &token,
+                        self.tabs.active_id() == Some(tab_id),
+                    )
+                {
+                    self.reader_mode_tabs.remove(&tab_id);
+                    self.reader_mode_tokens.remove(&tab_id);
+                    self.send_to_chrome(&HostEvent::ReaderModeChanged {
+                        tab_id,
+                        active: false,
+                    });
+                }
+            }
+            UiCommand::NewWindow => {
+                let pos = self.compute_detached_position(&self.window, false);
+                if let Some(win_id) = self.spawn_detached_window(APP_NEWTAB_URL, pos, target, false)
+                    && let Some(detached) = self.detached_windows.get(&win_id)
+                {
+                    detached.window.set_visible(true);
+                    detached.window.set_focus();
+                }
             }
         }
 
@@ -4392,6 +4570,10 @@ impl BrowserApp {
             win32_bring_chrome_webview_to_top(&self.chrome_ui);
             send_event_to_webview(
                 &self.tile_overlay,
+                &build_settings_updated_event(self.settings.get()),
+            );
+            send_event_to_webview(
+                &self.tile_overlay,
                 &HostEvent::TiledPanesLayout { panes: pane_infos },
             );
             return;
@@ -4442,6 +4624,10 @@ impl BrowserApp {
         win32_set_webview_visible_no_activate(&detached.tile_overlay, true);
         win32_bring_chrome_webview_to_top(&detached.tile_overlay);
         win32_bring_chrome_webview_to_top(&detached.chrome_ui);
+        send_event_to_webview(
+            &detached.tile_overlay,
+            &build_settings_updated_event(self.settings.get()),
+        );
         send_event_to_webview(
             &detached.tile_overlay,
             &HostEvent::TiledPanesLayout { panes: pane_infos },
@@ -4899,6 +5085,7 @@ impl BrowserApp {
             tabs,
             split_dividers,
             split_handles: SplitHandlePool::new(),
+            overlay_rects: Vec::new(),
             is_incognito,
             is_always_on_top: false,
             dragging_for_dock: false,
@@ -6825,6 +7012,102 @@ impl BrowserApp {
                     );
                 }
             }
+            UiCommand::NewWindow => {
+                let pos = self
+                    .detached_windows
+                    .get(&window_id)
+                    .map(|d| self.compute_detached_position(&d.window, false))
+                    .unwrap_or_else(|| self.compute_detached_position(&self.window, false));
+                if let Some(win_id) = self.spawn_detached_window(APP_NEWTAB_URL, pos, target, false)
+                    && let Some(detached) = self.detached_windows.get(&win_id)
+                {
+                    detached.window.set_visible(true);
+                    detached.window.set_focus();
+                }
+            }
+            UiCommand::ToggleReaderMode => {
+                let Some(detached) = self.detached_windows.get(&window_id) else {
+                    return FlowAction::Continue;
+                };
+                let Some(active) = detached.tabs.active_tab() else {
+                    return FlowAction::Continue;
+                };
+                let tab_id = active.id;
+                let url_lower = active.url.trim().to_ascii_lowercase();
+                let is_http = url_lower.starts_with("http://") || url_lower.starts_with("https://");
+                if is_internal_url(&active.url) || !is_http {
+                    return FlowAction::Continue;
+                }
+                if let Some(wv) = active.webview.as_ref() {
+                    let token = mcp::generate_token();
+                    self.reader_mode_tokens.insert(tab_id, token.clone());
+                    #[cfg(target_os = "windows")]
+                    {
+                        toggle_reader_mode_webview(wv, tab_id, &token, self.proxy.clone());
+                    }
+                    #[cfg(not(target_os = "windows"))]
+                    {
+                        let script = build_reader_mode_toggle_js(&token);
+                        let _ = wv.evaluate_script(&script);
+                        let now_active = if self.reader_mode_tabs.contains(&tab_id) {
+                            self.reader_mode_tabs.remove(&tab_id);
+                            self.reader_mode_tokens.remove(&tab_id);
+                            false
+                        } else {
+                            self.reader_mode_tabs.insert(tab_id);
+                            true
+                        };
+                        send_event_to_webview(
+                            &detached.chrome_ui,
+                            &HostEvent::ReaderModeChanged {
+                                tab_id,
+                                active: now_active,
+                            },
+                        );
+                    }
+                }
+            }
+            UiCommand::ExitReaderMode { token } => {
+                let active_tab_id = self
+                    .detached_windows
+                    .get(&window_id)
+                    .and_then(|d| d.tabs.active_id());
+                if let Some(tab_id) = active_tab_id
+                    && security::should_accept_reader_exit(
+                        self.reader_mode_tokens.get(&tab_id).map(String::as_str),
+                        &token,
+                        true,
+                    )
+                {
+                    self.reader_mode_tabs.remove(&tab_id);
+                    self.reader_mode_tokens.remove(&tab_id);
+                    if let Some(detached) = self.detached_windows.get(&window_id) {
+                        send_event_to_webview(
+                            &detached.chrome_ui,
+                            &HostEvent::ReaderModeChanged {
+                                tab_id,
+                                active: false,
+                            },
+                        );
+                    }
+                }
+            }
+            UiCommand::SetChromeOverlayRects { rects } => {
+                let sanitized = sanitize_overlay_rects(rects);
+                let changed = if let Some(detached) = self.detached_windows.get_mut(&window_id) {
+                    if sanitized != detached.overlay_rects {
+                        detached.overlay_rects = sanitized;
+                        true
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                };
+                if changed {
+                    self.reconcile_window_geometry(window_id);
+                }
+            }
             _ => {}
         }
         FlowAction::Continue
@@ -8484,6 +8767,275 @@ fn downloads_panel_rect_physical(
         height: panel_h.max(1) as u32,
     }
     .to_wry_rect()
+}
+
+const MAX_OVERLAY_COORD: f64 = 32_768.0;
+
+fn sanitize_overlay_rects(rects: Vec<OverlayRect>) -> Vec<OverlayRect> {
+    rects
+        .into_iter()
+        .filter(|r| {
+            r.x.is_finite()
+                && r.y.is_finite()
+                && r.width.is_finite()
+                && r.height.is_finite()
+                && r.x >= 0.0
+                && r.y >= 0.0
+                && r.width > 0.0
+                && r.height > 0.0
+                && r.x <= MAX_OVERLAY_COORD
+                && r.y <= MAX_OVERLAY_COORD
+                && r.width <= MAX_OVERLAY_COORD
+                && r.height <= MAX_OVERLAY_COORD
+        })
+        .take(16)
+        .collect()
+}
+
+fn scale_overlay_rect(rect: OverlayRect, scale: f64, win_size: PhysicalSize<u32>) -> Option<PhysRect> {
+    if !scale.is_finite() || scale <= 0.0 {
+        return None;
+    }
+    let max_w = i64::from(win_size.width.max(1)).min(i64::from(i32::MAX));
+    let max_h = i64::from(win_size.height.max(1)).min(i64::from(i32::MAX));
+    let x0 = (rect.x * scale).floor().clamp(0.0, max_w as f64) as i64;
+    let y0 = (rect.y * scale).floor().clamp(0.0, max_h as f64) as i64;
+    let x1 = ((rect.x + rect.width) * scale)
+        .ceil()
+        .clamp(0.0, max_w as f64) as i64;
+    let y1 = ((rect.y + rect.height) * scale)
+        .ceil()
+        .clamp(0.0, max_h as f64) as i64;
+    if x1 <= x0 || y1 <= y0 {
+        return None;
+    }
+    Some(PhysRect {
+        x: x0 as i32,
+        y: y0 as i32,
+        width: (x1 - x0) as u32,
+        height: (y1 - y0) as u32,
+    })
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn clamp_rect_edges(rect: PhysRect, win_w: u32, win_h: u32) -> Option<(i32, i32, i32, i32)> {
+    let max_w = i64::from(win_w.max(1)).min(i64::from(i32::MAX));
+    let max_h = i64::from(win_h.max(1)).min(i64::from(i32::MAX));
+    let l = i64::from(rect.x).clamp(0, max_w);
+    let t = i64::from(rect.y).clamp(0, max_h);
+    let r = i64::from(rect.x)
+        .saturating_add(i64::from(rect.width))
+        .clamp(0, max_w);
+    let b = i64::from(rect.y)
+        .saturating_add(i64::from(rect.height))
+        .clamp(0, max_h);
+    if r <= l || b <= t {
+        return None;
+    }
+    Some((l as i32, t as i32, r as i32, b as i32))
+}
+
+// --- Reader Mode (reversible DOM overlay) ---
+
+const READER_MODE_TOGGLE_JS: &str = r#"(function(EXIT_TOKEN){
+  const ID = '__navito_reader_overlay';
+  const existing = document.getElementById(ID);
+  const restoreOverflow = () => {
+    const html = document.documentElement;
+    const body = document.body;
+    if (html && html.dataset.navitoPrevOverflow !== undefined) {
+      html.style.overflow = html.dataset.navitoPrevOverflow;
+      delete html.dataset.navitoPrevOverflow;
+    }
+    if (body && body.dataset.navitoPrevOverflow !== undefined) {
+      body.style.overflow = body.dataset.navitoPrevOverflow;
+      delete body.dataset.navitoPrevOverflow;
+    }
+  };
+  if (existing) {
+    existing.remove();
+    restoreOverflow();
+    return false;
+  }
+  const SKIP_TAGS = new Set(['SCRIPT','IFRAME','STYLE','FORM','NAV','ASIDE','FOOTER','NOSCRIPT','SVG','TEMPLATE','BUTTON','INPUT','SELECT','TEXTAREA']);
+  const ALLOWED_TAGS = new Set(['H1','H2','H3','H4','P','BLOCKQUOTE','PRE','UL','OL','LI','FIGURE','FIGCAPTION','IMG']);
+  const pickRoot = () => {
+    const direct = document.querySelector('article') || document.querySelector('main') || document.querySelector('[role="main"]');
+    if (direct && (direct.textContent || '').trim().length > 180) return direct;
+    let best = null;
+    let bestScore = 0;
+    const candidates = document.querySelectorAll('section, div');
+    for (const el of candidates) {
+      if (el.closest('nav, aside, footer, header')) continue;
+      const ps = el.querySelectorAll(':scope > p');
+      if (!ps.length) continue;
+      let pLen = 0;
+      for (const p of ps) pLen += (p.textContent || '').trim().length;
+      if (pLen < 120) continue;
+      let aLen = 0;
+      for (const a of el.querySelectorAll(':scope > p a')) aLen += (a.textContent || '').trim().length;
+      const score = pLen - aLen * 0.8;
+      if (score > bestScore) {
+        bestScore = score;
+        best = el;
+      }
+    }
+    return best || document.body;
+  };
+  const safeImgUrl = (img) => {
+    const raw = img.getAttribute('src') || img.currentSrc || '';
+    if (!raw) return null;
+    try {
+      const parsed = new URL(raw, location.href);
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        return parsed.href;
+      }
+    } catch (_) {}
+    return null;
+  };
+  const isSkipped = (el) => {
+    let cur = el;
+    while (cur && cur.nodeType === 1) {
+      if (SKIP_TAGS.has(cur.tagName)) return true;
+      cur = cur.parentElement;
+    }
+    return false;
+  };
+  const buildNode = (src) => {
+    if (!src || src.nodeType !== 1 || SKIP_TAGS.has(src.tagName)) return null;
+    const tag = src.tagName;
+    if (tag === 'IMG') {
+      const url = safeImgUrl(src);
+      if (!url) return null;
+      const img = document.createElement('img');
+      img.src = url;
+      const alt = src.getAttribute('alt');
+      if (alt) img.alt = alt;
+      img.style.cssText = 'max-width:100%;height:auto;border-radius:10px;margin:16px 0;display:block;';
+      return img;
+    }
+    if (!ALLOWED_TAGS.has(tag)) return null;
+    const out = document.createElement(tag.toLowerCase());
+    if (tag === 'UL' || tag === 'OL' || tag === 'FIGURE') {
+      let count = 0;
+      for (const child of src.children) {
+        const built = buildNode(child);
+        if (built) {
+          out.appendChild(built);
+          count += 1;
+        }
+      }
+      return count > 0 ? out : null;
+    }
+    const text = (src.textContent || '').replace(/\s+/g, ' ').trim();
+    if (!text) return null;
+    out.textContent = text;
+    if (tag === 'H1') out.style.cssText = 'font-size:2em;line-height:1.25;margin:0 0 18px;color:#f3f5fa;font-weight:700;';
+    else if (tag === 'H2') out.style.cssText = 'font-size:1.45em;line-height:1.3;margin:28px 0 12px;color:#f3f5fa;font-weight:650;';
+    else if (tag === 'H3' || tag === 'H4') out.style.cssText = 'font-size:1.18em;line-height:1.35;margin:22px 0 10px;color:#f0f2f8;font-weight:600;';
+    else if (tag === 'P') out.style.cssText = 'margin:0 0 18px;';
+    else if (tag === 'BLOCKQUOTE') out.style.cssText = 'margin:20px 0;padding:12px 18px;border-left:3px solid #6c5ce7;background:rgba(255,255,255,0.04);border-radius:0 8px 8px 0;color:#cbd5e1;';
+    else if (tag === 'PRE') {
+      out.textContent = src.textContent || '';
+      out.style.cssText = 'margin:18px 0;padding:14px 16px;overflow-x:auto;border-radius:10px;background:#161a24;border:1px solid rgba(255,255,255,0.08);font-family:ui-monospace,Consolas,monospace;font-size:14px;line-height:1.55;';
+    } else if (tag === 'LI') out.style.cssText = 'margin:6px 0;';
+    else if (tag === 'FIGCAPTION') out.style.cssText = 'font-size:0.85em;color:#94a3b8;margin-top:6px;';
+    return out;
+  };
+  const root = pickRoot();
+  const overlay = document.createElement('div');
+  overlay.id = ID;
+  overlay.style.cssText = 'position:fixed;inset:0;z-index:2147483647;background:#0f1117;color:#e6e8ee;overflow-y:auto;font-family:"Segoe UI Variable",Inter,system-ui,sans-serif;-webkit-font-smoothing:antialiased;';
+  const bar = document.createElement('div');
+  bar.style.cssText = 'position:sticky;top:0;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 20px;background:rgba(15,17,23,0.92);border-bottom:1px solid rgba(255,255,255,0.08);z-index:2;';
+  const host = document.createElement('span');
+  host.textContent = location.hostname || 'Reader Mode';
+  host.style.cssText = 'font-size:12px;font-weight:600;color:#9aa3b2;letter-spacing:0.01em;';
+  const exitBtn = document.createElement('button');
+  exitBtn.type = 'button';
+  exitBtn.textContent = 'Exit Reader';
+  exitBtn.style.cssText = 'height:28px;padding:0 12px;border-radius:999px;border:1px solid rgba(255,255,255,0.14);background:rgba(255,255,255,0.06);color:#e6e8ee;font-size:12px;font-weight:500;cursor:pointer;';
+  exitBtn.addEventListener('click', () => {
+    overlay.remove();
+    restoreOverflow();
+    if (window.ipc && typeof window.ipc.postMessage === 'function') {
+      window.ipc.postMessage(JSON.stringify({ type: 'ExitReaderMode', token: EXIT_TOKEN }));
+    }
+  });
+  bar.append(host, exitBtn);
+  const article = document.createElement('div');
+  article.style.cssText = 'max-width:68ch;margin:0 auto;padding:34px 24px 80px;font-size:18px;line-height:1.72;word-break:break-word;';
+  const docH1 = document.querySelector('h1');
+  if (docH1 && !root.contains(docH1)) {
+    const builtH1 = buildNode(docH1);
+    if (builtH1) article.appendChild(builtH1);
+  }
+  const selector = 'h1,h2,h3,h4,p,blockquote,pre,ul,ol,figure,img';
+  const nodes = root.querySelectorAll(selector);
+  for (const node of nodes) {
+    if (isSkipped(node)) continue;
+    if (node.parentElement && node.parentElement.closest('blockquote,pre,ul,ol,figure')) continue;
+    if (node.tagName === 'IMG' && node.closest('figure')) continue;
+    const built = buildNode(node);
+    if (built) article.appendChild(built);
+  }
+  if (!article.childNodes.length && document.title) {
+    const fallback = document.createElement('h1');
+    fallback.textContent = document.title;
+    article.appendChild(fallback);
+  }
+  const html = document.documentElement;
+  const body = document.body;
+  if (html && html.dataset.navitoPrevOverflow === undefined) {
+    html.dataset.navitoPrevOverflow = html.style.overflow || '';
+    html.style.overflow = 'hidden';
+  }
+  if (body && body.dataset.navitoPrevOverflow === undefined) {
+    body.dataset.navitoPrevOverflow = body.style.overflow || '';
+    body.style.overflow = 'hidden';
+  }
+  overlay.append(bar, article);
+  (document.body || document.documentElement).appendChild(overlay);
+  return true;
+})(__NAVITO_READER_TOKEN__);"#;
+
+fn build_reader_mode_toggle_js(token: &str) -> String {
+    let json_token = serde_json::to_string(token).unwrap_or_else(|_| "\"\"".to_string());
+    READER_MODE_TOGGLE_JS.replace("__NAVITO_READER_TOKEN__", &json_token)
+}
+
+#[cfg(target_os = "windows")]
+fn toggle_reader_mode_webview(
+    webview: &WebView,
+    tab_id: TabId,
+    token: &str,
+    proxy: EventLoopProxy<AppEvent>,
+) {
+    use webview2_com::ExecuteScriptCompletedHandler;
+    use windows_core::HSTRING;
+    use wry::WebViewExtWindows;
+
+    let script = build_reader_mode_toggle_js(token);
+    let js = HSTRING::from(script);
+    let handler = ExecuteScriptCompletedHandler::create(Box::new(move |hr, raw| {
+        if hr.is_ok() {
+            let active = serde_json::from_str::<bool>(&raw).unwrap_or(false);
+            let _ = proxy.send_event(AppEvent::ReaderModeResult { tab_id, active });
+        } else {
+            eprintln!("[reader-mode] ExecuteScript callback error: {hr:?}");
+        }
+        Ok(())
+    }));
+
+    let result = unsafe {
+        webview
+            .controller()
+            .CoreWebView2()
+            .and_then(|core| core.ExecuteScript(&js, &handler))
+    };
+    if let Err(err) = result {
+        eprintln!("[reader-mode] ExecuteScript failed: {err}");
+    }
 }
 
 #[cfg(target_os = "windows")]
@@ -10195,11 +10747,11 @@ fn win32_clear_webview_region(webview: &WebView) {
 fn win32_clear_webview_region(_webview: &WebView) {}
 
 #[cfg(target_os = "windows")]
-fn win32_set_resource_sidebar_region(
+fn win32_set_chrome_overlay_region(
     webview: &WebView,
     chrome: PhysRect,
     size: PhysicalSize<u32>,
-    sidebar_w_px: i32,
+    extra_rects: &[PhysRect],
 ) {
     use wry::WebViewExtWindows;
 
@@ -10223,37 +10775,26 @@ fn win32_set_resource_sidebar_region(
         return;
     }
 
-    let win_w = size.width.max(1) as i32;
-    let win_h = size.height.max(1) as i32;
-    let chrome_left = chrome.x;
-    let chrome_top = chrome.y;
-    let chrome_right = (chrome.x + chrome.width as i32).min(win_w);
-    let chrome_bottom = (chrome.y + chrome.height as i32).min(win_h);
-    let sidebar_right = sidebar_w_px.clamp(0, win_w);
-    let sidebar_top = if chrome.width >= size.width {
-        chrome_bottom
-    } else {
-        0
-    };
-
     let combined = unsafe { CreateRectRgn(0, 0, 0, 0) };
     if combined == 0 {
         return;
     }
 
-    let add_rect = |l: i32, t: i32, r: i32, b: i32| unsafe {
-        if r <= l || b <= t {
+    let add_rect = |rect: PhysRect| unsafe {
+        let Some((cl, ct, cr, cb)) = clamp_rect_edges(rect, size.width, size.height) else {
             return;
-        }
-        let part = CreateRectRgn(l, t, r, b);
+        };
+        let part = CreateRectRgn(cl, ct, cr, cb);
         if part != 0 {
             let _ = CombineRgn(combined, combined, part, RGN_OR);
             let _ = DeleteObject(part);
         }
     };
 
-    add_rect(chrome_left, chrome_top, chrome_right, chrome_bottom);
-    add_rect(0, sidebar_top, sidebar_right, win_h);
+    add_rect(chrome);
+    for rect in extra_rects {
+        add_rect(*rect);
+    }
 
     unsafe {
         if SetWindowRgn(child_hwnd.0 as isize, combined, 1) == 0 {
@@ -10263,11 +10804,11 @@ fn win32_set_resource_sidebar_region(
 }
 
 #[cfg(not(target_os = "windows"))]
-fn win32_set_resource_sidebar_region(
+fn win32_set_chrome_overlay_region(
     _webview: &WebView,
     _chrome: PhysRect,
     _size: PhysicalSize<u32>,
-    _sidebar_w_px: i32,
+    _extra_rects: &[PhysRect],
 ) {
 }
 
@@ -10636,5 +11177,65 @@ mod tests {
         assert_eq!(encode_base64(b"foo"), "Zm9v");
         assert_eq!(encode_base64(b"foobar"), "Zm9vYmFy");
         assert_eq!(encode_base64(&[0x89, 0x50, 0x4E, 0x47]), "iVBORw==");
+    }
+
+    #[test]
+    fn sanitizes_and_clamps_overlay_rects_without_overflow() {
+        let sanitized = sanitize_overlay_rects(vec![
+            OverlayRect {
+                x: -1.0,
+                y: 10.0,
+                width: 100.0,
+                height: 50.0,
+            },
+            OverlayRect {
+                x: 10.0,
+                y: 20.0,
+                width: f64::INFINITY,
+                height: 50.0,
+            },
+            OverlayRect {
+                x: 12.0,
+                y: 84.0,
+                width: 248.0,
+                height: 360.0,
+            },
+            OverlayRect {
+                x: 40_000.0,
+                y: 84.0,
+                width: 248.0,
+                height: 360.0,
+            },
+        ]);
+        assert_eq!(sanitized.len(), 1);
+        assert_eq!(sanitized[0].x, 12.0);
+
+        let scaled = scale_overlay_rect(sanitized[0], 1.5, PhysicalSize::new(1920, 1080)).unwrap();
+        assert_eq!(scaled.x, 18);
+        assert_eq!(scaled.y, 126);
+        assert_eq!(scaled.width, 372);
+        assert_eq!(scaled.height, 540);
+
+        let overflowing = PhysRect {
+            x: 10,
+            y: 20,
+            width: u32::MAX,
+            height: u32::MAX,
+        };
+        assert_eq!(
+            clamp_rect_edges(overflowing, 1920, 1080),
+            Some((10, 20, 1920, 1080))
+        );
+        assert_eq!(
+            clamp_rect_edges(overflowing, u32::MAX, u32::MAX),
+            Some((10, 20, i32::MAX, i32::MAX))
+        );
+    }
+
+    #[test]
+    fn embeds_reader_exit_token_safely() {
+        let js = build_reader_mode_toggle_js("tok\"with'chars");
+        assert!(js.contains("})(\"tok\\\"with'chars\");"));
+        assert!(!js.contains("__NAVITO_READER_TOKEN__"));
     }
 }

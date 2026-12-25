@@ -8,10 +8,21 @@ const btnBack = document.getElementById("btn-back");
 const btnForward = document.getElementById("btn-forward");
 const btnReload = document.getElementById("btn-reload");
 const btnOpacity = document.getElementById("btn-opacity");
-const btnSettings = document.getElementById("btn-settings");
 const btnAddons = document.getElementById("btn-addons");
+const btnReader = document.getElementById("btn-reader");
 const btnMore = document.getElementById("btn-more");
 const moreMenu = document.getElementById("more-menu");
+const menuNewTab = document.getElementById("menu-new-tab");
+const menuNewWindow = document.getElementById("menu-new-window");
+const menuHistory = document.getElementById("menu-history");
+const menuDownloads = document.getElementById("menu-downloads");
+const menuBookmarks = document.getElementById("menu-bookmarks");
+const menuReader = document.getElementById("menu-reader");
+const menuAddons = document.getElementById("menu-addons");
+const menuResources = document.getElementById("menu-resources");
+const menuFind = document.getElementById("menu-find");
+const menuSettings = document.getElementById("menu-settings");
+const menuCheckUpdates = document.getElementById("menu-check-updates");
 const btnShield = document.getElementById("btn-shield");
 const btnEco = document.getElementById("btn-eco");
 const btnEcoOverlay = document.getElementById("btn-eco-overlay");
@@ -106,6 +117,8 @@ let activeDragState = null;
 let suppressTabClickId = null;
 let contextTabId = null;
 let resourceOpen = false;
+let readerModeActive = false;
+let lastOverlayRectsSig = "";
 let resourcePollTimer = null;
 let ecoMode = false;
 let lastInputWasDeletion = false;
@@ -146,12 +159,88 @@ function showChromeToast(message) {
   if (!chromeToast) {
     return;
   }
+  syncOverlayTopOffset();
   chromeToast.textContent = message;
   chromeToast.classList.remove("hidden");
+  syncChromeOverlayRects();
   clearTimeout(chromeToastTimer);
   chromeToastTimer = setTimeout(() => {
     chromeToast.classList.add("hidden");
+    syncChromeOverlayRects();
   }, 1600);
+}
+
+function isExternalHttpUrl(url) {
+  const lower = String(url || "").trim().toLowerCase();
+  return lower.startsWith("http://") || lower.startsWith("https://");
+}
+
+function updateReaderControls() {
+  const allowed = isExternalHttpUrl(lastActiveUrl);
+  if (btnReader) {
+    btnReader.classList.toggle("hidden", !allowed);
+    btnReader.disabled = !allowed;
+    btnReader.classList.toggle("active", allowed && readerModeActive);
+  }
+  if (menuReader) {
+    menuReader.disabled = !allowed;
+    menuReader.classList.toggle("active", allowed && readerModeActive);
+  }
+}
+
+function closeMoreMenu() {
+  if (!moreMenu || moreMenu.classList.contains("hidden")) {
+    return;
+  }
+  moreMenu.classList.add("hidden");
+  if (btnMore) {
+    btnMore.classList.remove("active");
+  }
+  syncChromeOverlayRects();
+}
+
+function syncOverlayTopOffset() {
+  if (document.body.classList.contains("layout-sidebar")) {
+    document.documentElement.style.setProperty("--resource-top", "0px");
+    document.documentElement.style.setProperty("--overlay-top", "0px");
+    return;
+  }
+  const topPx = Math.max(0, Math.round(chromeShell.getBoundingClientRect().bottom));
+  document.documentElement.style.setProperty("--resource-top", topPx + "px");
+  document.documentElement.style.setProperty("--overlay-top", topPx + "px");
+}
+
+function syncChromeOverlayRects() {
+  const candidates = [moreMenu, tilingOverlay, permissionOverlay, chromeToast];
+  const anyVisible = candidates.some((el) => el && !el.classList.contains("hidden"));
+  document.documentElement.classList.toggle("overlay-open", anyVisible);
+  document.body.classList.toggle("overlay-open", anyVisible);
+
+  const rects = [];
+  if (anyVisible) {
+    syncOverlayTopOffset();
+    for (const el of candidates) {
+      if (!el || el.classList.contains("hidden")) {
+        continue;
+      }
+      const r = el.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0) {
+        rects.push({
+          x: Math.max(0, Math.floor(r.left)),
+          y: Math.max(0, Math.floor(r.top)),
+          width: Math.ceil(r.width),
+          height: Math.ceil(r.height)
+        });
+      }
+    }
+  }
+
+  const sig = JSON.stringify(rects);
+  if (sig === lastOverlayRectsSig) {
+    return;
+  }
+  lastOverlayRectsSig = sig;
+  sendIpc({ type: "SetChromeOverlayRects", rects });
 }
 
 function buildTabFaviconElement(tab) {
@@ -379,9 +468,8 @@ function applyBrowserSettings(settings) {
   if (showBar) {
     sendIpc({ type: "GetBookmarks" });
   }
-  if (resourceOpen) {
-    syncResourceTopOffset();
-  }
+  syncOverlayTopOffset();
+  syncChromeOverlayRects();
   applyBackdropModeUi(backdropMode);
   setReloadButtonState(activeTabLoading);
   updateSiteIndicator(lastActiveUrl);
@@ -606,25 +694,22 @@ function renderResourceMonitor(event) {
 }
 
 function syncResourceTopOffset() {
-  if (document.body.classList.contains("layout-sidebar")) {
-    document.documentElement.style.setProperty("--resource-top", "0px");
-    return;
-  }
-  const topPx = Math.max(0, Math.round(chromeShell.getBoundingClientRect().bottom));
-  document.documentElement.style.setProperty("--resource-top", topPx + "px");
+  syncOverlayTopOffset();
 }
 
 function openResourceMonitor() {
+  closeMoreMenu();
   closeTiling();
   closeDownloads();
   closeFind();
   closePalette();
   resourceOpen = true;
-  syncResourceTopOffset();
+  syncOverlayTopOffset();
   document.documentElement.classList.add("resource-open");
   document.body.classList.add("resource-open");
   showResourceError("");
   resourceOverlay.classList.remove("hidden");
+  syncChromeOverlayRects();
   sendIpc({ type: "GetResourceStats" });
   startResourcePolling();
 }
@@ -637,6 +722,7 @@ function closeResourceMonitor(notifyBackend = true) {
   document.body.classList.remove("resource-open");
   showResourceError("");
   resourceOverlay.classList.add("hidden");
+  syncChromeOverlayRects();
   if (notifyBackend && wasOpen) {
     sendIpc({ type: "CloseResourceMonitor" });
   }
@@ -692,6 +778,7 @@ function updateSiteIndicator(url) {
   } else {
     siteIndicator.title = tr("ui.site_web");
   }
+  updateReaderControls();
 }
 
 function updateBangPill(value) {
@@ -824,22 +911,49 @@ function updateTileLayout(root, activeId) {
   renderTabs(currentTabs, activeTabId);
 }
 
+function positionTilingOverlay() {
+  if (!tilingOverlay || !btnTiling) {
+    return;
+  }
+  if (document.body.classList.contains("layout-sidebar")) {
+    tilingOverlay.style.top = "";
+    tilingOverlay.style.right = "";
+    tilingOverlay.style.left = "";
+    return;
+  }
+  const btnRect = btnTiling.getBoundingClientRect();
+  const shellRect = chromeShell.getBoundingClientRect();
+  const rightPx = Math.max(10, Math.round(window.innerWidth - btnRect.right));
+  const topPx = Math.max(0, Math.round(shellRect.bottom + 4));
+  tilingOverlay.style.left = "";
+  tilingOverlay.style.right = rightPx + "px";
+  tilingOverlay.style.top = topPx + "px";
+}
+
 function openTiling() {
   if (!enableTiling) {
     return;
   }
+  closeMoreMenu();
   closePalette();
   closeDownloads();
   closeFind();
   tilingOpen = true;
+  syncOverlayTopOffset();
+  positionTilingOverlay();
   tilingOverlay.classList.remove("hidden");
   btnTiling.classList.add("active");
+  syncChromeOverlayRects();
 }
 
 function closeTiling() {
+  const wasOpen = tilingOpen;
   tilingOpen = false;
   tilingOverlay.classList.add("hidden");
   btnTiling.classList.toggle("active", tiledTabIds.size > 1);
+  if (wasOpen) {
+    syncChromeOverlayRects();
+  }
 }
 
 function clearDropClasses() {
@@ -1285,6 +1399,7 @@ function sourceLabel(source, url) {
 }
 
 function openPalette() {
+  closeMoreMenu();
   paletteOpen = true;
   paletteIndex = 0;
   paletteStatus.classList.add("hidden");
@@ -1355,6 +1470,7 @@ function renderDownloads() {
 }
 
 function openDownloads() {
+  closeMoreMenu();
   closePalette();
   closeFind();
   closeTiling();
@@ -1409,7 +1525,9 @@ function showPermissionBanner(event) {
     perm: label
   });
   permRememberCheckbox.checked = true;
+  syncOverlayTopOffset();
   permissionOverlay.classList.remove("hidden");
+  syncChromeOverlayRects();
 }
 
 function respondPermission(allow) {
@@ -1424,9 +1542,11 @@ function respondPermission(allow) {
   });
   activePermission = null;
   permissionOverlay.classList.add("hidden");
+  syncChromeOverlayRects();
 }
 
 function openFind() {
+  closeMoreMenu();
   closePalette();
   closeDownloads();
   closeTiling();
@@ -1624,6 +1744,9 @@ window.__rustyNavReceive = (event) => {
       renderDownloads();
     }
     btnAddons.classList.toggle("active", event.mode === "hub");
+    if (menuAddons) {
+      menuAddons.classList.toggle("active", event.mode === "hub");
+    }
     btnShield.classList.toggle("open", event.mode === "shield");
     btnDownloads.classList.toggle("active", downloadsOpen);
   } else if (event.type === "DownloadsList") {
@@ -1717,6 +1840,14 @@ window.__rustyNavReceive = (event) => {
     }
   } else if (event.type === "CloseResourceMonitor") {
     closeResourceMonitor(false);
+  } else if (event.type === "CloseMoreMenu") {
+    closeMoreMenu();
+    closeTiling();
+  } else if (event.type === "ReaderModeChanged") {
+    if (event.tab_id === activeTabId) {
+      readerModeActive = Boolean(event.active);
+      updateReaderControls();
+    }
   } else if (event.type === "ProcessTerminateError") {
     const msg = tr("ui.res_kill_error", {
       pid: event.pid,
@@ -1800,7 +1931,7 @@ document.getElementById("btn-close").addEventListener("click", () => sendIpc({ t
 const btnPalette = document.getElementById("btn-palette");
 if (btnPalette) {
   btnPalette.addEventListener("click", () => {
-    if (moreMenu) moreMenu.classList.add("hidden");
+    closeMoreMenu();
     openPalette();
   });
 }
@@ -1809,18 +1940,109 @@ if (btnMore && moreMenu) {
   btnMore.addEventListener("click", (event) => {
     event.stopPropagation();
     const opening = moreMenu.classList.contains("hidden");
-    moreMenu.classList.toggle("hidden", !opening);
-    btnMore.classList.toggle("active", opening);
+    if (opening) {
+      closeTabContextMenu();
+      closeTiling();
+      closeFind();
+      closePalette();
+      if (currentPanelMode !== "closed" && currentPanelMode !== "prompt") {
+        sendIpc({ type: "CloseAddonsPanel" });
+      }
+      syncOverlayTopOffset();
+      moreMenu.classList.remove("hidden");
+      btnMore.classList.add("active");
+      syncChromeOverlayRects();
+    } else {
+      closeMoreMenu();
+    }
   });
 }
 btnAddons.addEventListener("click", () => {
-  if (moreMenu) {
-    moreMenu.classList.add("hidden");
-    if (btnMore) btnMore.classList.remove("active");
-  }
+  closeMoreMenu();
   sendIpc({ type: "ToggleAddonsPanel" });
 });
-btnSettings.addEventListener("click", () => sendIpc({ type: "OpenSettings" }));
+if (btnReader) {
+  btnReader.addEventListener("click", () => {
+    if (!isExternalHttpUrl(lastActiveUrl)) {
+      return;
+    }
+    closeMoreMenu();
+    sendIpc({ type: "ToggleReaderMode" });
+  });
+}
+if (menuNewTab) {
+  menuNewTab.addEventListener("click", () => {
+    closeMoreMenu();
+    omniboxInput.value = "";
+    omniboxUserDirty = false;
+    updateBangPill("");
+    sendIpc({ type: "NewTab" });
+  });
+}
+if (menuNewWindow) {
+  menuNewWindow.addEventListener("click", () => {
+    closeMoreMenu();
+    sendIpc({ type: "NewWindow" });
+  });
+}
+if (menuHistory) {
+  menuHistory.addEventListener("click", () => {
+    closeMoreMenu();
+    sendIpc({ type: "OpenSettings" });
+  });
+}
+if (menuDownloads) {
+  menuDownloads.addEventListener("click", () => {
+    closeMoreMenu();
+    sendIpc({ type: "OpenDownloadsPage" });
+  });
+}
+if (menuBookmarks) {
+  menuBookmarks.addEventListener("click", () => {
+    closeMoreMenu();
+    sendIpc({ type: "ToggleBookmarksBar" });
+  });
+}
+if (menuReader) {
+  menuReader.addEventListener("click", () => {
+    if (!isExternalHttpUrl(lastActiveUrl)) {
+      return;
+    }
+    closeMoreMenu();
+    sendIpc({ type: "ToggleReaderMode" });
+  });
+}
+if (menuAddons) {
+  menuAddons.addEventListener("click", () => {
+    closeMoreMenu();
+    sendIpc({ type: "ToggleAddonsPanel" });
+  });
+}
+if (menuResources) {
+  menuResources.addEventListener("click", () => {
+    closeMoreMenu();
+    sendIpc({ type: "OpenResourceMonitor" });
+  });
+}
+if (menuFind) {
+  menuFind.addEventListener("click", () => {
+    closeMoreMenu();
+    openFind();
+  });
+}
+if (menuSettings) {
+  menuSettings.addEventListener("click", () => {
+    closeMoreMenu();
+    sendIpc({ type: "OpenSettings" });
+  });
+}
+if (menuCheckUpdates) {
+  menuCheckUpdates.addEventListener("click", () => {
+    closeMoreMenu();
+    sendIpc({ type: "CheckForUpdates" });
+    showChromeToast(tr("ui.menu_checking_updates"));
+  });
+}
 btnShield.addEventListener("click", () => sendIpc({ type: "ToggleShieldsPanel" }));
 if (btnEco) {
   btnEco.addEventListener("click", () => sendIpc({ type: "ToggleEcoMode" }));
@@ -1831,10 +2053,7 @@ if (btnEcoOverlay) {
 window.addEventListener("beforeunload", stopResourcePolling);
 btnZoomPill.addEventListener("click", () => sendIpc({ type: "ResetZoom" }));
 btnPin.addEventListener("click", () => {
-  if (moreMenu) {
-    moreMenu.classList.add("hidden");
-    if (btnMore) btnMore.classList.remove("active");
-  }
+  closeMoreMenu();
   sendIpc({ type: "ToggleAlwaysOnTop" });
 });
 btnMcpPill.addEventListener("click", () => sendIpc({ type: "SetMcpEnabled", enabled: false }));
@@ -2027,9 +2246,11 @@ document.getElementById("ctx-pin-tab").addEventListener("click", () => {
 document.getElementById("btn-star").addEventListener("click", () => sendIpc({ type: "ToggleBookmarkCurrent" }));
 document.getElementById("btn-resource-close").addEventListener("click", () => closeResourceMonitor(true));
 window.addEventListener("resize", () => {
-  if (resourceOpen) {
-    syncResourceTopOffset();
+  syncOverlayTopOffset();
+  if (tilingOpen) {
+    positionTilingOverlay();
   }
+  syncChromeOverlayRects();
 });
 document.getElementById("btn-hibernate-all").addEventListener("click", () => sendIpc({ type: "HibernateAllInactive" }));
 document.getElementById("ctx-move-window").addEventListener("click", () => {
@@ -2095,10 +2316,7 @@ findInput.addEventListener("keydown", (event) => {
 });
 
 btnOpacity.addEventListener("click", () => {
-  if (moreMenu) {
-    moreMenu.classList.add("hidden");
-    if (btnMore) btnMore.classList.remove("active");
-  }
+  closeMoreMenu();
   const idx = BACKDROP_CYCLE.indexOf(currentBackdropMode);
   const next = BACKDROP_CYCLE[(idx + 1) % BACKDROP_CYCLE.length];
   applyBackdropModeUi(next);
@@ -2218,8 +2436,7 @@ paletteInput.addEventListener("keydown", (event) => {
 
 document.addEventListener("mousedown", (event) => {
   if (moreMenu && !moreMenu.classList.contains("hidden") && !moreMenu.contains(event.target) && (!btnMore || !btnMore.contains(event.target))) {
-    moreMenu.classList.add("hidden");
-    if (btnMore) btnMore.classList.remove("active");
+    closeMoreMenu();
   }
   if (contextTabId !== null && !tabContextMenu.contains(event.target)) {
     closeTabContextMenu();
@@ -2268,8 +2485,7 @@ document.addEventListener("keydown", (event) => {
     }
     if (moreMenu && !moreMenu.classList.contains("hidden")) {
       event.preventDefault();
-      moreMenu.classList.add("hidden");
-      if (btnMore) btnMore.classList.remove("active");
+      closeMoreMenu();
     } else if (resourceOpen) {
       event.preventDefault();
       closeResourceMonitor(true);
@@ -2340,5 +2556,6 @@ document.addEventListener("keydown", (event) => {
 });
 
 applyBackdropModeUi(currentBackdropMode);
+syncOverlayTopOffset();
 sendIpc({ type: "GetSettings" });
 sendIpc({ type: "UiReady", surface: "chrome" });

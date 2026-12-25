@@ -203,6 +203,10 @@ pub enum AppEvent {
         log_path: Option<String>,
     },
     AutoHibernateTick,
+    ReaderModeResult {
+        tab_id: TabId,
+        active: bool,
+    },
     PopupCreated {
         hwnd: isize,
         parent_hwnd: isize,
@@ -223,6 +227,14 @@ pub enum AppEvent {
 }
 
 // --- Modelos serializables ---
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct OverlayRect {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TiledPaneInfo {
@@ -879,6 +891,14 @@ pub enum UiCommand {
     },
     OpenDefaultBrowserSettings,
     OpenWindowsTransparencySettings,
+    SetChromeOverlayRects {
+        rects: Vec<OverlayRect>,
+    },
+    ToggleReaderMode,
+    ExitReaderMode {
+        token: String,
+    },
+    NewWindow,
 }
 
 fn default_true() -> bool {
@@ -1113,6 +1133,10 @@ pub enum HostEvent {
     },
     SessionRestoreAvailable {
         tab_count: usize,
+    },
+    ReaderModeChanged {
+        tab_id: TabId,
+        active: bool,
     },
 }
 
@@ -1547,6 +1571,25 @@ mod tests {
                 UiCommand::OpenWindowsTransparencySettings,
                 "OpenWindowsTransparencySettings",
             ),
+            (
+                UiCommand::SetChromeOverlayRects {
+                    rects: vec![OverlayRect {
+                        x: 12.0,
+                        y: 84.0,
+                        width: 320.0,
+                        height: 96.0,
+                    }],
+                },
+                "SetChromeOverlayRects",
+            ),
+            (UiCommand::ToggleReaderMode, "ToggleReaderMode"),
+            (
+                UiCommand::ExitReaderMode {
+                    token: "nonce-123".to_string(),
+                },
+                "ExitReaderMode",
+            ),
+            (UiCommand::NewWindow, "NewWindow"),
         ];
 
         for (cmd, tag) in commands {
@@ -1993,6 +2036,13 @@ mod tests {
             (
                 HostEvent::SessionRestoreAvailable { tab_count: 3 },
                 "SessionRestoreAvailable",
+            ),
+            (
+                HostEvent::ReaderModeChanged {
+                    tab_id: 7,
+                    active: true,
+                },
+                "ReaderModeChanged",
             ),
         ];
 

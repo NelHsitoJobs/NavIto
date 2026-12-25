@@ -30,6 +30,14 @@ body[data-backdrop="acrylic"] {
   background: rgba(12, 18, 34, var(--acrylic-alpha, 0.25));
 }
 
+html[data-backdrop="transparent"] {
+  background: transparent !important;
+}
+
+body[data-backdrop="transparent"] {
+  background: color-mix(in srgb, var(--bg-window-solid) 12%, transparent);
+}
+
 .hidden {
   display: none !important;
   pointer-events: none !important;
@@ -60,6 +68,11 @@ body.solid-mode .settings-nav {
 
 body[data-backdrop="acrylic"] .settings-nav {
   background: rgba(12, 18, 34, calc(var(--acrylic-alpha, 0.25) + 0.08));
+}
+
+body[data-backdrop="transparent"] .settings-nav {
+  background: color-mix(in srgb, var(--bg-chrome-solid) 32%, transparent);
+  border-right: var(--border-subtle);
 }
 
 .brand {
@@ -190,6 +203,16 @@ body.solid-mode .card {
   background: #171a24;
   border-color: rgba(255, 255, 255, 0.08);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+}
+
+body[data-backdrop="transparent"] .card {
+  background: color-mix(in srgb, var(--bg-surface-solid) 58%, transparent);
+  border: var(--border-glass);
+  box-shadow: var(--glass-rim);
+}
+
+body[data-backdrop="transparent"] .section-header h1 {
+  text-shadow: 0 1px 4px var(--bg-window-solid);
 }
 
 .card-block {
@@ -923,4 +946,10 @@ body.solid-mode .card {
 
 body.solid-mode .toast {
   background: var(--bg-surface-solid);
+}
+
+body[data-backdrop="transparent"] .toast {
+  background: color-mix(in srgb, var(--bg-surface-solid) 86%, transparent);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
