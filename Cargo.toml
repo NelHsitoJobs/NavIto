@@ -1,8 +1,11 @@
 [package]
 name = "navito"
-version = "0.2.1"
+version = "0.2.2"
 edition = "2024"
 rust-version = "1.92"
+authors = ["NelHsito"]
+description = "Lightweight, privacy-focused desktop web browser engineered in Rust, WebView2, and Win32."
+license = "MIT"
 
 [dependencies]
 tao = "0.38.0"
