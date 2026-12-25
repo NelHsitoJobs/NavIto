@@ -136,14 +136,18 @@
 
           <div class="card-divider"></div>
 
-          <label class="switch-row">
-            <div class="switch-info">
-              <span class="row-label" data-i18n="set.transparent_mode">Transparent Glass Mode</span>
-              <span class="row-hint" data-i18n="set.transparent_mode_hint">Frosted blur on chrome, popovers, and New Tab</span>
+          <div class="card-head">
+            <div class="card-block">
+              <span class="row-label" data-i18n="set.backdrop_title">Window Backdrop</span>
+              <span class="row-hint" data-i18n="set.backdrop_sub">Switch live between solid opaque, frosted acrylic blur, or clean transparency.</span>
             </div>
-            <input id="transparent-mode" type="checkbox" checked />
-            <span class="switch-track"><span class="switch-thumb"></span></span>
-          </label>
+            <div class="segmented-control" role="group" aria-label="Window Backdrop">
+              <button class="seg-btn backdrop-seg-btn" type="button" data-backdrop-mode="solid" data-i18n="set.backdrop_solid">Solid</button>
+              <button class="seg-btn backdrop-seg-btn active" type="button" data-backdrop-mode="frosted_acrylic" data-i18n="set.backdrop_acrylic">Frosted Acrylic</button>
+              <button class="seg-btn backdrop-seg-btn" type="button" data-backdrop-mode="pure_transparent" data-i18n="set.backdrop_transparent">Pure Transparent</button>
+            </div>
+          </div>
+          <p class="row-hint" data-i18n="set.backdrop_transparent_hint">Clean transparency without heavy DWM blur — ideal for Wallpaper Engine and animated desktops.</p>
 
           <div class="card-divider"></div>
 

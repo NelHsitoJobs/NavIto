@@ -75,21 +75,32 @@ let paletteResultsState = [];
 let paletteSelected = 0;
 let activeQueryTarget = "search";
 
-const OPACITY_MODES = ["opacity-translucent", "opacity-glass", "opacity-solid"];
-
-function applyContrastMode(mode) {
-  for (const entry of OPACITY_MODES) {
-    document.body.classList.remove(entry);
+function resolveBackdropMode(settings) {
+  const raw = settings && settings.backdrop_mode;
+  if (raw === "solid" || raw === "frosted_acrylic" || raw === "pure_transparent") {
+    return raw;
   }
-  document.body.classList.add(OPACITY_MODES.includes(mode) ? mode : "opacity-translucent");
+  const bg = settings && settings.newtab_bg_type;
+  if ((settings && settings.transparent_mode === false) || bg === "solid" || bg === "gradient") {
+    return "solid";
+  }
+  if (bg === "transparent") {
+    return "pure_transparent";
+  }
+  return "frosted_acrylic";
 }
 
-function syncContrastFromStorage() {
-  try {
-    applyContrastMode(localStorage.getItem("rustynav_opacity") || "opacity-translucent");
-  } catch (_) {
-    applyContrastMode("opacity-translucent");
-  }
+function backdropCssAttr(mode) {
+  if (mode === "solid") return "solid";
+  if (mode === "pure_transparent") return "transparent";
+  return "acrylic";
+}
+
+function applyBackdropAttr(mode) {
+  const cssAttr = backdropCssAttr(mode);
+  document.documentElement.setAttribute("data-backdrop", cssAttr);
+  document.body.setAttribute("data-backdrop", cssAttr);
+  document.body.classList.toggle("solid-mode", mode === "solid");
 }
 
 function hexToRgbTriplet(hex) {
@@ -126,16 +137,19 @@ function applyNewtabSettings(settings) {
   const rawOpacity = typeof settings.glass_opacity === "number" && Number.isFinite(settings.glass_opacity)
     ? settings.glass_opacity
     : 0.80;
+  const acrylicAlpha = Math.min(0.65, Math.max(0.10, rawOpacity));
   const veilOpacity = Math.min(0.65, Math.max(0.08, rawOpacity > 0.7 ? rawOpacity * 0.42 : rawOpacity));
   const frostedOpacity = Math.min(0.95, Math.max(0.76, rawOpacity));
   const blur = typeof settings.glass_blur_px === "number" && Number.isFinite(settings.glass_blur_px)
     ? Math.max(0, Math.min(32, settings.glass_blur_px))
     : 20;
+  root.style.setProperty("--acrylic-alpha", acrylicAlpha.toFixed(2));
   root.style.setProperty("--veil-opacity", veilOpacity.toFixed(2));
   root.style.setProperty("--glass-opacity", frostedOpacity.toFixed(2));
   root.style.setProperty("--glass-blur", blur + "px");
   applyAccentToken(settings.theme_accent || settings.accent_color || "#6c5ce7");
-  document.body.classList.toggle("solid-mode", settings.transparent_mode === false);
+  const backdropMode = resolveBackdropMode(settings);
+  applyBackdropAttr(backdropMode);
   const opacity = veilOpacity;
   if (settings.onboarding_completed === false) {
     obDraft = {
@@ -157,22 +171,61 @@ function applyNewtabSettings(settings) {
   document.body.style.removeProperty("--solid-bg");
   bgTintLayerEl.style.background = "";
   bgTintLayerEl.style.removeProperty("--solid-bg");
-  document.body.classList.remove("bg-solid-mode", "bg-acrylic-mode");
+  document.body.style.removeProperty("--veil-bg");
+  bgTintLayerEl.style.removeProperty("--veil-bg");
+  document.body.classList.remove("bg-solid-mode", "bg-acrylic-mode", "has-bg-media");
   document.body.classList.add("bg-transparent-mode");
 
   const mode = settings.newtab_bg_type;
   const value = (settings.newtab_bg_value || "").trim();
 
-  if (settings.transparent_mode === false) {
-    const solidBg = mode === "gradient"
-      ? (value || "linear-gradient(135deg, #11131c, #1c1936)")
-      : (mode === "solid" && value ? value : "#11131c");
+  if (backdropMode === "solid") {
     document.body.classList.remove("bg-transparent-mode");
     document.body.classList.add("bg-solid-mode");
-    document.body.style.setProperty("--solid-bg", solidBg);
-    bgTintLayerEl.style.setProperty("--solid-bg", solidBg);
-    document.body.style.background = solidBg;
-    bgTintLayerEl.style.background = solidBg;
+    if (mode === "image" && value) {
+      document.body.classList.add("has-bg-media");
+      bgImageEl.src = "/custom-bg?t=" + Date.now();
+      bgImageEl.classList.remove("hidden");
+      bgTintLayerEl.style.setProperty("--veil-bg", "color-mix(in srgb, var(--bg-window-solid) 34%, transparent)");
+      document.body.style.setProperty("--veil-bg", "color-mix(in srgb, var(--bg-window-solid) 34%, transparent)");
+    } else if (mode === "video" && value) {
+      document.body.classList.add("has-bg-media");
+      bgVideoEl.src = "/custom-bg?t=" + Date.now();
+      bgVideoEl.classList.remove("hidden");
+      bgTintLayerEl.style.setProperty("--veil-bg", "color-mix(in srgb, var(--bg-window-solid) 34%, transparent)");
+      document.body.style.setProperty("--veil-bg", "color-mix(in srgb, var(--bg-window-solid) 34%, transparent)");
+      if (document.visibilityState === "visible") {
+        bgVideoEl.play().catch(() => {});
+      }
+    } else {
+      const solidBg = mode === "gradient"
+        ? (value || "linear-gradient(135deg, #11131c, #1c1936)")
+        : (value || settings.surface_color || "#11131c");
+      document.body.style.setProperty("--solid-bg", solidBg);
+      bgTintLayerEl.style.setProperty("--solid-bg", solidBg);
+      document.body.style.background = solidBg;
+      bgTintLayerEl.style.background = solidBg;
+    }
+  } else if (backdropMode === "pure_transparent") {
+    bgTintLayerEl.style.removeProperty("--veil-bg");
+    document.body.style.removeProperty("--veil-bg");
+    if (mode === "image" && value) {
+      bgImageEl.src = "/custom-bg?t=" + Date.now();
+      bgImageEl.classList.remove("hidden");
+    } else if (mode === "video" && value) {
+      bgVideoEl.src = "/custom-bg?t=" + Date.now();
+      bgVideoEl.classList.remove("hidden");
+      if (document.visibilityState === "visible") {
+        bgVideoEl.play().catch(() => {});
+      }
+    }
+  } else if (backdropMode === "frosted_acrylic") {
+    document.body.classList.add("bg-acrylic-mode");
+    document.body.style.background = "";
+    bgTintLayerEl.style.background = "";
+    bgImageEl.classList.add("hidden");
+    bgVideoEl.classList.add("hidden");
+    bgVideoEl.pause();
   } else if (mode === "transparent") {
     bgTintLayerEl.style.setProperty("--veil-bg", "rgba(14, 17, 26, " + opacity + ")");
     document.body.style.setProperty("--veil-bg", "rgba(14, 17, 26, " + opacity + ")");
@@ -605,12 +658,6 @@ document.addEventListener("click", (event) => {
   }
 });
 
-window.addEventListener("storage", (event) => {
-  if (event.key === "rustynav_opacity") {
-    applyContrastMode(event.newValue || "opacity-translucent");
-  }
-});
-
 document.addEventListener("visibilitychange", () => {
   if (bgVideoEl.classList.contains("hidden")) {
     return;
@@ -622,13 +669,13 @@ document.addEventListener("visibilitychange", () => {
   }
 });
 
-syncContrastFromStorage();
+applyBackdropAttr("frosted_acrylic");
 sendIpc({ type: "GetShortcuts" });
 sendIpc({ type: "GetSettings" });
 
 function syncOnboardingUi() {
   applyAccentToken(obDraft.theme_accent);
-  document.body.classList.toggle("solid-mode", !obDraft.transparent_mode);
+  applyBackdropAttr(obDraft.transparent_mode ? "frosted_acrylic" : "solid");
   document.body.classList.toggle("bg-solid-mode", !obDraft.transparent_mode);
   document.body.classList.toggle("bg-transparent-mode", obDraft.transparent_mode);
   document.querySelectorAll(".ob-step").forEach((el) => {

@@ -41,20 +41,84 @@ body.bg-transparent-mode {
   transition: background 180ms ease;
 }
 
-body.bg-acrylic-mode .bg-tint-layer {
-  background:
-    radial-gradient(ellipse 75% 55% at 50% 10%, rgba(var(--accent-rgb), 0.11) 0%, transparent 65%),
-    rgba(14, 17, 26, 0.78);
+html[data-backdrop="acrylic"],
+body[data-backdrop="acrylic"] {
+  background: transparent !important;
+}
+
+body.bg-acrylic-mode .bg-tint-layer,
+body[data-backdrop="acrylic"] .bg-tint-layer {
+  background: rgba(14, 14, 18, 0.25);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 
 body.bg-solid-mode,
 body.solid-mode {
-  background: var(--solid-bg, #11131c) !important;
+  background: var(--solid-bg, var(--bg-chrome-solid));
 }
 
-body.bg-solid-mode .bg-tint-layer,
-body.solid-mode .bg-tint-layer {
-  background: var(--solid-bg, #11131c) !important;
+body.bg-solid-mode.has-bg-media,
+body.solid-mode.has-bg-media,
+body[data-backdrop="solid"].has-bg-media {
+  background: var(--bg-window-solid);
+}
+
+body.bg-solid-mode:not(.has-bg-media) .bg-tint-layer,
+body.solid-mode:not(.has-bg-media) .bg-tint-layer,
+body[data-backdrop="solid"]:not(.has-bg-media) .bg-tint-layer {
+  background: var(--solid-bg, var(--bg-chrome-solid));
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+body[data-backdrop="solid"].has-bg-media .bg-tint-layer,
+body.solid-mode.has-bg-media .bg-tint-layer {
+  background: var(--veil-bg, color-mix(in srgb, var(--bg-window-solid) 32%, transparent));
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+body[data-backdrop="transparent"] {
+  background: transparent !important;
+}
+
+body[data-backdrop="transparent"] .bg-tint-layer {
+  background: color-mix(in srgb, var(--bg-window-solid) 12%, transparent);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+body[data-backdrop="transparent"] .brand-wordmark,
+body[data-backdrop="transparent"] .shortcut-title {
+  text-shadow: 0 1px 4px var(--bg-window-solid);
+}
+
+body[data-backdrop="transparent"] .search-bar {
+  background: color-mix(in srgb, var(--bg-surface-solid) 58%, transparent);
+  border: var(--border-glass);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+body[data-backdrop="transparent"] .search-bar:focus-within {
+  background: color-mix(in srgb, var(--bg-surface-solid) 76%, transparent);
+}
+
+body[data-backdrop="transparent"] .shortcut {
+  background: color-mix(in srgb, var(--bg-surface-solid) 42%, transparent);
+  border: var(--border-glass);
+}
+
+body[data-backdrop="transparent"] .shortcut:hover {
+  background: color-mix(in srgb, var(--bg-surface-solid) 62%, transparent);
+}
+
+body[data-backdrop="transparent"] .results,
+body[data-backdrop="transparent"] .modal-card,
+body[data-backdrop="transparent"] .palette-card,
+body[data-backdrop="transparent"] .ob-card {
+  background: color-mix(in srgb, var(--bg-surface-solid) 86%, transparent);
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
 }

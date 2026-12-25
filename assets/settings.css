@@ -25,6 +25,11 @@ body.solid-mode {
   background: #11131c;
 }
 
+html[data-backdrop="acrylic"],
+body[data-backdrop="acrylic"] {
+  background: rgba(12, 18, 34, var(--acrylic-alpha, 0.25));
+}
+
 .hidden {
   display: none !important;
   pointer-events: none !important;
@@ -51,6 +56,10 @@ body.solid-mode {
 
 body.solid-mode .settings-nav {
   background: #0f1117;
+}
+
+body[data-backdrop="acrylic"] .settings-nav {
+  background: rgba(12, 18, 34, calc(var(--acrylic-alpha, 0.25) + 0.08));
 }
 
 .brand {

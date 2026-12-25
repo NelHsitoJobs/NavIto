@@ -31,7 +31,7 @@ const gapVal = document.getElementById("gap-val");
 const fileManagerPathInput = document.getElementById("file-manager-path");
 const langBtnEn = document.getElementById("lang-btn-en");
 const langBtnEs = document.getElementById("lang-btn-es");
-const transparentModeCheckbox = document.getElementById("transparent-mode");
+const backdropButtons = document.querySelectorAll(".backdrop-seg-btn");
 const accentSwatches = document.querySelectorAll(".accent-swatch");
 const autoCheckUpdatesCheckbox = document.getElementById("auto-check-updates");
 const aboutVersionEl = document.getElementById("about-version");
@@ -85,6 +85,7 @@ let currentSettings = {
   language: "en",
   onboarding_completed: true,
   transparent_mode: true,
+  backdrop_mode: "frosted_acrylic",
   theme_accent: "#6c5ce7",
   startup_mode: "newtab"
 };
@@ -140,6 +141,27 @@ function hexToRgbTriplet(hex) {
   return ((num >> 16) & 255) + ", " + ((num >> 8) & 255) + ", " + (num & 255);
 }
 
+function resolveBackdropMode(settings) {
+  const raw = settings && settings.backdrop_mode;
+  if (raw === "solid" || raw === "frosted_acrylic" || raw === "pure_transparent") {
+    return raw;
+  }
+  const bg = settings && settings.newtab_bg_type;
+  if ((settings && settings.transparent_mode === false) || bg === "solid" || bg === "gradient") {
+    return "solid";
+  }
+  if (bg === "transparent") {
+    return "pure_transparent";
+  }
+  return "frosted_acrylic";
+}
+
+function backdropCssAttr(mode) {
+  if (mode === "solid") return "solid";
+  if (mode === "pure_transparent") return "transparent";
+  return "acrylic";
+}
+
 function applyThemeVars(settings) {
   const root = document.documentElement;
   const accent = settings.accent_color || settings.theme_accent || "#6c5ce7";
@@ -148,9 +170,18 @@ function applyThemeVars(settings) {
   if (rgb) {
     root.style.setProperty("--accent-rgb", rgb);
   }
-  document.body.classList.toggle("solid-mode", settings.transparent_mode === false);
+  const backdropMode = resolveBackdropMode(settings);
+  const cssAttr = backdropCssAttr(backdropMode);
+  root.setAttribute("data-backdrop", cssAttr);
+  document.body.setAttribute("data-backdrop", cssAttr);
+  document.body.classList.toggle("solid-mode", backdropMode === "solid");
+  backdropButtons.forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.backdropMode === backdropMode);
+  });
   const rawOpacity = Number(settings.glass_opacity);
+  const acrylicAlpha = Number.isFinite(rawOpacity) ? Math.min(0.65, Math.max(0.10, rawOpacity)) : 0.25;
   const frosted = Number.isFinite(rawOpacity) ? Math.min(0.95, Math.max(0.76, rawOpacity)) : 0.80;
+  root.style.setProperty("--acrylic-alpha", acrylicAlpha.toFixed(2));
   root.style.setProperty("--glass-opacity", frosted.toFixed(2));
   root.style.setProperty("--chrome-opacity", Math.min(0.96, frosted + 0.08).toFixed(2));
   const blur = Number.isFinite(Number(settings.glass_blur_px))
@@ -194,13 +225,11 @@ function renderBgPreview(settings) {
 
 function applySettingsToUi(settings) {
   currentSettings = { ...currentSettings, ...settings };
+  currentSettings.backdrop_mode = resolveBackdropMode(currentSettings);
   const lang = currentSettings.language === "es" ? "es" : "en";
   if (langBtnEn && langBtnEs) {
     langBtnEn.classList.toggle("active", lang === "en");
     langBtnEs.classList.toggle("active", lang === "es");
-  }
-  if (transparentModeCheckbox) {
-    transparentModeCheckbox.checked = currentSettings.transparent_mode !== false;
   }
   if (window.applyLanguage) {
     window.applyLanguage(lang);
@@ -259,6 +288,9 @@ function applySettingsToUi(settings) {
 
 function pushSettingsUpdate(patch) {
   currentSettings = { ...currentSettings, ...patch };
+  const normalizedBackdrop = resolveBackdropMode(currentSettings);
+  currentSettings.backdrop_mode = normalizedBackdrop;
+  currentSettings.transparent_mode = normalizedBackdrop !== "solid";
   applySettingsToUi(currentSettings);
   sendIpc({ type: "UpdateSettings", settings: currentSettings });
 }
@@ -577,13 +609,16 @@ document.querySelectorAll(".preset-chip").forEach((chip) => {
   chip.addEventListener("click", () => {
     const preset = PRESETS[chip.dataset.preset];
     if (!preset) return;
+    const currentBackdrop = resolveBackdropMode(currentSettings);
     pushSettingsUpdate({
       accent_color: preset.accent,
       theme_accent: preset.accent,
       surface_color: preset.surface,
       glass_opacity: preset.opacity,
       glass_blur_px: preset.blur,
-      transparent_mode: true
+      transparent_mode: currentBackdrop !== "solid",
+      backdrop_mode: currentBackdrop,
+      newtab_bg_type: currentSettings.newtab_bg_type
     });
     showToast(tr("set.toast_theme", { name: chip.textContent.trim() }));
   });
@@ -600,17 +635,30 @@ accentSwatches.forEach((btn) => {
   });
 });
 
-if (transparentModeCheckbox) {
-  transparentModeCheckbox.addEventListener("change", () => {
-    const on = transparentModeCheckbox.checked;
-    pushSettingsUpdate({
-      transparent_mode: on,
-      newtab_bg_type: on
-        ? (currentSettings.newtab_bg_type === "solid" ? "acrylic" : currentSettings.newtab_bg_type)
-        : "solid"
-    });
+backdropButtons.forEach((btn) => {
+  btn.addEventListener("click", () => {
+    const mode = btn.dataset.backdropMode;
+    if (mode !== "solid" && mode !== "frosted_acrylic" && mode !== "pure_transparent") {
+      return;
+    }
+    const preserveMedia = currentSettings.newtab_bg_type === "image" || currentSettings.newtab_bg_type === "video";
+    const nextBg = preserveMedia
+      ? currentSettings.newtab_bg_type
+      : mode === "solid"
+        ? (currentSettings.newtab_bg_type === "gradient" ? "gradient" : "solid")
+        : mode === "pure_transparent"
+          ? "transparent"
+          : "acrylic";
+    currentSettings = {
+      ...currentSettings,
+      backdrop_mode: mode,
+      transparent_mode: mode !== "solid",
+      newtab_bg_type: nextBg
+    };
+    applySettingsToUi(currentSettings);
+    sendIpc({ type: "SetBackdropMode", mode });
   });
-}
+});
 
 accentInput.addEventListener("input", () => {
   accentHex.textContent = accentInput.value;
@@ -627,8 +675,10 @@ surfaceInput.addEventListener("input", () => {
 
 opacityInput.addEventListener("input", () => {
   const raw = Number(opacityInput.value) / 100;
+  const acrylicAlpha = Math.min(0.65, Math.max(0.10, raw));
   const frosted = Math.min(0.95, Math.max(0.76, raw));
   opacityVal.textContent = opacityInput.value + "%";
+  document.documentElement.style.setProperty("--acrylic-alpha", acrylicAlpha.toFixed(2));
   document.documentElement.style.setProperty("--glass-opacity", frosted.toFixed(2));
   document.documentElement.style.setProperty("--chrome-opacity", Math.min(0.96, frosted + 0.08).toFixed(2));
 });
@@ -639,14 +689,25 @@ blurInput.addEventListener("input", () => {
 });
 
 document.getElementById("btn-save-settings").addEventListener("click", () => {
+  const nextBgType = bgTypeSelect.value;
+  let nextBackdrop = resolveBackdropMode(currentSettings);
+  if (nextBgType === "solid" || nextBgType === "gradient") {
+    nextBackdrop = "solid";
+  } else if (nextBgType === "transparent") {
+    nextBackdrop = "pure_transparent";
+  } else if (nextBgType === "acrylic") {
+    nextBackdrop = "frosted_acrylic";
+  }
   pushSettingsUpdate({
     accent_color: accentInput.value,
     theme_accent: accentInput.value,
     surface_color: surfaceInput.value,
     glass_opacity: Number(opacityInput.value) / 100,
     glass_blur_px: Number(blurInput.value),
-    newtab_bg_type: bgTypeSelect.value,
-    newtab_bg_value: bgValueInput.value.trim()
+    newtab_bg_type: nextBgType,
+    newtab_bg_value: bgValueInput.value.trim(),
+    backdrop_mode: nextBackdrop,
+    transparent_mode: nextBackdrop !== "solid"
   });
   showToast(tr("set.toast_saved"));
 });

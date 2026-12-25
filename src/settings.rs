@@ -3,7 +3,7 @@
 use wry::Rect;
 use wry::dpi::{LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize};
 
-use crate::ipc::{BrowserSettings, UiLayoutMode};
+use crate::ipc::{BackdropMode, BackgroundMode, BrowserSettings, UiLayoutMode};
 use crate::storage::Storage;
 
 pub const SETTING_BROWSER_CONFIG: &str = "browser_settings";
@@ -67,11 +67,18 @@ impl SettingsManager {
         let lower = path.to_ascii_lowercase();
         let mut next = self.current.clone();
         next.newtab_bg_type = if lower.ends_with(".mp4") || lower.ends_with(".webm") {
-            crate::ipc::BackgroundMode::Video
+            BackgroundMode::Video
         } else {
-            crate::ipc::BackgroundMode::Image
+            BackgroundMode::Image
         };
         next.newtab_bg_value = path;
+        self.update(storage, next)
+    }
+
+    pub fn set_backdrop_mode(&mut self, storage: &Storage, mode: BackdropMode) -> BrowserSettings {
+        let mut next = self.current.clone();
+        next.backdrop_mode = mode;
+        sync_backdrop_fields(&mut next);
         self.update(storage, next)
     }
 
@@ -276,23 +283,66 @@ pub fn compute_window_rects_physical(
     }
 }
 
-pub fn parse_settings_json_tolerant(raw: &str) -> BrowserSettings {
-    if let Ok(parsed) = serde_json::from_str::<BrowserSettings>(raw) {
-        return parsed;
+pub fn infer_backdrop_mode(transparent_mode: bool, bg_type: BackgroundMode) -> BackdropMode {
+    if !transparent_mode || matches!(bg_type, BackgroundMode::Solid | BackgroundMode::Gradient) {
+        BackdropMode::Solid
+    } else if bg_type == BackgroundMode::Transparent {
+        BackdropMode::PureTransparent
+    } else {
+        BackdropMode::FrostedAcrylic
     }
-    let mut base =
-        serde_json::to_value(BrowserSettings::default()).unwrap_or_else(|_| serde_json::json!({}));
-    if let (Some(base_obj), Ok(serde_json::Value::Object(incoming))) = (
-        base.as_object_mut(),
-        serde_json::from_str::<serde_json::Value>(raw),
+}
+
+pub fn sync_backdrop_fields(settings: &mut BrowserSettings) {
+    settings.transparent_mode = settings.backdrop_mode != BackdropMode::Solid;
+    if !matches!(
+        settings.newtab_bg_type,
+        BackgroundMode::Image | BackgroundMode::Video
     ) {
-        for (key, value) in incoming {
-            if !value.is_null() {
-                base_obj.insert(key, value);
+        settings.newtab_bg_type = match settings.backdrop_mode {
+            BackdropMode::Solid => {
+                if settings.newtab_bg_type == BackgroundMode::Gradient {
+                    BackgroundMode::Gradient
+                } else {
+                    BackgroundMode::Solid
+                }
+            }
+            BackdropMode::FrostedAcrylic => BackgroundMode::Acrylic,
+            BackdropMode::PureTransparent => BackgroundMode::Transparent,
+        };
+    }
+}
+
+pub fn parse_settings_json_tolerant(raw: &str) -> BrowserSettings {
+    let raw_value = serde_json::from_str::<serde_json::Value>(raw).ok();
+    let has_explicit_backdrop = raw_value
+        .as_ref()
+        .and_then(|v| v.as_object())
+        .and_then(|obj| obj.get("backdrop_mode"))
+        .map(|v| !v.is_null())
+        .unwrap_or(false);
+
+    let mut parsed = if let Ok(ok) = serde_json::from_str::<BrowserSettings>(raw) {
+        ok
+    } else {
+        let mut base = serde_json::to_value(BrowserSettings::default())
+            .unwrap_or_else(|_| serde_json::json!({}));
+        if let (Some(base_obj), Some(serde_json::Value::Object(incoming))) =
+            (base.as_object_mut(), raw_value)
+        {
+            for (key, value) in incoming {
+                if !value.is_null() {
+                    base_obj.insert(key, value);
+                }
             }
         }
+        serde_json::from_value::<BrowserSettings>(base).unwrap_or_default()
+    };
+
+    if !has_explicit_backdrop {
+        parsed.backdrop_mode = infer_backdrop_mode(parsed.transparent_mode, parsed.newtab_bg_type);
     }
-    serde_json::from_value::<BrowserSettings>(base).unwrap_or_default()
+    parsed
 }
 
 pub fn sanitize_settings(mut settings: BrowserSettings) -> BrowserSettings {
@@ -330,6 +380,7 @@ pub fn sanitize_settings(mut settings: BrowserSettings) -> BrowserSettings {
     if settings.theme_accent.trim().is_empty() {
         settings.theme_accent = "#6c5ce7".to_string();
     }
+    sync_backdrop_fields(&mut settings);
     settings.auto_hibernate_minutes = settings.auto_hibernate_minutes.clamp(1, 240);
     settings
 }
@@ -480,5 +531,141 @@ mod tests {
             manager.content_area(1280.0, 800.0),
             (0.0, 74.0, 1280.0, 726.0)
         );
+    }
+
+    #[test]
+    fn backdrop_mode_roundtrips_and_css_attr_matches() {
+        for (mode, expected_json, expected_css) in [
+            (BackdropMode::Solid, "\"solid\"", "solid"),
+            (
+                BackdropMode::FrostedAcrylic,
+                "\"frosted_acrylic\"",
+                "acrylic",
+            ),
+            (
+                BackdropMode::PureTransparent,
+                "\"pure_transparent\"",
+                "transparent",
+            ),
+        ] {
+            let encoded = serde_json::to_string(&mode).unwrap();
+            assert_eq!(encoded, expected_json);
+            let decoded: BackdropMode = serde_json::from_str(&encoded).unwrap();
+            assert_eq!(decoded, mode);
+            assert_eq!(mode.as_css_attr(), expected_css);
+        }
+    }
+
+    #[test]
+    fn migrates_legacy_backdrop_mode_from_json() {
+        let solid_flag = parse_settings_json_tolerant(
+            r#"{"transparent_mode":false,"newtab_bg_type":"acrylic"}"#,
+        );
+        assert_eq!(solid_flag.backdrop_mode, BackdropMode::Solid);
+        let solid_clean = sanitize_settings(solid_flag);
+        assert!(!solid_clean.transparent_mode);
+        assert_eq!(solid_clean.newtab_bg_type, BackgroundMode::Solid);
+
+        let solid_bg =
+            parse_settings_json_tolerant(r#"{"transparent_mode":true,"newtab_bg_type":"solid"}"#);
+        assert_eq!(solid_bg.backdrop_mode, BackdropMode::Solid);
+
+        let gradient_bg = parse_settings_json_tolerant(
+            r#"{"transparent_mode":true,"newtab_bg_type":"gradient"}"#,
+        );
+        assert_eq!(gradient_bg.backdrop_mode, BackdropMode::Solid);
+        assert_eq!(
+            sanitize_settings(gradient_bg).newtab_bg_type,
+            BackgroundMode::Gradient
+        );
+
+        let pure_transparent = parse_settings_json_tolerant(
+            r#"{"transparent_mode":true,"newtab_bg_type":"transparent"}"#,
+        );
+        assert_eq!(
+            pure_transparent.backdrop_mode,
+            BackdropMode::PureTransparent
+        );
+        assert!(sanitize_settings(pure_transparent).transparent_mode);
+
+        let default_acrylic = parse_settings_json_tolerant(r#"{"newtab_bg_type":"acrylic"}"#);
+        assert_eq!(default_acrylic.backdrop_mode, BackdropMode::FrostedAcrylic);
+
+        let explicit = parse_settings_json_tolerant(
+            r#"{"backdrop_mode":"pure_transparent","transparent_mode":false,"newtab_bg_type":"solid"}"#,
+        );
+        assert_eq!(explicit.backdrop_mode, BackdropMode::PureTransparent);
+        let explicit_clean = sanitize_settings(explicit);
+        assert!(explicit_clean.transparent_mode);
+        assert_eq!(explicit_clean.newtab_bg_type, BackgroundMode::Transparent);
+    }
+
+    #[test]
+    fn sync_backdrop_fields_preserves_image_and_video_and_persists() {
+        let storage = Storage::open_in_memory().unwrap();
+        let mut manager = SettingsManager::load(&storage);
+
+        let with_img = manager.set_background_file(&storage, "C:\\wall\\bg.png".to_string());
+        assert_eq!(with_img.newtab_bg_type, BackgroundMode::Image);
+
+        let solid = manager.set_backdrop_mode(&storage, BackdropMode::Solid);
+        assert_eq!(solid.backdrop_mode, BackdropMode::Solid);
+        assert!(!solid.transparent_mode);
+        assert_eq!(solid.newtab_bg_type, BackgroundMode::Image);
+
+        let pure = manager.set_backdrop_mode(&storage, BackdropMode::PureTransparent);
+        assert_eq!(pure.backdrop_mode, BackdropMode::PureTransparent);
+        assert!(pure.transparent_mode);
+        assert_eq!(pure.newtab_bg_type, BackgroundMode::Image);
+
+        let with_vid = manager.set_background_file(&storage, "C:\\wall\\loop.mp4".to_string());
+        assert_eq!(with_vid.newtab_bg_type, BackgroundMode::Video);
+        let acrylic = manager.set_backdrop_mode(&storage, BackdropMode::FrostedAcrylic);
+        assert_eq!(acrylic.backdrop_mode, BackdropMode::FrostedAcrylic);
+        assert_eq!(acrylic.newtab_bg_type, BackgroundMode::Video);
+
+        let reloaded = SettingsManager::load(&storage);
+        assert_eq!(reloaded.get().backdrop_mode, BackdropMode::FrostedAcrylic);
+        assert_eq!(reloaded.get().newtab_bg_type, BackgroundMode::Video);
+    }
+
+    #[test]
+    fn solid_mode_stays_solid_across_color_and_bg_updates() {
+        let storage = Storage::open_in_memory().unwrap();
+        let mut manager = SettingsManager::load(&storage);
+
+        let base = manager.set_backdrop_mode(&storage, BackdropMode::Solid);
+        assert_eq!(base.backdrop_mode, BackdropMode::Solid);
+        assert!(!base.transparent_mode);
+
+        for (bg_type, bg_val, surface, accent) in [
+            (BackgroundMode::Solid, "#1d2230", "#1d2230", "#38bdf8"),
+            (
+                BackgroundMode::Gradient,
+                "linear-gradient(135deg, #0f172a, #312e81)",
+                "#0f172a",
+                "#10b981",
+            ),
+            (
+                BackgroundMode::Image,
+                "C:\\wall\\dark.png",
+                "#14161c",
+                "#f43f5e",
+            ),
+        ] {
+            let mut next = manager.get().clone();
+            next.newtab_bg_type = bg_type;
+            next.newtab_bg_value = bg_val.to_string();
+            next.surface_color = surface.to_string();
+            next.accent_color = accent.to_string();
+            next.theme_accent = accent.to_string();
+            let updated = manager.update(&storage, next);
+            assert_eq!(updated.backdrop_mode, BackdropMode::Solid);
+            assert!(!updated.transparent_mode);
+            assert_eq!(updated.newtab_bg_type, bg_type);
+            assert_eq!(updated.newtab_bg_value, bg_val);
+            assert_eq!(updated.surface_color, surface);
+            assert_eq!(updated.accent_color, accent);
+        }
     }
 }

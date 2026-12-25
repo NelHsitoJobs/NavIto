@@ -69,7 +69,7 @@ const BANG_LABELS = {
   "!ddg": "DuckDuckGo"
 };
 
-const OPACITY_MODES = ["opacity-translucent", "opacity-glass", "opacity-solid"];
+const BACKDROP_CYCLE = ["solid", "frosted_acrylic", "pure_transparent"];
 
 const PERMISSION_ICONS = {
   microphone: `<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><rect x="6" y="2" width="4" height="7.5" rx="2" /><path d="M3.5 7.5a4.5 4.5 0 0 0 9 0M8 12v2M5.8 14h4.4" /></svg>`,
@@ -196,14 +196,35 @@ function updateTabFaviconInPlace(tabId) {
   }
 }
 
-function opacityLabel(mode) {
+function resolveBackdropMode(settings) {
+  const raw = settings && settings.backdrop_mode;
+  if (raw === "solid" || raw === "frosted_acrylic" || raw === "pure_transparent") {
+    return raw;
+  }
+  const bg = settings && settings.newtab_bg_type;
+  if ((settings && settings.transparent_mode === false) || bg === "solid" || bg === "gradient") {
+    return "solid";
+  }
+  if (bg === "transparent") {
+    return "pure_transparent";
+  }
+  return "frosted_acrylic";
+}
+
+function backdropCssAttr(mode) {
+  if (mode === "solid") return "solid";
+  if (mode === "pure_transparent") return "transparent";
+  return "acrylic";
+}
+
+function backdropLabel(mode) {
   switch (mode) {
-    case "opacity-glass":
-      return tr("ui.opacity_glass");
-    case "opacity-solid":
-      return tr("ui.opacity_solid");
+    case "solid":
+      return tr("ui.backdrop_solid");
+    case "pure_transparent":
+      return tr("ui.backdrop_transparent");
     default:
-      return tr("ui.opacity_translucent");
+      return tr("ui.backdrop_acrylic");
   }
 }
 
@@ -252,7 +273,7 @@ function triggerReloadSpin() {
 let currentPanelMode = "closed";
 let downloadsState = [];
 let activePermission = null;
-let opacityIdx = Math.max(0, OPACITY_MODES.indexOf(localStorage.getItem("rustynav_opacity") || "opacity-translucent"));
+let currentBackdropMode = "frosted_acrylic";
 
 function tr(key, vars) {
   if (typeof window.t === "function") {
@@ -267,17 +288,17 @@ function sendIpc(payload) {
   }
 }
 
-function applyOpacityMode() {
-  for (const mode of OPACITY_MODES) {
-    chromeShell.classList.remove(mode);
-  }
-  const activeMode = OPACITY_MODES[opacityIdx];
-  chromeShell.classList.add(activeMode);
-  btnOpacity.title = opacityLabel(activeMode);
-  btnOpacity.setAttribute("aria-label", btnOpacity.title);
-  try {
-    localStorage.setItem("rustynav_opacity", activeMode);
-  } catch (_) {}
+function applyBackdropModeUi(mode) {
+  currentBackdropMode = BACKDROP_CYCLE.includes(mode) ? mode : "frosted_acrylic";
+  const cssAttr = backdropCssAttr(currentBackdropMode);
+  document.documentElement.setAttribute("data-backdrop", cssAttr);
+  document.body.setAttribute("data-backdrop", cssAttr);
+  document.body.classList.toggle("solid-mode", currentBackdropMode === "solid");
+  chromeShell.classList.remove("opacity-translucent", "opacity-glass", "opacity-solid");
+  chromeShell.classList.add(currentBackdropMode === "solid" ? "opacity-solid" : "opacity-translucent");
+  const label = backdropLabel(currentBackdropMode);
+  btnOpacity.title = label;
+  btnOpacity.setAttribute("aria-label", label);
 }
 
 function hexToRgbTriplet(hex) {
@@ -305,10 +326,12 @@ function applyBrowserSettings(settings) {
       root.style.setProperty("--accent-rgb", rgb);
     }
   }
-  const isSolid = settings.transparent_mode === false;
-  document.body.classList.toggle("solid-mode", isSolid);
+  const backdropMode = resolveBackdropMode(settings);
+  applyBackdropModeUi(backdropMode);
   if (typeof settings.glass_opacity === "number" && Number.isFinite(settings.glass_opacity)) {
+    const acrylicAlpha = Math.min(0.65, Math.max(0.10, settings.glass_opacity));
     const frosted = Math.min(0.95, Math.max(0.76, settings.glass_opacity));
+    root.style.setProperty("--acrylic-alpha", acrylicAlpha.toFixed(2));
     root.style.setProperty("--glass-opacity", frosted.toFixed(2));
     root.style.setProperty("--chrome-opacity", Math.min(0.96, frosted + 0.08).toFixed(2));
   }
@@ -354,7 +377,7 @@ function applyBrowserSettings(settings) {
   if (resourceOpen) {
     syncResourceTopOffset();
   }
-  applyOpacityMode();
+  applyBackdropModeUi(backdropMode);
   setReloadButtonState(activeTabLoading);
   updateSiteIndicator(lastActiveUrl);
   renderTabs(currentTabs, activeTabId);
@@ -1985,8 +2008,10 @@ btnOpacity.addEventListener("click", () => {
     moreMenu.classList.add("hidden");
     if (btnMore) btnMore.classList.remove("active");
   }
-  opacityIdx = (opacityIdx + 1) % OPACITY_MODES.length;
-  applyOpacityMode();
+  const idx = BACKDROP_CYCLE.indexOf(currentBackdropMode);
+  const next = BACKDROP_CYCLE[(idx + 1) % BACKDROP_CYCLE.length];
+  applyBackdropModeUi(next);
+  sendIpc({ type: "SetBackdropMode", mode: next });
 });
 
 const tabBar = document.getElementById("tab-bar");
@@ -2223,6 +2248,6 @@ document.addEventListener("keydown", (event) => {
   }
 });
 
-applyOpacityMode();
+applyBackdropModeUi(currentBackdropMode);
 sendIpc({ type: "GetSettings" });
 sendIpc({ type: "UiReady", surface: "chrome" });

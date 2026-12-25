@@ -98,8 +98,43 @@ body.resource-open {
   -webkit-backdrop-filter: none;
 }
 
-body.solid-mode .chrome-shell {
+body.solid-mode .chrome-shell,
+body[data-backdrop="solid"] .chrome-shell {
   background: var(--bg-chrome-solid);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+body[data-backdrop="acrylic"] .chrome-shell {
+  background: rgba(14, 14, 18, 0.25);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+body[data-backdrop="transparent"] .chrome-shell {
+  background: color-mix(in srgb, var(--bg-chrome-solid) 16%, transparent);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  border-bottom: var(--border-subtle);
+}
+
+body[data-backdrop="transparent"] .omnibox-form {
+  background: color-mix(in srgb, var(--bg-chrome-solid) 32%, transparent);
+  border: var(--border-subtle);
+}
+
+body[data-backdrop="transparent"] .palette-overlay,
+body[data-backdrop="transparent"] .tiling-overlay,
+body[data-backdrop="transparent"] .dock-overlay,
+body[data-backdrop="transparent"] .permission-overlay,
+body[data-backdrop="transparent"] .session-restore-overlay,
+body[data-backdrop="transparent"] .update-overlay,
+body[data-backdrop="transparent"] .resource-overlay,
+body[data-backdrop="transparent"] .close-confirm-overlay,
+body[data-backdrop="transparent"] .tab-context-menu,
+body[data-backdrop="transparent"] .more-menu,
+body[data-backdrop="transparent"] .find-bar {
+  background: color-mix(in srgb, var(--bg-surface-solid) 86%, transparent);
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
 }

@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 use tao::dpi::{PhysicalPosition, PhysicalSize};
@@ -31,7 +31,8 @@ use crate::bookmarks;
 use crate::display_audit::{self, AuditTarget};
 use crate::downloads::{self, DownloadManager};
 use crate::ipc::{
-    AppEvent, BackgroundMode, DownloadId, HostEvent, TabId, UiCommand, UiLayoutMode, WebViewSource,
+    AppEvent, BackdropMode, BackgroundMode, DownloadId, HostEvent, TabId, UiCommand, UiLayoutMode,
+    WebViewSource,
 };
 use crate::mcp::{self, McpCommand, McpReply, McpServer};
 use crate::passwords::{self, PasswordVault};
@@ -57,22 +58,14 @@ pub const APP_BLOCKED_URL: &str = "app://blocked";
 pub const APP_UNSAFE_WARNING_URL: &str = "app://unsafe-warning";
 pub const APP_TILE_OVERLAY_URL: &str = "app://tile-overlay";
 pub const TRANSPARENT_BG: RGBA = (0, 0, 0, 0);
-#[cfg(not(target_os = "windows"))]
 pub const OPAQUE_BG: RGBA = (13, 15, 20, 255);
+static BACKDROP_IS_TRANSPARENT: AtomicBool = AtomicBool::new(true);
 
-fn initial_tab_bg(transparent: bool) -> RGBA {
-    #[cfg(target_os = "windows")]
-    {
-        let _ = transparent;
+fn initial_tab_bg(transparent: bool, backdrop_mode: BackdropMode) -> RGBA {
+    if transparent && backdrop_mode != BackdropMode::Solid {
         TRANSPARENT_BG
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        if transparent {
-            TRANSPARENT_BG
-        } else {
-            OPAQUE_BG
-        }
+    } else {
+        OPAQUE_BG
     }
 }
 
@@ -269,8 +262,9 @@ impl BrowserApp {
             Storage::open_in_memory().expect("No se pudo inicializar SQLite en memoria")
         });
         let settings = SettingsManager::load(&storage);
-        let initial_bg_mode = settings.get().newtab_bg_type;
-        let initial_transparent = settings.get().transparent_mode;
+        let initial_backdrop_mode = settings.get().backdrop_mode;
+        let initial_chrome_transparent = initial_backdrop_mode != BackdropMode::Solid;
+        BACKDROP_IS_TRANSPARENT.store(initial_chrome_transparent, Ordering::Relaxed);
         let initial_bg_path = {
             let raw = settings.get().newtab_bg_value.trim();
             if raw.is_empty() {
@@ -282,7 +276,7 @@ impl BrowserApp {
         let custom_bg_path = Arc::new(RwLock::new(initial_bg_path));
 
         #[cfg(target_os = "windows")]
-        apply_window_background(&window, initial_transparent, initial_bg_mode);
+        apply_window_background(&window, initial_backdrop_mode);
 
         #[cfg(target_os = "linux")]
         let fixed_container = {
@@ -318,7 +312,7 @@ impl BrowserApp {
         let mut chrome_builder = WebViewBuilder::new_with_web_context(&mut web_context)
             .with_bounds(chrome_bounds)
             .with_transparent(true)
-            .with_background_color(TRANSPARENT_BG)
+            .with_background_color(initial_tab_bg(true, initial_backdrop_mode))
             .with_initialization_script(shortcuts::SHORTCUTS_JS)
             .with_custom_protocol(APP_SCHEME.to_string(), move |_, request| {
                 handle_app_protocol(request, &chrome_bg)
@@ -347,8 +341,7 @@ impl BrowserApp {
             #[cfg(target_os = "linux")]
             &fixed_container,
         )?;
-        let _ = chrome_ui.set_background_color(TRANSPARENT_BG);
-        apply_tab_surface(&chrome_ui, true);
+        apply_webview_surface_color(&chrome_ui, initial_chrome_transparent);
         shortcuts::attach_accelerator_handler(&chrome_ui, main_window_id, proxy.clone());
 
         let (_, initial_content_phys) = settings.window_rects_physical(client_size, client_scale);
@@ -382,8 +375,7 @@ impl BrowserApp {
             #[cfg(target_os = "linux")]
             &fixed_container,
         )?;
-        let _ = tile_overlay.set_background_color(TRANSPARENT_BG);
-        apply_tab_surface(&tile_overlay, true);
+        apply_webview_surface_color(&tile_overlay, true);
         win32_clear_webview_region(&tile_overlay);
         win32_set_webview_visible_no_activate(&tile_overlay, false);
 
@@ -618,23 +610,20 @@ impl BrowserApp {
             let should_log_dpi = force_dpi_log
                 || monitor_changed
                 || prev_snap.map(|prev| prev.dpi != snap.dpi).unwrap_or(false);
-            let bg_mode = self.settings.get().newtab_bg_type;
-            let transparent_mode = self.settings.get().transparent_mode;
+            let curr_backdrop = self.settings.get().backdrop_mode;
+            let chrome_transparent = curr_backdrop != BackdropMode::Solid;
             #[cfg(target_os = "windows")]
             let backdrop_mode = if monitor_changed || force_dpi_log {
                 use tao::platform::windows::WindowExtWindows;
                 let hwnd = self.window.hwnd();
-                let label = apply_window_backdrop(hwnd, transparent_mode, bg_mode);
-                win32_frame_changed(hwnd);
+                let (label, _hr, _wca_ok, _bb_disabled) =
+                    apply_window_backdrop(hwnd, curr_backdrop);
                 label
             } else {
-                backdrop_label(transparent_mode, bg_mode)
+                backdrop_label(curr_backdrop)
             };
             #[cfg(not(target_os = "windows"))]
-            let backdrop_mode = {
-                let _ = bg_mode;
-                "non_windows"
-            };
+            let backdrop_mode = "non_windows";
             #[cfg(not(debug_assertions))]
             let _ = backdrop_mode;
             if self.is_fullscreen {
@@ -667,7 +656,7 @@ impl BrowserApp {
                     apply_webview_bounds_with_scale(&self.chrome_ui, snap.chrome, scale);
                     win32_clear_webview_region(&self.chrome_ui);
                 }
-                apply_tab_surface(&self.chrome_ui, true);
+                apply_webview_surface_color(&self.chrome_ui, chrome_transparent);
                 self.tabs.resize_layout(
                     snap.content.x as f64,
                     snap.content.y as f64,
@@ -731,27 +720,23 @@ impl BrowserApp {
         let should_log_dpi = force_dpi_log
             || monitor_changed
             || prev_snap.map(|prev| prev.dpi != snap.dpi).unwrap_or(false);
-        let bg_mode = self.settings.get().newtab_bg_type;
-        let transparent_mode = self.settings.get().transparent_mode;
+        let curr_backdrop = self.settings.get().backdrop_mode;
+        let chrome_transparent = curr_backdrop != BackdropMode::Solid;
         #[cfg(target_os = "windows")]
         let backdrop_mode = if monitor_changed || force_dpi_log {
             use tao::platform::windows::WindowExtWindows;
             let hwnd = detached.window.hwnd();
-            let label = apply_window_backdrop(hwnd, transparent_mode, bg_mode);
-            win32_frame_changed(hwnd);
+            let (label, _hr, _wca_ok, _bb_disabled) = apply_window_backdrop(hwnd, curr_backdrop);
             label
         } else {
-            backdrop_label(transparent_mode, bg_mode)
+            backdrop_label(curr_backdrop)
         };
         #[cfg(not(target_os = "windows"))]
-        let backdrop_mode = {
-            let _ = bg_mode;
-            "non_windows"
-        };
+        let backdrop_mode = "non_windows";
         #[cfg(not(debug_assertions))]
         let _ = backdrop_mode;
         apply_webview_bounds_with_scale(&detached.chrome_ui, snap.chrome, scale);
-        apply_tab_surface(&detached.chrome_ui, true);
+        apply_webview_surface_color(&detached.chrome_ui, chrome_transparent);
         detached.tabs.resize_layout(
             snap.content.x as f64,
             snap.content.y as f64,
@@ -801,6 +786,7 @@ impl BrowserApp {
         window_id: WindowId,
         reason: &str,
     ) -> display_audit::DisplayAuditReport {
+        let use_transparent = self.settings.get().backdrop_mode != BackdropMode::Solid;
         let report = if window_id == self.window.id() {
             let (snap, size, _scale) = self.snapshot_for_window(&self.window, self.is_fullscreen);
             let tile_rects = self.tabs.visible_tab_rects(snap.content);
@@ -811,7 +797,7 @@ impl BrowserApp {
                 webview: &self.chrome_ui,
                 expected_rect: snap.chrome,
                 expected_visible: !self.is_fullscreen,
-                expected_transparent: true,
+                expected_transparent: use_transparent,
             });
             for tab in self.tabs.all_tabs() {
                 if let Some(wv) = tab.webview.as_ref() {
@@ -840,11 +826,7 @@ impl BrowserApp {
                         webview: wv,
                         expected_rect,
                         expected_visible: is_vis,
-                        expected_transparent: if cfg!(target_os = "windows") {
-                            true
-                        } else {
-                            tab.is_transparent
-                        },
+                        expected_transparent: tab.is_transparent && use_transparent,
                     });
                 }
             }
@@ -866,7 +848,7 @@ impl BrowserApp {
                 webview: &detached.chrome_ui,
                 expected_rect: snap.chrome,
                 expected_visible: true,
-                expected_transparent: true,
+                expected_transparent: use_transparent,
             });
             for tab in detached.tabs.all_tabs() {
                 if let Some(wv) = tab.webview.as_ref() {
@@ -881,11 +863,7 @@ impl BrowserApp {
                         webview: wv,
                         expected_rect: tile_rect.unwrap_or(snap.content),
                         expected_visible: is_vis,
-                        expected_transparent: if cfg!(target_os = "windows") {
-                            true
-                        } else {
-                            tab.is_transparent
-                        },
+                        expected_transparent: tab.is_transparent && use_transparent,
                     });
                 }
             }
@@ -1228,8 +1206,7 @@ impl BrowserApp {
                 &self.fixed_container,
             )
             .ok()?;
-            let _ = panel.set_background_color(TRANSPARENT_BG);
-            apply_tab_surface(&panel, true);
+            apply_webview_surface_color(&panel, true);
             shortcuts::attach_accelerator_handler(&panel, main_window_id, self.proxy.clone());
             send_event_to_webview(
                 &panel,
@@ -1278,7 +1255,7 @@ impl BrowserApp {
                 height: sz.height,
             },
         );
-        apply_tab_surface(panel, true);
+        apply_webview_surface_color(panel, true);
         sync_webview_position(panel);
     }
 
@@ -1370,6 +1347,7 @@ impl BrowserApp {
         let id = self.tabs.allocate_id();
         let canonical = canonical_url(target_url);
         let transparent = is_transparent_url(&canonical);
+        let backdrop_mode = self.settings.get().backdrop_mode;
         let bounds = self.current_content_rect();
 
         let ipc_proxy = self.proxy.clone();
@@ -1401,7 +1379,7 @@ impl BrowserApp {
             .with_transparent(true)
             .with_devtools(true)
             .with_hotkeys_zoom(true)
-            .with_background_color(initial_tab_bg(transparent))
+            .with_background_color(initial_tab_bg(transparent, backdrop_mode))
             .with_initialization_script(OPAQUE_EXTERNAL_BG_JS)
             .with_initialization_script(shortcuts::SHORTCUTS_JS)
             .with_custom_protocol(APP_SCHEME.to_string(), move |_, request| {
@@ -1607,7 +1585,7 @@ impl BrowserApp {
             return;
         };
 
-        let transparent = is_newtab_url(&resolved);
+        let transparent = is_transparent_url(&resolved);
         if let Some(tab) = self.tabs.get(active_id)
             && let Some(wv) = tab.webview.as_ref()
         {
@@ -2323,11 +2301,13 @@ impl BrowserApp {
                     *bg_lock = Some(PathBuf::from(path));
                 }
                 #[cfg(target_os = "windows")]
-                apply_window_background(
-                    &self.window,
-                    updated.transparent_mode,
-                    updated.newtab_bg_type,
-                );
+                {
+                    apply_window_background(&self.window, updated.backdrop_mode);
+                    for detached in self.detached_windows.values() {
+                        apply_window_background(&detached.window, updated.backdrop_mode);
+                    }
+                }
+                self.apply_chrome_and_internal_surfaces(updated.backdrop_mode);
                 self.broadcast_settings(&updated);
                 FlowAction::Continue
             }
@@ -2949,21 +2929,7 @@ impl BrowserApp {
                         Some(PathBuf::from(raw))
                     };
                 }
-                #[cfg(target_os = "windows")]
-                {
-                    apply_window_background(
-                        &self.window,
-                        updated.transparent_mode,
-                        updated.newtab_bg_type,
-                    );
-                    for detached in self.detached_windows.values() {
-                        apply_window_background(
-                            &detached.window,
-                            updated.transparent_mode,
-                            updated.newtab_bg_type,
-                        );
-                    }
-                }
+                self.apply_backdrop_mode_live(updated.backdrop_mode);
                 self.tabs.set_tile_gap(updated.tiling_gap_px as f64);
                 for detached in self.detached_windows.values_mut() {
                     detached.tabs.set_tile_gap(updated.tiling_gap_px as f64);
@@ -2971,6 +2937,17 @@ impl BrowserApp {
                 self.shields
                     .set_block_local_scan(updated.block_local_network_scan);
                 self.sync_mcp_server();
+                let main_id = self.window.id();
+                self.reconcile_window_geometry(main_id);
+                let detached_ids: Vec<WindowId> = self.detached_windows.keys().copied().collect();
+                for win_id in detached_ids {
+                    self.reconcile_window_geometry(win_id);
+                }
+                self.broadcast_settings(&updated);
+            }
+            UiCommand::SetBackdropMode { mode } => {
+                let updated = self.settings.set_backdrop_mode(&self.storage, mode);
+                self.apply_backdrop_mode_live(updated.backdrop_mode);
                 let main_id = self.window.id();
                 self.reconcile_window_geometry(main_id);
                 let detached_ids: Vec<WindowId> = self.detached_windows.keys().copied().collect();
@@ -3529,6 +3506,11 @@ impl BrowserApp {
                 next.language = language;
                 next.onboarding_completed = true;
                 next.transparent_mode = transparent_mode;
+                next.backdrop_mode = if transparent_mode {
+                    BackdropMode::FrostedAcrylic
+                } else {
+                    BackdropMode::Solid
+                };
                 next.theme_accent = theme_accent.clone();
                 next.accent_color = theme_accent;
                 next.newtab_bg_type = if transparent_mode {
@@ -3538,12 +3520,7 @@ impl BrowserApp {
                 };
                 next.startup_mode = startup_mode;
                 let updated = self.settings.update(&self.storage, next);
-                #[cfg(target_os = "windows")]
-                apply_window_background(
-                    &self.window,
-                    updated.transparent_mode,
-                    updated.newtab_bg_type,
-                );
+                self.apply_backdrop_mode_live(updated.backdrop_mode);
                 self.broadcast_settings(&updated);
             }
             UiCommand::OpenDefaultBrowserSettings => {
@@ -4505,6 +4482,47 @@ impl BrowserApp {
         }
     }
 
+    fn apply_backdrop_mode_live(&self, mode: BackdropMode) {
+        BACKDROP_IS_TRANSPARENT.store(mode != BackdropMode::Solid, Ordering::Relaxed);
+        #[cfg(target_os = "windows")]
+        {
+            apply_window_background(&self.window, mode);
+            for detached in self.detached_windows.values() {
+                apply_window_background(&detached.window, mode);
+            }
+        }
+        self.apply_chrome_and_internal_surfaces(mode);
+        let expected_alpha: u8 = if mode == BackdropMode::Solid { 255 } else { 0 };
+        let has_newtab = self.tabs.all_tabs().any(|t| is_newtab_url(&t.url));
+        eprintln!(
+            "[NavIto] Backdrop live switch: mode={mode:?} chrome_alpha={expected_alpha} newtab_present={has_newtab} newtab_alpha={expected_alpha}"
+        );
+    }
+
+    fn apply_chrome_and_internal_surfaces(&self, mode: BackdropMode) {
+        let use_transparent = mode != BackdropMode::Solid;
+        BACKDROP_IS_TRANSPARENT.store(use_transparent, Ordering::Relaxed);
+        apply_webview_surface_color(&self.chrome_ui, use_transparent);
+        apply_webview_surface_color(&self.tile_overlay, true);
+        if let Some(panel) = self.addons_panel.as_ref() {
+            apply_webview_surface_color(panel, true);
+        }
+        for tab in self.tabs.all_tabs() {
+            if let Some(wv) = tab.webview.as_ref() {
+                apply_webview_surface_color(wv, tab.is_transparent && use_transparent);
+            }
+        }
+        for detached in self.detached_windows.values() {
+            apply_webview_surface_color(&detached.chrome_ui, use_transparent);
+            apply_webview_surface_color(&detached.tile_overlay, true);
+            for tab in detached.tabs.all_tabs() {
+                if let Some(wv) = tab.webview.as_ref() {
+                    apply_webview_surface_color(wv, tab.is_transparent && use_transparent);
+                }
+            }
+        }
+    }
+
     fn broadcast_settings(&self, settings: &crate::ipc::BrowserSettings) {
         let event = HostEvent::SettingsUpdated {
             settings: settings.clone(),
@@ -4725,12 +4743,10 @@ impl BrowserApp {
         let split_dividers = Arc::new(Mutex::new(Vec::new()));
         attach_exit_sizemove_subclass(&new_window, self.proxy.clone(), Arc::clone(&split_dividers));
 
+        let backdrop_mode = self.settings.get().backdrop_mode;
+        let chrome_transparent = backdrop_mode != BackdropMode::Solid;
         #[cfg(target_os = "windows")]
-        apply_window_background(
-            &new_window,
-            self.settings.get().transparent_mode,
-            self.settings.get().newtab_bg_type,
-        );
+        apply_window_background(&new_window, backdrop_mode);
 
         #[cfg(target_os = "linux")]
         let fixed_container = {
@@ -4756,7 +4772,7 @@ impl BrowserApp {
         let mut chrome_builder = WebViewBuilder::new_with_web_context(&mut self.web_context)
             .with_bounds(chrome_bounds)
             .with_transparent(true)
-            .with_background_color(TRANSPARENT_BG)
+            .with_background_color(initial_tab_bg(true, backdrop_mode))
             .with_initialization_script(shortcuts::SHORTCUTS_JS)
             .with_custom_protocol(APP_SCHEME.to_string(), move |_, request| {
                 handle_app_protocol(request, &chrome_bg)
@@ -4786,8 +4802,7 @@ impl BrowserApp {
             &fixed_container,
         )
         .ok()?;
-        let _ = chrome_ui.set_background_color(TRANSPARENT_BG);
-        apply_tab_surface(&chrome_ui, true);
+        apply_webview_surface_color(&chrome_ui, chrome_transparent);
         shortcuts::attach_accelerator_handler(&chrome_ui, window_id, self.proxy.clone());
 
         let (_, initial_content_phys) = self
@@ -4824,8 +4839,7 @@ impl BrowserApp {
             &fixed_container,
         )
         .ok()?;
-        let _ = tile_overlay.set_background_color(TRANSPARENT_BG);
-        apply_tab_surface(&tile_overlay, true);
+        apply_webview_surface_color(&tile_overlay, true);
         win32_clear_webview_region(&tile_overlay);
         win32_set_webview_visible_no_activate(&tile_overlay, false);
 
@@ -4876,6 +4890,7 @@ impl BrowserApp {
     fn create_detached_tab(&mut self, window_id: WindowId, target_url: &str) -> Option<TabId> {
         let canonical = canonical_url(target_url);
         let transparent = is_transparent_url(&canonical);
+        let backdrop_mode = self.settings.get().backdrop_mode;
         let (tab_id, bounds, parent_hwnd) = {
             let detached = self.detached_windows.get_mut(&window_id)?;
             let id = detached.tabs.allocate_id();
@@ -4919,7 +4934,7 @@ impl BrowserApp {
             .with_transparent(true)
             .with_devtools(true)
             .with_hotkeys_zoom(true)
-            .with_background_color(initial_tab_bg(transparent))
+            .with_background_color(initial_tab_bg(transparent, backdrop_mode))
             .with_initialization_script(OPAQUE_EXTERNAL_BG_JS)
             .with_initialization_script(shortcuts::SHORTCUTS_JS)
             .with_custom_protocol(APP_SCHEME.to_string(), move |_, request| {
@@ -6357,6 +6372,17 @@ impl BrowserApp {
                     );
                 }
             }
+            UiCommand::SetBackdropMode { mode } => {
+                let updated = self.settings.set_backdrop_mode(&self.storage, mode);
+                self.apply_backdrop_mode_live(updated.backdrop_mode);
+                let main_id = self.window.id();
+                self.reconcile_window_geometry(main_id);
+                let detached_ids: Vec<WindowId> = self.detached_windows.keys().copied().collect();
+                for win_id in detached_ids {
+                    self.reconcile_window_geometry(win_id);
+                }
+                self.broadcast_settings(&updated);
+            }
             UiCommand::NewTab { url } => {
                 let cleaned_opt = url.as_deref().map(str::trim).filter(|raw| !raw.is_empty());
                 let resolved = cleaned_opt
@@ -6452,7 +6478,7 @@ impl BrowserApp {
                 if let Some(detached) = self.detached_windows.get_mut(&window_id)
                     && let Some(active_id) = detached.tabs.active_id()
                 {
-                    let transparent = is_newtab_url(&resolved);
+                    let transparent = is_transparent_url(&resolved);
                     if let Some(tab) = detached.tabs.get(active_id)
                         && let Some(wv) = tab.webview.as_ref()
                     {
@@ -7050,38 +7076,53 @@ fn serve_custom_bg(
 
 // --- Helpers de transparencia, URLs y construcción ---
 
-pub fn apply_tab_surface(webview: &WebView, transparent: bool) {
+pub fn apply_webview_surface_color(webview: &WebView, transparent: bool) {
+    let rgba = if transparent {
+        TRANSPARENT_BG
+    } else {
+        OPAQUE_BG
+    };
     #[cfg(target_os = "windows")]
     {
-        let _ = transparent;
         use webview2_com::Microsoft::Web::WebView2::Win32::{
             COREWEBVIEW2_COLOR, ICoreWebView2Controller2,
         };
         use windows_core::Interface;
         use wry::WebViewExtWindows;
 
-        let _ = webview.set_background_color(TRANSPARENT_BG);
-        if let Ok(controller2) = webview.controller().cast::<ICoreWebView2Controller2>() {
-            let bg = COREWEBVIEW2_COLOR {
-                A: 0,
-                R: 0,
-                G: 0,
-                B: 0,
-            };
-            unsafe {
-                let _ = controller2.SetDefaultBackgroundColor(bg);
+        if let Err(err) = webview.set_background_color(rgba) {
+            eprintln!("[NavIto] WebView set_background_color({rgba:?}) failed: {err}");
+        }
+        match webview.controller().cast::<ICoreWebView2Controller2>() {
+            Ok(controller2) => {
+                let bg = COREWEBVIEW2_COLOR {
+                    A: rgba.3,
+                    R: rgba.0,
+                    G: rgba.1,
+                    B: rgba.2,
+                };
+                if let Err(err) = unsafe { controller2.SetDefaultBackgroundColor(bg) } {
+                    eprintln!(
+                        "[NavIto] WebView2 SetDefaultBackgroundColor({rgba:?}) failed: {err}"
+                    );
+                }
+            }
+            Err(err) => {
+                eprintln!("[NavIto] WebView2 controller2 cast failed: {err}");
             }
         }
     }
     #[cfg(not(target_os = "windows"))]
     {
-        let color = if transparent {
-            TRANSPARENT_BG
-        } else {
-            OPAQUE_BG
-        };
-        let _ = webview.set_background_color(color);
+        if let Err(err) = webview.set_background_color(rgba) {
+            eprintln!("[NavIto] WebView set_background_color({rgba:?}) failed: {err}");
+        }
     }
+}
+
+pub fn apply_tab_surface(webview: &WebView, transparent: bool) {
+    let effective = transparent && BACKDROP_IS_TRANSPARENT.load(Ordering::Relaxed);
+    apply_webview_surface_color(webview, effective);
 }
 
 pub fn apply_webview_bounds_sync(webview: &WebView, rect: PhysRect) {
@@ -7844,7 +7885,7 @@ unsafe extern "system" fn exit_sizemove_subclass_proc(
     }
 
     if msg == WM_ERASEBKGND {
-        if wparam != 0 {
+        if !BACKDROP_IS_TRANSPARENT.load(Ordering::Relaxed) && wparam != 0 {
             let mut rc = windows::Win32::Foundation::RECT::default();
             if unsafe { GetClientRect(hwnd, &mut rc) } != 0 {
                 let brush = unsafe { GetStockObject(BLACK_BRUSH) };
@@ -8756,21 +8797,90 @@ fn win32_os_build() -> u32 {
 }
 
 #[cfg(target_os = "windows")]
-fn backdrop_label(transparent_mode: bool, mode: BackgroundMode) -> &'static str {
-    let use_acrylic =
-        transparent_mode && !matches!(mode, BackgroundMode::Solid | BackgroundMode::Gradient);
-    if !use_acrylic {
-        return "dwm_none";
-    }
-    if win32_os_build() >= 22621 {
-        "dwm_acrylic"
-    } else {
-        "accent_acrylic"
+fn backdrop_label(mode: BackdropMode) -> &'static str {
+    match mode {
+        BackdropMode::Solid => "dwm_none",
+        BackdropMode::FrostedAcrylic => {
+            if win32_os_build() >= 22621 {
+                "dwm_acrylic"
+            } else {
+                "accent_acrylic"
+            }
+        }
+        BackdropMode::PureTransparent => "dwm_pure_transparent",
     }
 }
 
 #[cfg(target_os = "windows")]
-unsafe fn set_win32_accent_policy(hwnd: isize, enable_acrylic: bool) {
+fn win32_set_dwm_blur_behind(hwnd: isize, empty_transparent_region: bool) -> bool {
+    const DWM_BB_ENABLE: u32 = 0x1;
+    const DWM_BB_BLURREGION: u32 = 0x2;
+
+    #[repr(C)]
+    struct DwmBlurBehind {
+        dw_flags: u32,
+        f_enable: i32,
+        h_rgn_blur: isize,
+        f_transition_on_maximized: i32,
+    }
+
+    #[link(name = "dwmapi")]
+    unsafe extern "system" {
+        fn DwmEnableBlurBehindWindow(hwnd: isize, p_blur_behind: *const DwmBlurBehind) -> i32;
+    }
+
+    #[link(name = "gdi32")]
+    unsafe extern "system" {
+        fn CreateRectRgn(x1: i32, y1: i32, x2: i32, y2: i32) -> isize;
+        fn DeleteObject(ho: isize) -> i32;
+    }
+
+    unsafe {
+        if empty_transparent_region {
+            let region = CreateRectRgn(0, 0, -1, -1);
+            let bb = DwmBlurBehind {
+                dw_flags: DWM_BB_ENABLE | DWM_BB_BLURREGION,
+                f_enable: 1,
+                h_rgn_blur: region,
+                f_transition_on_maximized: 0,
+            };
+            let hr = DwmEnableBlurBehindWindow(hwnd, &bb);
+            if region != 0 {
+                let _ = DeleteObject(region);
+            }
+            if hr != 0 {
+                eprintln!(
+                    "[NavIto] DWM DwmEnableBlurBehindWindow(empty_transparent_region=true) failed: 0x{hr:08x}"
+                );
+                return false;
+            }
+            true
+        } else {
+            let bb = DwmBlurBehind {
+                dw_flags: DWM_BB_ENABLE,
+                f_enable: 0,
+                h_rgn_blur: 0,
+                f_transition_on_maximized: 0,
+            };
+            let hr = DwmEnableBlurBehindWindow(hwnd, &bb);
+            if hr != 0 {
+                eprintln!(
+                    "[NavIto] DWM DwmEnableBlurBehindWindow(empty_transparent_region=false) failed: 0x{hr:08x}"
+                );
+                return false;
+            }
+            true
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+unsafe fn set_win32_accent_policy(
+    hwnd: isize,
+    accent_state: u32,
+    accent_flags: u32,
+    gradient_color: u32,
+) -> bool {
     #[repr(C)]
     struct AccentPolicy {
         accent_state: u32,
@@ -8789,8 +8899,6 @@ unsafe fn set_win32_accent_policy(hwnd: isize, enable_acrylic: bool) {
     type SetWcaFn = unsafe extern "system" fn(isize, *mut WindowCompositionAttribData) -> i32;
 
     const WCA_ACCENT_POLICY: u32 = 19;
-    const ACCENT_DISABLED: u32 = 0;
-    const ACCENT_ENABLE_ACRYLICBLURBEHIND: u32 = 4;
 
     #[link(name = "kernel32")]
     unsafe extern "system" {
@@ -8800,21 +8908,19 @@ unsafe fn set_win32_accent_policy(hwnd: isize, enable_acrylic: bool) {
 
     let user32 = unsafe { GetModuleHandleA(b"user32.dll\0".as_ptr()) };
     if user32 == 0 {
-        return;
+        eprintln!("[NavIto] DWM user32.dll handle unavailable for accent policy");
+        return false;
     }
     let proc = unsafe { GetProcAddress(user32, b"SetWindowCompositionAttribute\0".as_ptr()) };
     if proc.is_null() {
-        return;
+        eprintln!("[NavIto] DWM SetWindowCompositionAttribute unavailable");
+        return false;
     }
     let set_wca: SetWcaFn = unsafe { std::mem::transmute(proc) };
     let mut policy = AccentPolicy {
-        accent_state: if enable_acrylic {
-            ACCENT_ENABLE_ACRYLICBLURBEHIND
-        } else {
-            ACCENT_DISABLED
-        },
-        accent_flags: if enable_acrylic { 2 } else { 0 },
-        gradient_color: if enable_acrylic { 0xA81A_110E } else { 0 },
+        accent_state,
+        accent_flags,
+        gradient_color,
         animation_id: 0,
     };
     let mut attrib = WindowCompositionAttribData {
@@ -8822,23 +8928,31 @@ unsafe fn set_win32_accent_policy(hwnd: isize, enable_acrylic: bool) {
         data: (&mut policy as *mut AccentPolicy).cast(),
         size_of_data: std::mem::size_of::<AccentPolicy>(),
     };
-    unsafe {
-        let _ = set_wca(hwnd, &mut attrib);
+    let ok = unsafe { set_wca(hwnd, &mut attrib) };
+    if ok == 0 {
+        eprintln!(
+            "[NavIto] DWM SetWindowCompositionAttribute(state={accent_state}, flags={accent_flags}, color=0x{gradient_color:08x}) failed for hwnd {hwnd}"
+        );
+        return false;
     }
+    true
 }
 
 #[cfg(target_os = "windows")]
 fn apply_window_backdrop(
     hwnd: isize,
-    transparent_mode: bool,
-    mode: BackgroundMode,
-) -> &'static str {
+    mode: BackdropMode,
+) -> (&'static str, Option<i32>, Option<bool>, Option<bool>) {
     const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
+    const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
     const DWMWA_BORDER_COLOR: u32 = 34;
     const DWMWA_SYSTEMBACKDROP_TYPE: u32 = 38;
     const DWMWA_COLOR_NONE: i32 = 0xFFFF_FFFE_u32 as i32;
+    const DWMWCP_ROUND: i32 = 2;
     const DWMSBT_NONE: i32 = 1;
     const DWMSBT_TRANSIENTWINDOW: i32 = 3;
+    const ACCENT_DISABLED: u32 = 0;
+    const ACCENT_ENABLE_ACRYLICBLURBEHIND: u32 = 4;
 
     #[repr(C)]
     struct Margins {
@@ -8859,98 +8973,147 @@ fn apply_window_backdrop(
         fn DwmExtendFrameIntoClientArea(hwnd: isize, p_mar_inset: *const Margins) -> i32;
     }
 
-    let use_acrylic =
-        transparent_mode && !matches!(mode, BackgroundMode::Solid | BackgroundMode::Gradient);
     let build = win32_os_build();
     let dark_enabled: i32 = 1;
-    let margins = if use_acrylic {
-        Margins {
-            cx_left_width: -1,
-            cx_right_width: -1,
-            cy_top_height: -1,
-            cy_bottom_height: -1,
-        }
-    } else {
-        Margins {
-            cx_left_width: 0,
-            cx_right_width: 0,
-            cy_top_height: 0,
-            cy_bottom_height: 0,
-        }
-    };
+    let i32_size = std::mem::size_of::<i32>() as u32;
 
     unsafe {
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_USE_IMMERSIVE_DARK_MODE,
-            &dark_enabled,
-            std::mem::size_of::<i32>() as u32,
-        );
+        let hr_dark =
+            DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark_enabled, i32_size);
+        if hr_dark != 0 {
+            eprintln!("[NavIto] DWM DWMWA_USE_IMMERSIVE_DARK_MODE failed: 0x{hr_dark:08x}");
+        }
+
         if build >= 22000 {
             let border_color = DWMWA_COLOR_NONE;
-            let _ = DwmSetWindowAttribute(
-                hwnd,
-                DWMWA_BORDER_COLOR,
-                &border_color,
-                std::mem::size_of::<i32>() as u32,
-            );
-        }
-        let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
-        if build >= 22621 {
-            let backdrop = if use_acrylic {
-                DWMSBT_TRANSIENTWINDOW
-            } else {
-                DWMSBT_NONE
-            };
-            let hr = DwmSetWindowAttribute(
-                hwnd,
-                DWMWA_SYSTEMBACKDROP_TYPE,
-                &backdrop,
-                std::mem::size_of::<i32>() as u32,
-            );
-            if !use_acrylic {
-                set_win32_accent_policy(hwnd, false);
-            } else if hr != 0 {
-                set_win32_accent_policy(hwnd, true);
-                return "accent_acrylic";
+            let hr_border =
+                DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, &border_color, i32_size);
+            if hr_border != 0 {
+                eprintln!("[NavIto] DWM DWMWA_BORDER_COLOR failed: 0x{hr_border:08x}");
             }
-        } else {
-            set_win32_accent_policy(hwnd, use_acrylic);
+            let corner_pref = DWMWCP_ROUND;
+            let hr_corner =
+                DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corner_pref, i32_size);
+            if hr_corner != 0 {
+                eprintln!("[NavIto] DWM DWMWA_WINDOW_CORNER_PREFERENCE failed: 0x{hr_corner:08x}");
+            }
         }
-    }
-    backdrop_label(transparent_mode, mode)
-}
 
-#[cfg(target_os = "windows")]
-fn win32_frame_changed(hwnd: isize) {
-    const SWP_NOSIZE: u32 = 0x0001;
-    const SWP_NOMOVE: u32 = 0x0002;
-    const SWP_NOZORDER: u32 = 0x0004;
-    const SWP_NOACTIVATE: u32 = 0x0010;
-    const SWP_FRAMECHANGED: u32 = 0x0020;
+        let _ = set_win32_accent_policy(hwnd, ACCENT_DISABLED, 0, 0);
 
-    unsafe extern "system" {
-        fn SetWindowPos(
-            hwnd: isize,
-            hwnd_insert_after: isize,
-            x: i32,
-            y: i32,
-            cx: i32,
-            cy: i32,
-            u_flags: u32,
-        ) -> i32;
-    }
-
-    unsafe {
-        let _ = SetWindowPos(
-            hwnd,
-            0,
-            0,
-            0,
-            0,
-            0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
-        );
+        match mode {
+            BackdropMode::Solid => {
+                let hr_sbt = if build >= 22621 {
+                    let none_backdrop = DWMSBT_NONE;
+                    let hr = DwmSetWindowAttribute(
+                        hwnd,
+                        DWMWA_SYSTEMBACKDROP_TYPE,
+                        &none_backdrop,
+                        i32_size,
+                    );
+                    if hr != 0 {
+                        eprintln!(
+                            "[NavIto] DWM reset DWMWA_SYSTEMBACKDROP_TYPE failed: 0x{hr:08x}"
+                        );
+                    }
+                    Some(hr)
+                } else {
+                    None
+                };
+                let margins = Margins {
+                    cx_left_width: 0,
+                    cx_right_width: 0,
+                    cy_top_height: 0,
+                    cy_bottom_height: 0,
+                };
+                let hr_ext = DwmExtendFrameIntoClientArea(hwnd, &margins);
+                if hr_ext != 0 {
+                    eprintln!(
+                        "[NavIto] DWM ExtendFrameIntoClientArea(solid) failed: 0x{hr_ext:08x}"
+                    );
+                }
+                ("dwm_none", hr_sbt, None, None)
+            }
+            BackdropMode::FrostedAcrylic => {
+                let bb_disabled = win32_set_dwm_blur_behind(hwnd, false);
+                let margins = Margins {
+                    cx_left_width: -1,
+                    cx_right_width: -1,
+                    cy_top_height: -1,
+                    cy_bottom_height: -1,
+                };
+                let hr_ext = DwmExtendFrameIntoClientArea(hwnd, &margins);
+                if hr_ext != 0 {
+                    eprintln!(
+                        "[NavIto] DWM ExtendFrameIntoClientArea(acrylic) failed: 0x{hr_ext:08x}"
+                    );
+                }
+                if build >= 22621 {
+                    let acrylic_backdrop = DWMSBT_TRANSIENTWINDOW;
+                    let hr = DwmSetWindowAttribute(
+                        hwnd,
+                        DWMWA_SYSTEMBACKDROP_TYPE,
+                        &acrylic_backdrop,
+                        i32_size,
+                    );
+                    if hr == 0 {
+                        ("dwm_acrylic", Some(hr), None, Some(bb_disabled))
+                    } else {
+                        eprintln!(
+                            "[NavIto] DWM DWMWA_SYSTEMBACKDROP_TYPE(DWMSBT_TRANSIENTWINDOW) failed: 0x{hr:08x}, falling back to ACCENT_ENABLE_ACRYLICBLURBEHIND"
+                        );
+                        let wca_ok = set_win32_accent_policy(
+                            hwnd,
+                            ACCENT_ENABLE_ACRYLICBLURBEHIND,
+                            2,
+                            0x44141418,
+                        );
+                        ("accent_acrylic", Some(hr), Some(wca_ok), Some(bb_disabled))
+                    }
+                } else {
+                    let wca_ok = set_win32_accent_policy(
+                        hwnd,
+                        ACCENT_ENABLE_ACRYLICBLURBEHIND,
+                        2,
+                        0x44141418,
+                    );
+                    ("accent_acrylic", None, Some(wca_ok), Some(bb_disabled))
+                }
+            }
+            BackdropMode::PureTransparent => {
+                let hr_sbt = if build >= 22621 {
+                    let none_backdrop = DWMSBT_NONE;
+                    let hr = DwmSetWindowAttribute(
+                        hwnd,
+                        DWMWA_SYSTEMBACKDROP_TYPE,
+                        &none_backdrop,
+                        i32_size,
+                    );
+                    if hr != 0 {
+                        eprintln!(
+                            "[NavIto] DWM reset DWMWA_SYSTEMBACKDROP_TYPE failed: 0x{hr:08x}"
+                        );
+                    }
+                    Some(hr)
+                } else {
+                    None
+                };
+                let margins = Margins {
+                    cx_left_width: -1,
+                    cx_right_width: -1,
+                    cy_top_height: -1,
+                    cy_bottom_height: -1,
+                };
+                let hr_ext = DwmExtendFrameIntoClientArea(hwnd, &margins);
+                if hr_ext != 0 {
+                    eprintln!(
+                        "[NavIto] DWM ExtendFrameIntoClientArea(pure_transparent) failed: 0x{hr_ext:08x}"
+                    );
+                }
+                let _ = win32_set_dwm_blur_behind(hwnd, true);
+                ("dwm_pure_transparent", hr_sbt, None, None)
+            }
+        }
     }
 }
 
@@ -8993,12 +9156,47 @@ fn win32_release_capture() {
 fn win32_release_capture() {}
 
 #[cfg(target_os = "windows")]
-fn apply_window_background(window: &Window, transparent_mode: bool, mode: BackgroundMode) {
+fn win32_window_style(hwnd: isize) -> u32 {
+    const GWL_STYLE: i32 = -16;
+
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn GetWindowLongW(hwnd: isize, n_index: i32) -> i32;
+    }
+
+    unsafe { GetWindowLongW(hwnd, GWL_STYLE) as u32 }
+}
+
+#[cfg(target_os = "windows")]
+fn apply_window_background(window: &Window, mode: BackdropMode) {
     use tao::platform::windows::WindowExtWindows;
 
     let hwnd = window.hwnd();
-    let _ = apply_window_backdrop(hwnd, transparent_mode, mode);
-    win32_frame_changed(hwnd);
+    let build = win32_os_build();
+    let (label, hr_attr38, wca_ok, bb_disabled) = apply_window_backdrop(hwnd, mode);
+    let hr_text = match hr_attr38 {
+        Some(hr) => format!("0x{hr:08x}"),
+        None => "N/A".to_string(),
+    };
+    let method = match label {
+        "dwm_acrylic" => "DWMSBT_TRANSIENTWINDOW",
+        "accent_acrylic" => "ACCENT_ENABLE_ACRYLICBLURBEHIND",
+        "dwm_pure_transparent" => "PureTransparent",
+        _ => "DWMSBT_NONE",
+    };
+    let wca_text = match wca_ok {
+        Some(ok) => ok.to_string(),
+        None => "N/A".to_string(),
+    };
+    let bb_text = match bb_disabled {
+        Some(ok) => ok.to_string(),
+        None => "N/A".to_string(),
+    };
+    let style = win32_window_style(hwnd);
+    let alpha: u8 = if mode == BackdropMode::Solid { 255 } else { 0 };
+    eprintln!(
+        "[NavIto] DWM backdrop: mode={mode:?} build={build} method={method} bb_disabled={bb_text} attr38_hr={hr_text} wca_ok={wca_text} style=0x{style:08x} default_bg_alpha={alpha} hwnd={hwnd}"
+    );
     win32_redraw_window(hwnd);
 }
 

@@ -426,6 +426,26 @@ pub enum BackgroundMode {
     Video,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum BackdropMode {
+    Solid,
+    #[default]
+    FrostedAcrylic,
+    PureTransparent,
+}
+
+impl BackdropMode {
+    #[allow(dead_code)]
+    pub fn as_css_attr(self) -> &'static str {
+        match self {
+            BackdropMode::Solid => "solid",
+            BackdropMode::FrostedAcrylic => "acrylic",
+            BackdropMode::PureTransparent => "transparent",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct BrowserSettings {
     pub layout_mode: UiLayoutMode,
@@ -467,6 +487,8 @@ pub struct BrowserSettings {
     pub onboarding_completed: bool,
     #[serde(default = "default_true")]
     pub transparent_mode: bool,
+    #[serde(default)]
+    pub backdrop_mode: BackdropMode,
     #[serde(default = "default_theme_accent")]
     pub theme_accent: String,
     #[serde(default = "default_startup_mode")]
@@ -527,6 +549,7 @@ impl Default for BrowserSettings {
             language: default_language(),
             onboarding_completed: false,
             transparent_mode: true,
+            backdrop_mode: BackdropMode::FrostedAcrylic,
             theme_accent: default_theme_accent(),
             startup_mode: default_startup_mode(),
             eco_mode: false,
@@ -698,6 +721,9 @@ pub enum UiCommand {
     GetSettings,
     UpdateSettings {
         settings: BrowserSettings,
+    },
+    SetBackdropMode {
+        mode: BackdropMode,
     },
     PickBackgroundFile,
     PickFileManager,
@@ -1296,6 +1322,12 @@ mod tests {
                     settings: BrowserSettings::default(),
                 },
                 "UpdateSettings",
+            ),
+            (
+                UiCommand::SetBackdropMode {
+                    mode: BackdropMode::PureTransparent,
+                },
+                "SetBackdropMode",
             ),
             (UiCommand::PickBackgroundFile, "PickBackgroundFile"),
             (UiCommand::PickFileManager, "PickFileManager"),
@@ -1952,6 +1984,7 @@ mod tests {
         let parsed: BrowserSettings = serde_json::from_str(legacy_settings).unwrap();
         assert!(!parsed.eco_mode);
         assert_eq!(parsed.auto_hibernate_minutes, 15);
+        assert_eq!(parsed.backdrop_mode, BackdropMode::FrostedAcrylic);
 
         let legacy_event = r#"{
             "type": "ResourceStatsUpdated",
