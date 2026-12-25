@@ -25,8 +25,13 @@ const sessionRestoreOverlay = document.getElementById("session-restore-overlay")
 const sessionRestoreText = document.getElementById("session-restore-text");
 const updateOverlay = document.getElementById("update-overlay");
 const updateBannerText = document.getElementById("update-banner-text");
+const updateProgressTrack = document.getElementById("update-progress-track");
+const updateProgressFill = document.getElementById("update-progress-fill");
+const updateProgressPct = document.getElementById("update-progress-pct");
+const btnUpdateReleases = document.getElementById("btn-update-releases");
 const btnUpdateLater = document.getElementById("btn-update-later");
 const btnUpdateNow = document.getElementById("btn-update-now");
+const RELEASES_FALLBACK_URL = "https://github.com/NelHsitoJobs/NavIto/releases/latest";
 const dlWarningOverlay = document.getElementById("dl-warning-overlay");
 const dlWarningText = document.getElementById("dl-warning-text");
 const btnStar = document.getElementById("btn-star");
@@ -400,17 +405,8 @@ function applyBrowserSettings(settings) {
     tilingSplitsEl.dataset.sig = "";
     renderSplitControls(lastSplitRoot);
   }
-  if (lastUpdateEvent && lastUpdateEvent.state === "ready") {
-    btnUpdateNow.textContent = tr("ui.update_now");
-    btnUpdateLater.textContent = tr("ui.update_later");
-    const rawVer = lastUpdateEvent.latest_version ? String(lastUpdateEvent.latest_version).trim() : "";
-    const verLabel = rawVer ? (/^v/i.test(rawVer) ? rawVer : "v" + rawVer) : "";
-    btnUpdatePill.title = verLabel
-      ? tr("ui.update_pill_title") + " (" + verLabel + ")"
-      : tr("ui.update_pill_title");
-    updateBannerText.textContent = verLabel
-      ? tr("ui.update_ready_ver", { ver: verLabel })
-      : tr("ui.update_ready");
+  if (lastUpdateEvent) {
+    renderUpdateOverlay(lastUpdateEvent);
   }
 }
 
@@ -1760,37 +1756,7 @@ window.__rustyNavReceive = (event) => {
     sessionRestoreOverlay.classList.remove("hidden");
   } else if (event.type === "UpdateStatus") {
     lastUpdateEvent = event;
-    const ready = event.state === "ready";
-    const isError = event.state === "error" && Boolean(event.error);
-    btnUpdatePill.classList.toggle("hidden", !ready);
-    if (ready) {
-      updateOverlay.classList.remove("error");
-      btnUpdateNow.classList.remove("hidden");
-      btnUpdateNow.disabled = false;
-      btnUpdateNow.textContent = tr("ui.update_now");
-      btnUpdateLater.textContent = tr("ui.update_later");
-      const rawVer = event.latest_version ? String(event.latest_version).trim() : "";
-      const verLabel = rawVer ? (/^v/i.test(rawVer) ? rawVer : "v" + rawVer) : "";
-      updateOverlay.dataset.version = rawVer || "latest";
-      btnUpdatePill.title = verLabel
-        ? tr("ui.update_pill_title") + " (" + verLabel + ")"
-        : tr("ui.update_pill_title");
-      if (dismissedUpdateVersion !== (rawVer || "latest")) {
-        updateBannerText.textContent = verLabel
-          ? tr("ui.update_ready_ver", { ver: verLabel })
-          : tr("ui.update_ready");
-        updateOverlay.classList.remove("hidden");
-      }
-    } else if (isError) {
-      updateOverlay.classList.add("error");
-      btnUpdateNow.classList.add("hidden");
-      btnUpdateLater.textContent = tr("ui.close");
-      updateBannerText.textContent = tr("ui.update_error", { err: event.error });
-      updateOverlay.classList.remove("hidden");
-    } else {
-      updateOverlay.classList.remove("error");
-      updateOverlay.classList.add("hidden");
-    }
+    renderUpdateOverlay(event);
   } else if (event.type === "FocusOmnibox") {
     if (paletteOpen) {
       closePalette();
@@ -1872,7 +1838,132 @@ btnPin.addEventListener("click", () => {
   sendIpc({ type: "ToggleAlwaysOnTop" });
 });
 btnMcpPill.addEventListener("click", () => sendIpc({ type: "SetMcpEnabled", enabled: false }));
+function formatVersionTag(raw) {
+  const clean = raw ? String(raw).trim() : "";
+  return clean ? (/^v/i.test(clean) ? clean : "v" + clean) : "";
+}
+
+function setUpdateProgress(mode, percent) {
+  if (!updateProgressTrack || !updateProgressFill || !updateProgressPct) return;
+  if (mode === "determinate") {
+    const clamped = Math.max(0, Math.min(100, Math.round(Number(percent || 0))));
+    updateProgressTrack.classList.remove("hidden");
+    updateProgressFill.classList.remove("indeterminate");
+    updateProgressFill.style.width = clamped + "%";
+    updateProgressTrack.setAttribute("aria-valuenow", String(clamped));
+    updateProgressPct.textContent = clamped + "%";
+    updateProgressPct.classList.remove("hidden");
+  } else if (mode === "indeterminate") {
+    updateProgressTrack.classList.remove("hidden");
+    updateProgressFill.classList.add("indeterminate");
+    updateProgressFill.style.width = "";
+    updateProgressTrack.removeAttribute("aria-valuenow");
+    updateProgressPct.textContent = "";
+    updateProgressPct.classList.add("hidden");
+  } else {
+    updateProgressTrack.classList.add("hidden");
+    updateProgressFill.classList.remove("indeterminate");
+    updateProgressFill.style.width = "0%";
+    updateProgressPct.textContent = "";
+    updateProgressPct.classList.add("hidden");
+  }
+}
+
+function renderUpdateOverlay(event) {
+  const state = event.state || "idle";
+  const ready = state === "ready";
+  const isError = state === "error" && Boolean(event.error);
+  const verLabel = formatVersionTag(event.latest_version);
+
+  btnUpdatePill.classList.toggle("hidden", !ready);
+  updateBannerText.title = "";
+  if (btnUpdateReleases) {
+    btnUpdateReleases.classList.add("hidden");
+  }
+
+  if (state === "downloading") {
+    updateOverlay.classList.remove("error");
+    updateOverlay.classList.add("busy");
+    btnUpdateNow.classList.remove("hidden");
+    btnUpdateNow.disabled = true;
+    btnUpdateNow.textContent = tr("ui.update_now");
+    btnUpdateLater.classList.add("hidden");
+    const hasPct = typeof event.percent === "number" && Number.isFinite(event.percent);
+    setUpdateProgress(hasPct ? "determinate" : "indeterminate", hasPct ? event.percent : 0);
+    updateBannerText.textContent = verLabel
+      ? tr("ui.update_downloading", { ver: verLabel })
+      : tr("ui.update_downloading_generic");
+    updateOverlay.classList.remove("hidden");
+  } else if (state === "verifying") {
+    updateOverlay.classList.remove("error");
+    updateOverlay.classList.add("busy");
+    btnUpdateNow.classList.remove("hidden");
+    btnUpdateNow.disabled = true;
+    btnUpdateNow.textContent = tr("ui.update_now");
+    btnUpdateLater.classList.add("hidden");
+    setUpdateProgress("indeterminate", 0);
+    updateBannerText.textContent = tr("ui.update_verifying");
+    updateOverlay.classList.remove("hidden");
+  } else if (state === "applying") {
+    updateOverlay.classList.remove("error");
+    updateOverlay.classList.add("busy");
+    btnUpdateNow.classList.remove("hidden");
+    btnUpdateNow.disabled = true;
+    btnUpdateNow.textContent = tr("ui.restarting");
+    btnUpdateLater.classList.add("hidden");
+    setUpdateProgress("indeterminate", 0);
+    updateBannerText.textContent = tr("ui.update_applying");
+    updateOverlay.classList.remove("hidden");
+  } else if (ready) {
+    updateOverlay.classList.remove("error", "busy");
+    setUpdateProgress("hidden", 0);
+    btnUpdateNow.classList.remove("hidden");
+    btnUpdateNow.disabled = false;
+    btnUpdateNow.textContent = tr("ui.update_now");
+    btnUpdateLater.classList.remove("hidden");
+    btnUpdateLater.textContent = tr("ui.update_later");
+    const rawVer = event.latest_version ? String(event.latest_version).trim() : "";
+    updateOverlay.dataset.version = rawVer || "latest";
+    btnUpdatePill.title = verLabel
+      ? tr("ui.update_pill_title") + " (" + verLabel + ")"
+      : tr("ui.update_pill_title");
+    if (dismissedUpdateVersion !== (rawVer || "latest")) {
+      updateBannerText.textContent = verLabel
+        ? tr("ui.update_ready_ver", { ver: verLabel })
+        : tr("ui.update_ready");
+      updateOverlay.classList.remove("hidden");
+    }
+  } else if (isError) {
+    updateOverlay.classList.remove("busy");
+    updateOverlay.classList.add("error");
+    setUpdateProgress("hidden", 0);
+    btnUpdateNow.classList.add("hidden");
+    btnUpdateNow.disabled = false;
+    if (btnUpdateReleases) {
+      btnUpdateReleases.classList.remove("hidden");
+    }
+    btnUpdateLater.classList.remove("hidden");
+    btnUpdateLater.textContent = tr("ui.close");
+    const logPath = event.log_path ? String(event.log_path).trim() : "";
+    const msg = logPath
+      ? tr("ui.update_error_log", { err: event.error, log: logPath })
+      : tr("ui.update_error", { err: event.error });
+    updateBannerText.textContent = msg;
+    updateBannerText.title = msg;
+    updateOverlay.classList.remove("hidden");
+  } else {
+    updateOverlay.classList.remove("error", "busy");
+    setUpdateProgress("hidden", 0);
+    updateOverlay.classList.add("hidden");
+  }
+}
+
 btnUpdatePill.addEventListener("click", () => sendIpc({ type: "ApplyUpdateAndRestart" }));
+if (btnUpdateReleases) {
+  btnUpdateReleases.addEventListener("click", () => {
+    sendIpc({ type: "NewTab", url: RELEASES_FALLBACK_URL });
+  });
+}
 document.getElementById("btn-dismiss-restore").addEventListener("click", () => {
   sessionRestoreOverlay.classList.add("hidden");
   sendIpc({ type: "DismissSessionRestore" });

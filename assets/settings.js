@@ -32,8 +32,11 @@ const fileManagerPathInput = document.getElementById("file-manager-path");
 const langBtnEn = document.getElementById("lang-btn-en");
 const langBtnEs = document.getElementById("lang-btn-es");
 const backdropButtons = document.querySelectorAll(".backdrop-seg-btn");
+const winTransparencyWarning = document.getElementById("windows-transparency-warning");
+const btnOpenWinTransparency = document.getElementById("btn-open-win-transparency");
 const accentSwatches = document.querySelectorAll(".accent-swatch");
 const autoCheckUpdatesCheckbox = document.getElementById("auto-check-updates");
+const sidebarVersionPill = document.getElementById("sidebar-version-pill");
 const aboutVersionEl = document.getElementById("about-version");
 const updateStatusText = document.getElementById("update-status-text");
 const btnCheckUpdates = document.getElementById("btn-check-updates");
@@ -89,6 +92,26 @@ let currentSettings = {
   theme_accent: "#6c5ce7",
   startup_mode: "newtab"
 };
+let windowsTransparencyEnabled = true;
+
+function updateVersionBadges(rawVersion) {
+  if (!rawVersion) return;
+  const ver = "v" + String(rawVersion).trim().replace(/^v/i, "");
+  if (aboutVersionEl) {
+    aboutVersionEl.textContent = ver;
+  }
+  if (sidebarVersionPill) {
+    sidebarVersionPill.textContent = "NavIto " + ver;
+  }
+}
+
+function updateTransparencyWarning() {
+  if (!winTransparencyWarning) return;
+  const shouldShow =
+    windowsTransparencyEnabled === false &&
+    currentSettings.backdrop_mode === "frosted_acrylic";
+  winTransparencyWarning.classList.toggle("hidden", !shouldShow);
+}
 let currentMcpToken = "";
 let currentUpdateState = "idle";
 let lastUpdateEvent = null;
@@ -272,6 +295,7 @@ function applySettingsToUi(settings) {
   autoCheckUpdatesCheckbox.checked = currentSettings.auto_check_updates !== false;
   fileManagerPathInput.value = currentSettings.file_manager_path || "";
   renderBgPreview(currentSettings);
+  updateTransparencyWarning();
   if (lastUpdateEvent) {
     renderUpdateStatus(lastUpdateEvent);
   }
@@ -501,6 +525,12 @@ function renderSecurityExceptions(items) {
 window.__rustyNavReceive = (event) => {
   switch (event.type) {
     case "SettingsUpdated":
+      if (typeof event.windows_transparency_enabled === "boolean") {
+        windowsTransparencyEnabled = event.windows_transparency_enabled;
+      }
+      if (event.current_version) {
+        updateVersionBadges(event.current_version);
+      }
       applySettingsToUi(event.settings);
       break;
     case "HistoryList":
@@ -834,7 +864,7 @@ function renderUpdateStatus(event) {
   lastUpdateEvent = event;
   currentUpdateState = event.state || "idle";
   if (event.current_version) {
-    aboutVersionEl.textContent = "v" + event.current_version.replace(/^v/i, "");
+    updateVersionBadges(event.current_version);
   }
   const latest = event.latest_version ? event.latest_version : "";
   switch (currentUpdateState) {
@@ -844,8 +874,25 @@ function renderUpdateStatus(event) {
       btnCheckUpdates.disabled = true;
       break;
     case "downloading":
-      updateStatusText.textContent = tr("set.upd_downloading", { ver: latest });
+      if (typeof event.percent === "number" && Number.isFinite(event.percent)) {
+        updateStatusText.textContent = tr("set.upd_downloading_pct", {
+          ver: latest,
+          pct: Math.max(0, Math.min(100, Math.round(event.percent)))
+        });
+      } else {
+        updateStatusText.textContent = tr("set.upd_downloading", { ver: latest });
+      }
       btnCheckUpdates.textContent = tr("set.upd_downloading_btn");
+      btnCheckUpdates.disabled = true;
+      break;
+    case "verifying":
+      updateStatusText.textContent = tr("set.upd_verifying");
+      btnCheckUpdates.textContent = tr("set.upd_verifying_btn");
+      btnCheckUpdates.disabled = true;
+      break;
+    case "applying":
+      updateStatusText.textContent = tr("set.upd_applying");
+      btnCheckUpdates.textContent = tr("set.upd_applying_btn");
       btnCheckUpdates.disabled = true;
       break;
     case "ready":
@@ -859,17 +906,28 @@ function renderUpdateStatus(event) {
       btnCheckUpdates.textContent = tr("set.check_updates");
       btnCheckUpdates.disabled = false;
       break;
-    case "error":
-      updateStatusText.textContent = event.error || tr("set.upd_error");
+    case "error": {
+      const logPath = event.log_path ? String(event.log_path).trim() : "";
+      const errMsg = event.error || tr("set.upd_error");
+      updateStatusText.textContent = logPath
+        ? tr("set.upd_error_log", { err: errMsg, log: logPath })
+        : errMsg;
       btnCheckUpdates.textContent = tr("set.check_updates");
       btnCheckUpdates.disabled = false;
       break;
+    }
     default:
       updateStatusText.textContent = tr("set.up_to_date");
       btnCheckUpdates.textContent = tr("set.check_updates");
       btnCheckUpdates.disabled = false;
       break;
   }
+}
+
+if (btnOpenWinTransparency) {
+  btnOpenWinTransparency.addEventListener("click", () => {
+    sendIpc({ type: "OpenWindowsTransparencySettings" });
+  });
 }
 
 [langBtnEn, langBtnEs].forEach((btn) => {

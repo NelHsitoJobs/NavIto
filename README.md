@@ -23,7 +23,7 @@ Combining low memory overhead, Hyprland-inspired BSP tiling, and a tactile *Dark
 
 ---
 
-## Live Demo (v0.2.1)
+## Live Demo (v0.2.3)
 
 https://github.com/user-attachments/assets/8564cc55-ba59-4eec-a609-d47adbc1e826
 

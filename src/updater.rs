@@ -6,7 +6,7 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Once;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -24,10 +24,13 @@ const ACCEPT_HEADER: &str = "application/vnd.github+json";
 const MAX_ASSET_BYTES: u64 = 150 * 1024 * 1024;
 const API_TIMEOUT: Duration = Duration::from_secs(30);
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(120);
-const OLD_BINARY_NAME_WIN: &str = "navito.old.exe";
+const OLD_BINARY_NAME_WIN: &str = "navito.exe.old";
 const OLD_BINARY_NAME_UNIX: &str = "navito.old";
+const APPLY_SCRIPT_NAME_WIN: &str = "apply_update.ps1";
 const UPDATER_LOG_FILE: &str = "updater.log";
 const MAX_LOG_BYTES: u64 = 256 * 1024;
+const PROGRESS_EMIT_INTERVAL: Duration = Duration::from_millis(120);
+const DOWNLOAD_CHUNK_BYTES: usize = 32 * 1024;
 
 static LOG_INIT: Once = Once::new();
 
@@ -37,21 +40,35 @@ pub fn updater_log_path() -> Option<PathBuf> {
     navito_root().map(|root| root.join(UPDATER_LOG_FILE))
 }
 
+pub fn updater_log_path_string() -> Option<String> {
+    updater_log_path().map(|path| path.display().to_string())
+}
+
 fn truncate_log_at(path: &Path) {
-    if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
+    if let Some(parent) = path.parent()
+        && let Err(err) = fs::create_dir_all(parent)
+    {
+        eprintln!("[NavIto updater] Failed to create log directory: {err}");
+        return;
     }
-    if let Ok(mut file) = OpenOptions::new()
+    match OpenOptions::new()
         .create(true)
         .write(true)
         .truncate(true)
         .open(path)
     {
-        let ts = unix_seconds();
-        let _ = writeln!(
-            file,
-            "[{ts}] NavIto updater log iniciado (v{CURRENT_VERSION})"
-        );
+        Ok(mut file) => {
+            let ts = unix_seconds();
+            if let Err(err) = writeln!(
+                file,
+                "[{ts}] NavIto updater log started (v{CURRENT_VERSION})"
+            ) {
+                eprintln!("[NavIto updater] Failed to write log header: {err}");
+            }
+        }
+        Err(err) => {
+            eprintln!("[NavIto updater] Failed to open updater log: {err}");
+        }
     }
 }
 
@@ -67,17 +84,27 @@ pub fn log_line(message: &str) {
     let Some(path) = updater_log_path() else {
         return;
     };
-    if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
+    if let Some(parent) = path.parent()
+        && let Err(err) = fs::create_dir_all(parent)
+    {
+        eprintln!("[NavIto updater] Failed to create log directory: {err}");
+        return;
     }
     if let Ok(meta) = fs::metadata(&path)
         && meta.len() > MAX_LOG_BYTES
     {
         truncate_log_at(&path);
     }
-    if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(&path) {
-        let ts = unix_seconds();
-        let _ = writeln!(file, "[{ts}] {message}");
+    match OpenOptions::new().create(true).append(true).open(&path) {
+        Ok(mut file) => {
+            let ts = unix_seconds();
+            if let Err(err) = writeln!(file, "[{ts}] {message}") {
+                eprintln!("[NavIto updater] Failed to append log line: {err}");
+            }
+        }
+        Err(err) => {
+            eprintln!("[NavIto updater] Failed to append updater log: {err}");
+        }
     }
 }
 
@@ -234,43 +261,225 @@ pub fn spawn_update_check(proxy: EventLoopProxy<AppEvent>, auto_download: bool) 
     });
 }
 
-fn emit_status(
-    proxy: &EventLoopProxy<AppEvent>,
-    state: &str,
+pub fn is_program_files_path(path: &Path) -> bool {
+    let normalized = path
+        .to_string_lossy()
+        .replace('\\', "/")
+        .to_ascii_lowercase();
+    normalized.contains("/program files/")
+        || normalized.contains("/program files (x86)/")
+        || normalized.ends_with("/program files")
+        || normalized.ends_with("/program files (x86)")
+}
+
+fn is_current_exe_in_program_files() -> bool {
+    std::env::current_exe()
+        .map(|exe| is_program_files_path(&exe))
+        .unwrap_or(false)
+}
+
+pub fn calc_download_percent(downloaded: u64, total: Option<u64>) -> Option<u8> {
+    let total_bytes = total?;
+    if total_bytes == 0 {
+        return None;
+    }
+    let pct = ((downloaded as u128).saturating_mul(100) / total_bytes as u128).min(100);
+    Some(pct as u8)
+}
+
+#[cfg(any(target_os = "windows", test))]
+pub fn escape_ps_single_quoted(value: &str) -> String {
+    value.replace('\'', "''")
+}
+
+#[cfg(any(target_os = "windows", test))]
+pub fn build_apply_update_ps1(
+    pid: u32,
+    current_exe: &Path,
+    old_exe: &Path,
+    new_exe: &Path,
+    zip_path: &Path,
+    log_path: &Path,
+) -> String {
+    let current_esc = escape_ps_single_quoted(&current_exe.display().to_string());
+    let old_esc = escape_ps_single_quoted(&old_exe.display().to_string());
+    let new_esc = escape_ps_single_quoted(&new_exe.display().to_string());
+    let zip_esc = escape_ps_single_quoted(&zip_path.display().to_string());
+    let log_esc = escape_ps_single_quoted(&log_path.display().to_string());
+    format!(
+        r#"$ErrorActionPreference = 'Stop'
+$logPath = '{log_esc}'
+$currentExe = '{current_esc}'
+$oldExe = '{old_esc}'
+$newExe = '{new_esc}'
+$zipPath = '{zip_esc}'
+$parentPid = {pid}
+
+function Write-UpdaterLog([string]$message) {{
+    try {{
+        $parentDir = Split-Path -Parent $logPath
+        if ($parentDir -and -not (Test-Path -LiteralPath $parentDir)) {{
+            New-Item -ItemType Directory -Path $parentDir -Force | Out-Null
+        }}
+        $ts = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+        Add-Content -LiteralPath $logPath -Value "[$ts] [ps1] $message" -Encoding UTF8
+    }} catch {{
+    }}
+}}
+
+try {{
+    Write-UpdaterLog "apply_update.ps1 started (pid=$parentPid, current=$currentExe, new=$newExe, old=$oldExe)"
+    Wait-Process -Id $parentPid -Timeout 20 -ErrorAction SilentlyContinue
+    Write-UpdaterLog "Wait-Process finished for pid=$parentPid"
+
+    $maxAttempts = 10
+    $swapped = $false
+    $lastError = $null
+    for ($attempt = 1; $attempt -le $maxAttempts; $attempt++) {{
+        $movedCurrentToOld = $false
+        try {{
+            if (Test-Path -LiteralPath $oldExe) {{
+                Remove-Item -LiteralPath $oldExe -Force -ErrorAction SilentlyContinue
+            }}
+            if (Test-Path -LiteralPath $currentExe) {{
+                Move-Item -LiteralPath $currentExe -Destination $oldExe -Force
+                $movedCurrentToOld = $true
+            }}
+            Move-Item -LiteralPath $newExe -Destination $currentExe -Force
+            $swapped = $true
+            Write-UpdaterLog "Binary swap succeeded on attempt $attempt/$maxAttempts"
+            break
+        }} catch {{
+            $lastError = $_.Exception.Message
+            Write-UpdaterLog "Swap attempt $attempt/$maxAttempts failed: $lastError"
+            if ($movedCurrentToOld -and -not (Test-Path -LiteralPath $currentExe) -and (Test-Path -LiteralPath $oldExe)) {{
+                try {{
+                    Move-Item -LiteralPath $oldExe -Destination $currentExe -Force
+                    Write-UpdaterLog "Rollback restored $oldExe -> $currentExe"
+                }} catch {{
+                    Write-UpdaterLog "ERROR rollback failed: $($_.Exception.Message)"
+                }}
+            }}
+            if ($attempt -lt $maxAttempts) {{
+                Start-Sleep -Milliseconds 500
+            }}
+        }}
+    }}
+
+    if (-not $swapped) {{
+        Write-UpdaterLog "FATAL: failed to swap binary after $maxAttempts attempts ($lastError)"
+        exit 1
+    }}
+
+    if (Test-Path -LiteralPath $zipPath) {{
+        Remove-Item -LiteralPath $zipPath -Force -ErrorAction SilentlyContinue
+    }}
+    Write-UpdaterLog "Relaunching unelevated via explorer.exe `"$currentExe`""
+    Start-Process -FilePath 'explorer.exe' -ArgumentList "`"$currentExe`""
+    Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue
+}} catch {{
+    Write-UpdaterLog "FATAL unhandled error: $($_.Exception.Message)"
+    exit 1
+}}
+"#
+    )
+}
+
+#[derive(Default)]
+struct EmitStatusPayload {
     latest_version: Option<String>,
     release_notes: Option<String>,
     error: Option<String>,
     staged_path: Option<PathBuf>,
-) {
-    let _ = proxy.send_event(AppEvent::UpdateStatusChanged {
-        state: state.to_string(),
-        current_version: CURRENT_VERSION.to_string(),
-        latest_version,
-        release_notes,
-        error,
-        staged_path,
-    });
+    downloaded_bytes: Option<u64>,
+    total_bytes: Option<u64>,
+    percent: Option<u8>,
+    log_path: Option<String>,
 }
 
-fn select_platform_asset(assets: &[GithubAsset]) -> Option<GithubAsset> {
+fn emit_status(proxy: &EventLoopProxy<AppEvent>, state: &str, payload: EmitStatusPayload) {
+    let log_path = payload.log_path.or_else(|| {
+        if state == "error" {
+            updater_log_path_string()
+        } else {
+            None
+        }
+    });
+    if let Err(err) = proxy.send_event(AppEvent::UpdateStatusChanged {
+        state: state.to_string(),
+        current_version: CURRENT_VERSION.to_string(),
+        latest_version: payload.latest_version,
+        release_notes: payload.release_notes,
+        error: payload.error,
+        staged_path: payload.staged_path,
+        downloaded_bytes: payload.downloaded_bytes,
+        total_bytes: payload.total_bytes,
+        percent: payload.percent,
+        log_path,
+    }) {
+        eprintln!("[NavIto updater] Failed to dispatch UpdateStatusChanged({state}): {err}");
+    }
+}
+
+#[cfg(any(target_os = "windows", test))]
+pub fn strip_windows_verbatim_prefix(raw: &str) -> String {
+    if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        raw.to_string()
+    }
+}
+
+#[cfg(any(target_os = "windows", test))]
+pub fn normalize_windows_absolute_path(path: &Path) -> Result<PathBuf, String> {
+    let abs = std::path::absolute(path)
+        .map_err(|err| format!("Could not resolve absolute path for {}: {err}", path.display()))?;
+    Ok(PathBuf::from(strip_windows_verbatim_prefix(
+        &abs.to_string_lossy(),
+    )))
+}
+
+#[cfg(any(target_os = "windows", test))]
+pub fn encode_utf8_with_bom(content: &str) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(3 + content.len());
+    bytes.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
+    bytes.extend_from_slice(content.as_bytes());
+    bytes
+}
+
+fn select_platform_asset_for_install(
+    assets: &[GithubAsset],
+    #[cfg_attr(not(target_os = "windows"), allow(unused_variables))] is_program_files: bool,
+) -> Option<GithubAsset> {
     #[cfg(target_os = "windows")]
     {
-        if let Some(zip_asset) = assets
-            .iter()
-            .find(|a| a.name.trim().eq_ignore_ascii_case("navito-windows-x64.zip"))
-        {
-            return Some(zip_asset.clone());
+        let find_msi = || {
+            assets
+                .iter()
+                .find(|a| a.name.trim().to_ascii_lowercase().ends_with(".msi"))
+                .cloned()
+        };
+        let find_zip = || {
+            assets
+                .iter()
+                .find(|a| a.name.trim().eq_ignore_ascii_case("navito-windows-x64.zip"))
+                .cloned()
+        };
+        let find_exe = || {
+            assets
+                .iter()
+                .find(|a| {
+                    let lower = a.name.trim().to_ascii_lowercase();
+                    lower.ends_with(".exe") && (lower.contains("setup") || lower.contains("navito"))
+                })
+                .cloned()
+        };
+        if is_program_files {
+            return find_msi().or_else(find_zip).or_else(find_exe);
         }
-        if let Some(exe_asset) = assets.iter().find(|a| {
-            let lower = a.name.trim().to_ascii_lowercase();
-            lower.ends_with(".exe") && (lower.contains("setup") || lower.contains("navito"))
-        }) {
-            return Some(exe_asset.clone());
-        }
-        assets
-            .iter()
-            .find(|a| a.name.trim().to_ascii_lowercase().ends_with(".msi"))
-            .cloned()
+        find_zip().or_else(find_exe).or_else(find_msi)
     }
     #[cfg(not(target_os = "windows"))]
     {
@@ -320,31 +529,81 @@ fn updates_dir_for(version: &str) -> Result<PathBuf, String> {
     Ok(dir)
 }
 
-fn download_to_path(url: &str, dest: &Path) -> Result<u64, String> {
+fn download_to_path<F>(url: &str, dest: &Path, mut on_progress: F) -> Result<u64, String>
+where
+    F: FnMut(u64, Option<u64>, Option<u8>),
+{
     let agent = build_http_agent(DOWNLOAD_TIMEOUT);
     let mut resp = agent
         .get(url)
         .header("User-Agent", USER_AGENT)
         .call()
         .map_err(|err| format!("Error downloading file: {err}"))?;
+    let total_bytes = resp
+        .headers()
+        .get("content-length")
+        .and_then(|val| val.to_str().ok())
+        .and_then(|raw| raw.trim().parse::<u64>().ok())
+        .filter(|&n| n > 0);
+    if let Some(total) = total_bytes
+        && total > MAX_ASSET_BYTES
+    {
+        return Err("Update archive exceeds maximum allowed size".to_string());
+    }
+
     let mut reader = resp.body_mut().as_reader().take(MAX_ASSET_BYTES + 1);
     let mut file =
         File::create(dest).map_err(|err| format!("Failed to create destination file: {err}"))?;
-    let written =
-        io::copy(&mut reader, &mut file).map_err(|err| format!("Error saving download: {err}"))?;
-    if written > MAX_ASSET_BYTES {
-        let _ = fs::remove_file(dest);
-        return Err("Update archive exceeds maximum allowed size".to_string());
+    let mut buf = [0_u8; DOWNLOAD_CHUNK_BYTES];
+    let mut written: u64 = 0;
+    let mut last_emit = Instant::now();
+    let mut last_percent = calc_download_percent(0, total_bytes);
+    on_progress(0, total_bytes, last_percent);
+
+    loop {
+        let read = reader
+            .read(&mut buf)
+            .map_err(|err| format!("Error saving download: {err}"))?;
+        if read == 0 {
+            break;
+        }
+        written = written.saturating_add(read as u64);
+        if written > MAX_ASSET_BYTES {
+            drop(file);
+            if let Err(rm_err) = fs::remove_file(dest) {
+                log_line(&format!(
+                    "WARN failed to remove oversized temp download {}: {rm_err}",
+                    dest.display()
+                ));
+            }
+            return Err("Update archive exceeds maximum allowed size".to_string());
+        }
+        file.write_all(&buf[..read])
+            .map_err(|err| format!("Error saving download: {err}"))?;
+
+        let percent = calc_download_percent(written, total_bytes);
+        let elapsed = last_emit.elapsed();
+        if elapsed >= PROGRESS_EMIT_INTERVAL || percent != last_percent {
+            on_progress(written, total_bytes, percent);
+            last_emit = Instant::now();
+            last_percent = percent;
+        }
     }
+
+    file.flush()
+        .map_err(|err| format!("Error flushing download file: {err}"))?;
+    let final_percent = calc_download_percent(written, total_bytes.or(Some(written)));
+    on_progress(written, total_bytes.or(Some(written)), final_percent);
     Ok(written)
 }
 
 fn run_update_check(proxy: &EventLoopProxy<AppEvent>, auto_download: bool) {
     init_log();
+    let in_program_files = is_current_exe_in_program_files();
     log_line(&format!(
-        "Starting update check (current=v{CURRENT_VERSION}, auto_download={auto_download})"
+        "Starting update check (current=v{CURRENT_VERSION}, auto_download={auto_download}, program_files={in_program_files})"
     ));
-    emit_status(proxy, "checking", None, None, None, None);
+    emit_status(proxy, "checking", EmitStatusPayload::default());
 
     let agent = build_http_agent(API_TIMEOUT);
     log_line(&format!("GET {GITHUB_LATEST_RELEASE_URL}"));
@@ -358,7 +617,14 @@ fn run_update_check(proxy: &EventLoopProxy<AppEvent>, auto_download: bool) {
         Err(err) => {
             let msg = format!("Could not reach GitHub Releases: {err}");
             log_line(&format!("ERROR network/HTTP: {msg}"));
-            emit_status(proxy, "error", None, None, Some(msg), None);
+            emit_status(
+                proxy,
+                "error",
+                EmitStatusPayload {
+                    error: Some(msg),
+                    ..Default::default()
+                },
+            );
             return;
         }
     };
@@ -371,7 +637,14 @@ fn run_update_check(proxy: &EventLoopProxy<AppEvent>, auto_download: bool) {
         Err(err) => {
             let msg = format!("Error reading GitHub Releases response: {err}");
             log_line(&format!("ERROR read body: {msg}"));
-            emit_status(proxy, "error", None, None, Some(msg), None);
+            emit_status(
+                proxy,
+                "error",
+                EmitStatusPayload {
+                    error: Some(msg),
+                    ..Default::default()
+                },
+            );
             return;
         }
     };
@@ -385,7 +658,14 @@ fn run_update_check(proxy: &EventLoopProxy<AppEvent>, auto_download: bool) {
         Err(err) => {
             let msg = format!("Invalid GitHub Releases response: {err}");
             log_line(&format!("ERROR JSON parse: {msg}"));
-            emit_status(proxy, "error", None, None, Some(msg), None);
+            emit_status(
+                proxy,
+                "error",
+                EmitStatusPayload {
+                    error: Some(msg),
+                    ..Default::default()
+                },
+            );
             return;
         }
     };
@@ -406,20 +686,45 @@ fn run_update_check(proxy: &EventLoopProxy<AppEvent>, auto_download: bool) {
     ));
     if !newer {
         log_line("No newer version found; state=up_to_date");
-        emit_status(proxy, "up_to_date", Some(latest), notes, None, None);
+        emit_status(
+            proxy,
+            "up_to_date",
+            EmitStatusPayload {
+                latest_version: Some(latest),
+                release_notes: notes,
+                ..Default::default()
+            },
+        );
         return;
     }
 
     if !auto_download {
         log_line("Update available without auto-download; state=available");
-        emit_status(proxy, "available", Some(latest), notes, None, None);
+        emit_status(
+            proxy,
+            "available",
+            EmitStatusPayload {
+                latest_version: Some(latest),
+                release_notes: notes,
+                ..Default::default()
+            },
+        );
         return;
     }
 
-    let Some(asset) = select_platform_asset(&release.assets) else {
+    let Some(asset) = select_platform_asset_for_install(&release.assets, in_program_files) else {
         let msg = "Release does not include a compatible package for this platform".to_string();
         log_line(&format!("ERROR asset: {msg}"));
-        emit_status(proxy, "error", Some(latest), notes, Some(msg), None);
+        emit_status(
+            proxy,
+            "error",
+            EmitStatusPayload {
+                latest_version: Some(latest),
+                release_notes: notes,
+                error: Some(msg),
+                ..Default::default()
+            },
+        );
         return;
     };
     log_line(&format!("Asset selected: {}", asset.name));
@@ -427,7 +732,16 @@ fn run_update_check(proxy: &EventLoopProxy<AppEvent>, auto_download: bool) {
     let Some(sums_asset) = select_checksums_asset(&release.assets) else {
         let msg = "Missing SHA256SUMS.txt in release; download aborted for security".to_string();
         log_line(&format!("ERROR checksums: {msg}"));
-        emit_status(proxy, "error", Some(latest), notes, Some(msg), None);
+        emit_status(
+            proxy,
+            "error",
+            EmitStatusPayload {
+                latest_version: Some(latest),
+                release_notes: notes,
+                error: Some(msg),
+                ..Default::default()
+            },
+        );
         return;
     };
     log_line(&format!("SHA-256 asset selected: {}", sums_asset.name));
@@ -435,10 +749,14 @@ fn run_update_check(proxy: &EventLoopProxy<AppEvent>, auto_download: bool) {
     emit_status(
         proxy,
         "downloading",
-        Some(latest.clone()),
-        notes.clone(),
-        None,
-        None,
+        EmitStatusPayload {
+            latest_version: Some(latest.clone()),
+            release_notes: notes.clone(),
+            downloaded_bytes: Some(0),
+            total_bytes: None,
+            percent: Some(0),
+            ..Default::default()
+        },
     );
 
     let sums_text = match agent
@@ -451,7 +769,16 @@ fn run_update_check(proxy: &EventLoopProxy<AppEvent>, auto_download: bool) {
         Err(err) => {
             let msg = format!("Failed to download SHA256SUMS.txt: {err}");
             log_line(&format!("ERROR SHA256SUMS download: {msg}"));
-            emit_status(proxy, "error", Some(latest), notes, Some(msg), None);
+            emit_status(
+                proxy,
+                "error",
+                EmitStatusPayload {
+                    latest_version: Some(latest),
+                    release_notes: notes,
+                    error: Some(msg),
+                    ..Default::default()
+                },
+            );
             return;
         }
     };
@@ -462,7 +789,16 @@ fn run_update_check(proxy: &EventLoopProxy<AppEvent>, auto_download: bool) {
         let keys: Vec<&String> = sums.keys().collect();
         let msg = format!("SHA256SUMS.txt does not contain hash for {}", asset.name);
         log_line(&format!("ERROR missing checksum: {msg} (keys={keys:?})"));
-        emit_status(proxy, "error", Some(latest), notes, Some(msg), None);
+        emit_status(
+            proxy,
+            "error",
+            EmitStatusPayload {
+                latest_version: Some(latest),
+                release_notes: notes,
+                error: Some(msg),
+                ..Default::default()
+            },
+        );
         return;
     };
     log_line(&format!("Hash esperado para {asset_key}: {expected_hash}"));
@@ -471,28 +807,97 @@ fn run_update_check(proxy: &EventLoopProxy<AppEvent>, auto_download: bool) {
         Ok(d) => d,
         Err(err) => {
             log_line(&format!("ERROR creando carpeta de actualizaciones: {err}"));
-            emit_status(proxy, "error", Some(latest), notes, Some(err), None);
+            emit_status(
+                proxy,
+                "error",
+                EmitStatusPayload {
+                    latest_version: Some(latest),
+                    release_notes: notes,
+                    error: Some(err),
+                    ..Default::default()
+                },
+            );
             return;
         }
     };
 
     let dest = dir.join(asset.name.trim());
     log_line(&format!("Descargando paquete hacia {}", dest.display()));
-    let written = match download_to_path(&asset.browser_download_url, &dest) {
+    let written = match download_to_path(
+        &asset.browser_download_url,
+        &dest,
+        |downloaded, total, percent| {
+            emit_status(
+                proxy,
+                "downloading",
+                EmitStatusPayload {
+                    latest_version: Some(latest.clone()),
+                    release_notes: notes.clone(),
+                    downloaded_bytes: Some(downloaded),
+                    total_bytes: total,
+                    percent,
+                    ..Default::default()
+                },
+            );
+        },
+    ) {
         Ok(bytes) => bytes,
         Err(err) => {
-            let _ = fs::remove_file(&dest);
+            if dest.exists()
+                && let Err(rm_err) = fs::remove_file(&dest)
+            {
+                log_line(&format!(
+                    "WARN failed to clean partial download {}: {rm_err}",
+                    dest.display()
+                ));
+            }
             log_line(&format!("ERROR descarga paquete: {err}"));
-            emit_status(proxy, "error", Some(latest), notes, Some(err), None);
+            emit_status(
+                proxy,
+                "error",
+                EmitStatusPayload {
+                    latest_version: Some(latest),
+                    release_notes: notes,
+                    error: Some(err),
+                    ..Default::default()
+                },
+            );
             return;
         }
     };
     log_line(&format!("Package downloaded ({written} bytes)"));
 
+    emit_status(
+        proxy,
+        "verifying",
+        EmitStatusPayload {
+            latest_version: Some(latest.clone()),
+            release_notes: notes.clone(),
+            downloaded_bytes: Some(written),
+            total_bytes: Some(written),
+            percent: Some(100),
+            ..Default::default()
+        },
+    );
+
     if let Err(err) = verify_file_sha256(&dest, expected_hash) {
-        let _ = fs::remove_file(&dest);
+        if let Err(rm_err) = fs::remove_file(&dest) {
+            log_line(&format!(
+                "WARN failed to remove unverified package {}: {rm_err}",
+                dest.display()
+            ));
+        }
         log_line(&format!("ERROR SHA-256 verification: {err}"));
-        emit_status(proxy, "error", Some(latest), notes, Some(err), None);
+        emit_status(
+            proxy,
+            "error",
+            EmitStatusPayload {
+                latest_version: Some(latest),
+                release_notes: notes,
+                error: Some(err),
+                ..Default::default()
+            },
+        );
         return;
     }
 
@@ -500,7 +905,19 @@ fn run_update_check(proxy: &EventLoopProxy<AppEvent>, auto_download: bool) {
         "SHA-256 verified successfully; update ready at {}",
         dest.display()
     ));
-    emit_status(proxy, "ready", Some(latest), notes, None, Some(dest));
+    emit_status(
+        proxy,
+        "ready",
+        EmitStatusPayload {
+            latest_version: Some(latest),
+            release_notes: notes,
+            staged_path: Some(dest),
+            downloaded_bytes: Some(written),
+            total_bytes: Some(written),
+            percent: Some(100),
+            ..Default::default()
+        },
+    );
 }
 
 // --- Aplicación de actualización y reinicio ---
@@ -512,10 +929,11 @@ pub fn find_staged_update() -> Option<PathBuf> {
     }
     roots.push(std::env::temp_dir().join("navito_updates"));
 
+    let in_program_files = is_current_exe_in_program_files();
     let mut candidates: Vec<(Option<(u64, u64, u64)>, u8, std::time::SystemTime, PathBuf)> =
         Vec::new();
     for root in roots {
-        collect_staged_candidates(&root, &mut candidates, 0);
+        collect_staged_candidates_for_install(&root, &mut candidates, 0, in_program_files);
     }
     candidates.sort_by(|a, b| {
         b.0.cmp(&a.0)
@@ -525,10 +943,11 @@ pub fn find_staged_update() -> Option<PathBuf> {
     candidates.into_iter().next().map(|(_, _, _, path)| path)
 }
 
-fn collect_staged_candidates(
+fn collect_staged_candidates_for_install(
     dir: &Path,
     out: &mut Vec<(Option<(u64, u64, u64)>, u8, std::time::SystemTime, PathBuf)>,
     depth: u8,
+    is_program_files: bool,
 ) {
     if depth > 2 {
         return;
@@ -539,7 +958,7 @@ fn collect_staged_candidates(
     for entry in entries.flatten() {
         let path = entry.path();
         if path.is_dir() {
-            collect_staged_candidates(&path, out, depth + 1);
+            collect_staged_candidates_for_install(&path, out, depth + 1, is_program_files);
             continue;
         }
         let ext = path
@@ -547,11 +966,20 @@ fn collect_staged_candidates(
             .and_then(|e| e.to_str())
             .unwrap_or_default()
             .to_ascii_lowercase();
-        let priority = match ext.as_str() {
-            "zip" => 3,
-            "exe" => 2,
-            "msi" => 1,
-            _ => continue,
+        let priority = if cfg!(target_os = "windows") && is_program_files {
+            match ext.as_str() {
+                "msi" => 3,
+                "zip" => 2,
+                "exe" => 1,
+                _ => continue,
+            }
+        } else {
+            match ext.as_str() {
+                "zip" => 3,
+                "exe" => 2,
+                "msi" => 1,
+                _ => continue,
+            }
         };
         let ver = path
             .parent()
@@ -679,69 +1107,59 @@ fn extract_binary_from_zip(zip_path: &Path, dest_path: &Path) -> Result<(), Stri
 
 fn apply_zip_inplace(zip_path: &Path, current_exe: &Path, exe_dir: &Path) -> Result<bool, String> {
     #[cfg(target_os = "windows")]
-    if !is_dir_writable(exe_dir) {
-        return apply_zip_elevated_windows(zip_path, current_exe, exe_dir);
+    {
+        apply_zip_windows(zip_path, current_exe, exe_dir, !is_dir_writable(exe_dir))
     }
 
-    let target_name = if cfg!(target_os = "windows") {
-        "navito.exe"
-    } else {
-        "navito"
-    };
-    let new_exe = exe_dir.join(format!("{target_name}.new"));
-    extract_binary_from_zip(zip_path, &new_exe)?;
+    #[cfg(not(target_os = "windows"))]
+    {
+        let new_exe = exe_dir.join("navito.new");
+        extract_binary_from_zip(zip_path, &new_exe)?;
 
-    let old_exe = exe_dir.join(if cfg!(target_os = "windows") {
-        OLD_BINARY_NAME_WIN
-    } else {
-        OLD_BINARY_NAME_UNIX
-    });
-    if old_exe.exists() {
-        let _ = fs::remove_file(&old_exe);
-    }
-
-    if let Err(err) = fs::rename(current_exe, &old_exe) {
-        let _ = fs::remove_file(&new_exe);
-        #[cfg(target_os = "windows")]
-        if err.kind() == io::ErrorKind::PermissionDenied {
-            return apply_zip_elevated_windows(zip_path, current_exe, exe_dir);
+        let old_exe = exe_dir.join(OLD_BINARY_NAME_UNIX);
+        if old_exe.exists()
+            && let Err(err) = fs::remove_file(&old_exe)
+        {
+            log_line(&format!(
+                "WARN failed to remove previous binary {}: {err}",
+                old_exe.display()
+            ));
         }
-        return Err(format!("Could not back up current executable: {err}"));
-    }
-    if let Err(err) = fs::rename(&new_exe, current_exe) {
-        let _ = fs::rename(&old_exe, current_exe);
-        let _ = fs::remove_file(&new_exe);
-        return Err(format!("Could not activate new binary: {err}"));
-    }
 
-    let _ = fs::remove_file(zip_path);
-    spawn_delayed_relaunch(current_exe)?;
-    Ok(true)
-}
+        if let Err(err) = fs::rename(current_exe, &old_exe) {
+            if let Err(rm_err) = fs::remove_file(&new_exe) {
+                log_line(&format!(
+                    "WARN failed to clean staged binary {}: {rm_err}",
+                    new_exe.display()
+                ));
+            }
+            return Err(format!("Could not back up current executable: {err}"));
+        }
+        if let Err(err) = fs::rename(&new_exe, current_exe) {
+            if let Err(rb_err) = fs::rename(&old_exe, current_exe) {
+                log_line(&format!(
+                    "ERROR rollback failed restoring {}: {rb_err}",
+                    current_exe.display()
+                ));
+            }
+            if let Err(rm_err) = fs::remove_file(&new_exe) {
+                log_line(&format!(
+                    "WARN failed to clean staged binary {}: {rm_err}",
+                    new_exe.display()
+                ));
+            }
+            return Err(format!("Could not activate new binary: {err}"));
+        }
 
-#[cfg(target_os = "windows")]
-fn spawn_delayed_relaunch(exe_path: &Path) -> Result<(), String> {
-    use std::os::windows::process::CommandExt;
-
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
-    let escaped = exe_path.display().to_string();
-    let cmd_arg = format!(
-        "/C \"ping 127.0.0.1 -n 3 > nul && start \"\" \"{escaped}\" {POST_UPDATE_WAIT_ARG}\""
-    );
-    let spawned = Command::new("cmd")
-        .raw_arg(&cmd_arg)
-        .creation_flags(CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB)
-        .spawn();
-    if spawned.is_ok() {
-        return Ok(());
+        if let Err(err) = fs::remove_file(zip_path) {
+            log_line(&format!(
+                "WARN failed to remove update archive {}: {err}",
+                zip_path.display()
+            ));
+        }
+        spawn_delayed_relaunch(current_exe)?;
+        Ok(true)
     }
-    Command::new("cmd")
-        .raw_arg(cmd_arg)
-        .creation_flags(CREATE_NO_WINDOW)
-        .spawn()
-        .map_err(|err| format!("Could not schedule NavIto restart: {err}"))?;
-    Ok(())
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -797,11 +1215,17 @@ fn shell_execute_runas(file: &str, params: &str) -> Result<(), String> {
 }
 
 #[cfg(target_os = "windows")]
-fn apply_zip_elevated_windows(
+fn apply_zip_windows(
     zip_path: &Path,
     current_exe: &Path,
     exe_dir: &Path,
+    elevated: bool,
 ) -> Result<bool, String> {
+    use std::os::windows::process::CommandExt;
+
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+
     let stage_dir = zip_path
         .parent()
         .map(Path::to_path_buf)
@@ -810,46 +1234,121 @@ fn apply_zip_elevated_windows(
     extract_binary_from_zip(zip_path, &staged_new_exe)?;
 
     let old_exe = exe_dir.join(OLD_BINARY_NAME_WIN);
-    let esc = |p: &Path| p.display().to_string().replace('\'', "''");
-    let pid = std::process::id();
-    let script = format!(
-        "Wait-Process -Id {pid} -Timeout 10 -ErrorAction SilentlyContinue; \
-         Start-Sleep -Milliseconds 300; \
-         Remove-Item -LiteralPath '{}' -Force -ErrorAction SilentlyContinue; \
-         Move-Item -LiteralPath '{}' -Destination '{}' -Force; \
-         Move-Item -LiteralPath '{}' -Destination '{}' -Force; \
-         Remove-Item -LiteralPath '{}' -Force -ErrorAction SilentlyContinue; \
-         Start-Process -FilePath '{}' -ArgumentList '{POST_UPDATE_WAIT_ARG}'",
-        esc(&old_exe),
-        esc(current_exe),
-        esc(&old_exe),
-        esc(&staged_new_exe),
-        esc(current_exe),
-        esc(zip_path),
-        esc(current_exe),
+    let log_path = updater_log_path()
+        .unwrap_or_else(|| stage_dir.join(UPDATER_LOG_FILE));
+    let script_path = stage_dir.join(APPLY_SCRIPT_NAME_WIN);
+    let script_content = build_apply_update_ps1(
+        std::process::id(),
+        current_exe,
+        &old_exe,
+        &staged_new_exe,
+        zip_path,
+        &log_path,
     );
+    let script_bytes = encode_utf8_with_bom(&script_content);
+    fs::write(&script_path, script_bytes)
+        .map_err(|err| format!("Failed to write update helper script: {err}"))?;
+
     let params = format!(
-        "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -Command \"{}\"",
-        script.replace('"', "\\\"")
+        "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"{}\"",
+        script_path.display()
     );
-    shell_execute_runas("powershell.exe", &params)?;
-    Ok(true)
+    log_line(&format!(
+        "Launching portable update script (elevated={elevated}): powershell.exe {params}"
+    ));
+
+    if elevated {
+        let res = shell_execute_runas("powershell.exe", &params);
+        match &res {
+            Ok(()) => log_line("Elevated powershell.exe launched successfully"),
+            Err(err) => log_line(&format!("ERROR launching elevated powershell.exe: {err}")),
+        }
+        res?;
+        return Ok(true);
+    }
+
+    let spawned = Command::new("powershell.exe")
+        .raw_arg(&params)
+        .creation_flags(CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB)
+        .spawn();
+    match spawned {
+        Ok(child) => {
+            log_line(&format!(
+                "Portable update script started with PID {}",
+                child.id()
+            ));
+            Ok(true)
+        }
+        Err(first_err) => {
+            log_line(&format!(
+                "WARN breakaway spawn failed ({first_err}); retrying without breakaway"
+            ));
+            match Command::new("powershell.exe")
+                .raw_arg(&params)
+                .creation_flags(CREATE_NO_WINDOW)
+                .spawn()
+            {
+                Ok(child) => {
+                    log_line(&format!(
+                        "Portable update script started (fallback) with PID {}",
+                        child.id()
+                    ));
+                    Ok(true)
+                }
+                Err(second_err) => {
+                    let msg = format!("Could not launch update script: {second_err}");
+                    log_line(&format!("ERROR {msg}"));
+                    Err(msg)
+                }
+            }
+        }
+    }
 }
 
 #[cfg(target_os = "windows")]
 fn launch_windows_installer_exe(path: &Path) -> Result<bool, String> {
-    let spawned = Command::new(path).arg("/S").spawn();
-    if spawned.is_ok() {
+    let abs_path = match normalize_windows_absolute_path(path) {
+        Ok(p) => p,
+        Err(err) => {
+            log_line(&format!("ERROR normalizing EXE installer path: {err}"));
+            return Err(err);
+        }
+    };
+    log_line(&format!(
+        "Launching EXE installer: \"{}\" /S",
+        abs_path.display()
+    ));
+    let spawned = Command::new(&abs_path).arg("/S").spawn();
+    if let Ok(child) = spawned {
+        log_line(&format!("EXE installer launched with PID {}", child.id()));
         return Ok(true);
     }
-    shell_execute_runas(&path.display().to_string(), "/S")?;
+    let res = shell_execute_runas(&abs_path.display().to_string(), "/S");
+    match &res {
+        Ok(()) => log_line("Elevated EXE installer launched successfully"),
+        Err(err) => log_line(&format!("ERROR launching EXE installer: {err}")),
+    }
+    res?;
     Ok(true)
 }
 
 #[cfg(target_os = "windows")]
 fn launch_windows_installer_msi(path: &Path) -> Result<bool, String> {
-    let arg = format!("/i \"{}\" /passive", path.display());
-    shell_execute_runas("msiexec.exe", &arg)?;
+    let abs_path = match normalize_windows_absolute_path(path) {
+        Ok(p) => p,
+        Err(err) => {
+            log_line(&format!("ERROR normalizing MSI installer path: {err}"));
+            return Err(err);
+        }
+    };
+    let arg = format!("/i \"{}\" /passive /norestart", abs_path.display());
+    log_line(&format!("Launching MSI installer: msiexec.exe {arg}"));
+    let res = shell_execute_runas("msiexec.exe", &arg);
+    match &res {
+        Ok(()) => log_line("msiexec.exe launched successfully; exiting NavIto cleanly"),
+        Err(err) => log_line(&format!("ERROR launching msiexec.exe: {err}")),
+    }
+    res?;
     Ok(true)
 }
 
@@ -884,7 +1383,7 @@ mod tests {
         let rel: GithubRelease = serde_json::from_str(with_null).unwrap();
         assert_eq!(rel.tag_name, "v0.2.0");
         assert_eq!(normalize_release_notes(rel.body), None);
-        assert!(select_platform_asset(&rel.assets).is_some());
+        assert!(select_platform_asset_for_install(&rel.assets, false).is_some());
         assert!(select_checksums_asset(&rel.assets).is_some());
 
         let with_empty = r#"{ "tag_name": "v0.2.1", "body": "   ", "assets": [] }"#;
@@ -947,5 +1446,115 @@ bad_line_ignored
         assert_eq!(fs::read(&out_path).unwrap(), b"MZ-test");
         let _ = fs::remove_file(&zip_path);
         let _ = fs::remove_file(&out_path);
+    }
+
+    #[test]
+    fn detects_program_files_paths_case_insensitively() {
+        assert!(is_program_files_path(Path::new(
+            r"C:\Program Files\NavIto\navito.exe"
+        )));
+        assert!(is_program_files_path(Path::new(
+            r"D:\program files (x86)\NavIto\navito.exe"
+        )));
+        assert!(is_program_files_path(Path::new(
+            "/c/Program Files/NavIto/navito.exe"
+        )));
+        assert!(!is_program_files_path(Path::new(
+            r"C:\Users\alice\Apps\NavIto\navito.exe"
+        )));
+        assert!(!is_program_files_path(Path::new(
+            r"D:\Portable\NavIto\navito.exe"
+        )));
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn selects_msi_for_program_files_and_zip_for_portable() {
+        let assets = vec![
+            GithubAsset {
+                name: "navito-windows-x64.zip".to_string(),
+                browser_download_url: "https://example.com/navito-windows-x64.zip".to_string(),
+            },
+            GithubAsset {
+                name: "NavIto_0.2.3_x64_en-US.msi".to_string(),
+                browser_download_url: "https://example.com/navito.msi".to_string(),
+            },
+            GithubAsset {
+                name: "NavIto-Setup.exe".to_string(),
+                browser_download_url: "https://example.com/setup.exe".to_string(),
+            },
+        ];
+
+        let pf_asset = select_platform_asset_for_install(&assets, true).unwrap();
+        assert!(pf_asset.name.to_ascii_lowercase().ends_with(".msi"));
+
+        let portable_asset = select_platform_asset_for_install(&assets, false).unwrap();
+        assert_eq!(portable_asset.name, "navito-windows-x64.zip");
+    }
+
+    #[test]
+    fn calculates_clamped_download_percent() {
+        assert_eq!(calc_download_percent(0, None), None);
+        assert_eq!(calc_download_percent(50, Some(0)), None);
+        assert_eq!(calc_download_percent(0, Some(100)), Some(0));
+        assert_eq!(calc_download_percent(50, Some(200)), Some(25));
+        assert_eq!(calc_download_percent(100, Some(100)), Some(100));
+        assert_eq!(calc_download_percent(150, Some(100)), Some(100));
+    }
+
+    #[test]
+    fn escapes_ps_single_quotes_and_generates_apply_script() {
+        assert_eq!(
+            escape_ps_single_quoted(r"C:\Users\O'Brien\NavIto\navito.exe"),
+            r"C:\Users\O''Brien\NavIto\navito.exe"
+        );
+        let script = build_apply_update_ps1(
+            4242,
+            Path::new(r"C:\Users\O'Brien\NavIto\navito.exe"),
+            Path::new(r"C:\Users\O'Brien\NavIto\navito.exe.old"),
+            Path::new(r"C:\Users\O'Brien\.navito\updates\0.2.3\navito.exe.new"),
+            Path::new(r"C:\Users\O'Brien\.navito\updates\0.2.3\navito-windows-x64.zip"),
+            Path::new(r"C:\Users\O'Brien\.navito\updater.log"),
+        );
+        assert!(script.contains(r"C:\Users\O''Brien\NavIto\navito.exe"));
+        assert!(script.contains("Wait-Process -Id $parentPid -Timeout 20"));
+        assert!(script.contains("$maxAttempts = 10"));
+        assert!(script.contains("Start-Sleep -Milliseconds 500"));
+        assert!(script.contains("Rollback restored"));
+        assert!(script.contains("explorer.exe"));
+        assert!(script.contains("navito.exe.old"));
+        assert_eq!(CURRENT_VERSION, env!("CARGO_PKG_VERSION"));
+
+        let accented = build_apply_update_ps1(
+            4242,
+            Path::new(r"C:\Users\Niño\Café\navito.exe"),
+            Path::new(r"C:\Users\Niño\Café\navito.exe.old"),
+            Path::new(r"C:\Users\Niño\.navito\updates\0.2.3\navito.exe.new"),
+            Path::new(r"C:\Users\Niño\.navito\updates\0.2.3\navito-windows-x64.zip"),
+            Path::new(r"C:\Users\Niño\.navito\updater.log"),
+        );
+        let encoded = encode_utf8_with_bom(&accented);
+        assert!(encoded.starts_with(&[0xEF, 0xBB, 0xBF]));
+        assert_eq!(std::str::from_utf8(&encoded[3..]).unwrap(), accented);
+    }
+
+    #[test]
+    fn strips_windows_verbatim_prefixes_safely() {
+        assert_eq!(
+            strip_windows_verbatim_prefix(r"\\?\C:\Users\alice\NavIto\update.msi"),
+            r"C:\Users\alice\NavIto\update.msi"
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix(r"\\?\UNC\server\share\NavIto\update.msi"),
+            r"\\server\share\NavIto\update.msi"
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix(r"C:\Users\alice\NavIto\update.msi"),
+            r"C:\Users\alice\NavIto\update.msi"
+        );
+        let normalized =
+            normalize_windows_absolute_path(Path::new(r"\\?\C:\Users\alice\NavIto\update.msi"))
+                .unwrap();
+        assert!(!normalized.to_string_lossy().starts_with(r"\\?\"));
     }
 }

@@ -291,6 +291,11 @@ impl BrowserApp {
         let main_window_id = window.id();
         let main_split_dividers = Arc::new(Mutex::new(Vec::new()));
         attach_exit_sizemove_subclass(&window, proxy.clone(), Arc::clone(&main_split_dividers));
+        #[cfg(target_os = "windows")]
+        {
+            use tao::platform::windows::WindowExtWindows;
+            win32_strip_sysmenu(window.hwnd());
+        }
 
         let (client_size, client_scale) = win32_client_size_and_scale(&window);
         let (chrome_phys, _) = settings.window_rects_physical(client_size, client_scale);
@@ -440,6 +445,10 @@ impl BrowserApp {
                 latest_version: None,
                 release_notes: None,
                 error: None,
+                downloaded_bytes: None,
+                total_bytes: None,
+                percent: None,
+                log_path: None,
             },
             pending_session_restore: None,
             shared_browser_args,
@@ -1210,9 +1219,7 @@ impl BrowserApp {
             shortcuts::attach_accelerator_handler(&panel, main_window_id, self.proxy.clone());
             send_event_to_webview(
                 &panel,
-                &HostEvent::SettingsUpdated {
-                    settings: self.settings.get().clone(),
-                },
+                &build_settings_updated_event(self.settings.get()),
             );
             self.addons_panel = Some(panel);
         }
@@ -1649,9 +1656,7 @@ impl BrowserApp {
                 self.handle_detached_ipc(window_id, &message, target)
             }
             AppEvent::DetachedReady { window_id } => {
-                let settings_event = HostEvent::SettingsUpdated {
-                    settings: self.settings.get().clone(),
-                };
+                let settings_event = build_settings_updated_event(self.settings.get());
                 if let Some(detached) = self.detached_windows.get(&window_id) {
                     send_event_to_webview(&detached.chrome_ui, &settings_event);
                     send_event_to_webview(&detached.tile_overlay, &settings_event);
@@ -1705,9 +1710,7 @@ impl BrowserApp {
                         {
                             send_event_to_webview(
                                 wv,
-                                &HostEvent::SettingsUpdated {
-                                    settings: self.settings.get().clone(),
-                                },
+                                &build_settings_updated_event(self.settings.get()),
                             );
                         }
                         if detached.tabs.active_id() == Some(tab_id) {
@@ -1857,9 +1860,7 @@ impl BrowserApp {
                 FlowAction::Continue
             }
             AppEvent::ChromeReady => {
-                let settings_event = HostEvent::SettingsUpdated {
-                    settings: self.settings.get().clone(),
-                };
+                let settings_event = build_settings_updated_event(self.settings.get());
                 self.broadcast_tabs();
                 self.send_to_chrome(&settings_event);
                 send_event_to_webview(&self.tile_overlay, &settings_event);
@@ -1959,9 +1960,7 @@ impl BrowserApp {
                         {
                             send_event_to_webview(
                                 wv,
-                                &HostEvent::SettingsUpdated {
-                                    settings: self.settings.get().clone(),
-                                },
+                                &build_settings_updated_event(self.settings.get()),
                             );
                             send_event_to_webview(
                                 wv,
@@ -1975,9 +1974,7 @@ impl BrowserApp {
                         {
                             send_event_to_webview(
                                 wv,
-                                &HostEvent::SettingsUpdated {
-                                    settings: self.settings.get().clone(),
-                                },
+                                &build_settings_updated_event(self.settings.get()),
                             );
                         }
                         self.save_session();
@@ -2371,6 +2368,10 @@ impl BrowserApp {
                 release_notes,
                 error,
                 staged_path,
+                downloaded_bytes,
+                total_bytes,
+                percent,
+                log_path,
             } => {
                 if let Some(path) = staged_path {
                     self.staged_update_path = Some(path);
@@ -2383,6 +2384,10 @@ impl BrowserApp {
                     latest_version,
                     release_notes,
                     error,
+                    downloaded_bytes,
+                    total_bytes,
+                    percent,
+                    log_path,
                 };
                 self.last_update_status = event.clone();
                 self.emit_update_status(&event);
@@ -2749,9 +2754,7 @@ impl BrowserApp {
                     self.set_panel_mode(PanelMode::Closed);
                 } else {
                     self.set_panel_mode(PanelMode::Downloads);
-                    self.send_to_panel(&HostEvent::SettingsUpdated {
-                        settings: self.settings.get().clone(),
-                    });
+                    self.send_to_panel(&build_settings_updated_event(self.settings.get()));
                     self.emit_downloads_list();
                 }
             }
@@ -2804,9 +2807,7 @@ impl BrowserApp {
                 let kind = surface.as_deref().unwrap_or("chrome");
                 self.send_to_source(
                     source,
-                    &HostEvent::SettingsUpdated {
-                        settings: self.settings.get().clone(),
-                    },
+                    &build_settings_updated_event(self.settings.get()),
                 );
                 self.send_to_source(source, &self.last_update_status);
                 if kind == "downloads" {
@@ -2907,9 +2908,7 @@ impl BrowserApp {
                 self.save_session();
             }
             UiCommand::GetSettings => {
-                let event = HostEvent::SettingsUpdated {
-                    settings: self.settings.get().clone(),
-                };
+                let event = build_settings_updated_event(self.settings.get());
                 self.send_to_source(source, &event);
                 self.send_to_source(
                     source,
@@ -3464,12 +3463,32 @@ impl BrowserApp {
                         error: Some(
                             "No downloaded update was found in ~/.navito/updates/".to_string(),
                         ),
+                        downloaded_bytes: None,
+                        total_bytes: None,
+                        percent: None,
+                        log_path: updater::updater_log_path_string(),
                     };
                     self.last_update_status = event.clone();
                     self.emit_update_status(&event);
                     return FlowAction::Continue;
                 };
                 self.staged_update_path = Some(staged.clone());
+                let applying_event = HostEvent::UpdateStatus {
+                    state: "applying".to_string(),
+                    current_version: updater::CURRENT_VERSION.to_string(),
+                    latest_version: match &self.last_update_status {
+                        HostEvent::UpdateStatus { latest_version, .. } => latest_version.clone(),
+                        _ => None,
+                    },
+                    release_notes: None,
+                    error: None,
+                    downloaded_bytes: None,
+                    total_bytes: None,
+                    percent: Some(100),
+                    log_path: updater::updater_log_path_string(),
+                };
+                self.last_update_status = applying_event.clone();
+                self.emit_update_status(&applying_event);
                 self.save_session();
                 match updater::apply_staged_update_and_restart(&staged) {
                     Ok(true) => {
@@ -3484,6 +3503,10 @@ impl BrowserApp {
                             latest_version: None,
                             release_notes: None,
                             error: Some(err),
+                            downloaded_bytes: None,
+                            total_bytes: None,
+                            percent: None,
+                            log_path: updater::updater_log_path_string(),
                         };
                         self.last_update_status = event.clone();
                         self.emit_update_status(&event);
@@ -3525,6 +3548,9 @@ impl BrowserApp {
             }
             UiCommand::OpenDefaultBrowserSettings => {
                 open_default_browser_settings();
+            }
+            UiCommand::OpenWindowsTransparencySettings => {
+                open_windows_transparency_settings();
             }
         }
 
@@ -4524,9 +4550,7 @@ impl BrowserApp {
     }
 
     fn broadcast_settings(&self, settings: &crate::ipc::BrowserSettings) {
-        let event = HostEvent::SettingsUpdated {
-            settings: settings.clone(),
-        };
+        let event = build_settings_updated_event(settings);
         self.send_to_chrome(&event);
         self.send_to_panel(&event);
         send_event_to_webview(&self.tile_overlay, &event);
@@ -4742,6 +4766,11 @@ impl BrowserApp {
         let window_id = new_window.id();
         let split_dividers = Arc::new(Mutex::new(Vec::new()));
         attach_exit_sizemove_subclass(&new_window, self.proxy.clone(), Arc::clone(&split_dividers));
+        #[cfg(target_os = "windows")]
+        {
+            use tao::platform::windows::WindowExtWindows;
+            win32_strip_sysmenu(new_window.hwnd());
+        }
 
         let backdrop_mode = self.settings.get().backdrop_mode;
         let chrome_transparent = backdrop_mode != BackdropMode::Solid;
@@ -6366,9 +6395,7 @@ impl BrowserApp {
                 if let Some(detached) = self.detached_windows.get(&window_id) {
                     send_event_to_webview(
                         &detached.chrome_ui,
-                        &HostEvent::SettingsUpdated {
-                            settings: self.settings.get().clone(),
-                        },
+                        &build_settings_updated_event(self.settings.get()),
                     );
                 }
             }
@@ -7841,8 +7868,13 @@ unsafe extern "system" fn exit_sizemove_subclass_proc(
 ) -> isize {
     const WM_ERASEBKGND: u32 = 0x0014;
     const WM_SETCURSOR: u32 = 0x0020;
+    const WM_STYLECHANGING: u32 = 0x007C;
     const WM_DISPLAYCHANGE: u32 = 0x007E;
     const WM_NCDESTROY: u32 = 0x0082;
+    const WM_NCCALCSIZE: u32 = 0x0083;
+    const WM_NCHITTEST: u32 = 0x0084;
+    const GWL_STYLE: i32 = -16;
+    const WS_SYSMENU: u32 = 0x0008_0000;
     const WM_MOUSEMOVE: u32 = 0x0200;
     const WM_LBUTTONDOWN: u32 = 0x0201;
     const WM_LBUTTONUP: u32 = 0x0202;
@@ -7852,7 +7884,18 @@ unsafe extern "system" fn exit_sizemove_subclass_proc(
     const SWP_NOZORDER: u32 = 0x0004;
     const SWP_NOACTIVATE: u32 = 0x0010;
     const BLACK_BRUSH: i32 = 4;
+    const SM_CXSIZEFRAME: i32 = 32;
+    const SM_CYSIZEFRAME: i32 = 33;
+    const SM_CXPADDEDBORDER: i32 = 92;
     const HTCLIENT: usize = 1;
+    const HTLEFT: isize = 10;
+    const HTRIGHT: isize = 11;
+    const HTTOP: isize = 12;
+    const HTTOPLEFT: isize = 13;
+    const HTTOPRIGHT: isize = 14;
+    const HTBOTTOM: isize = 15;
+    const HTBOTTOMLEFT: isize = 16;
+    const HTBOTTOMRIGHT: isize = 17;
 
     #[repr(C)]
     struct WinPoint {
@@ -7860,8 +7903,24 @@ unsafe extern "system" fn exit_sizemove_subclass_proc(
         y: i32,
     }
 
+    #[repr(C)]
+    struct NcCalcSizeParams {
+        rgrc: [windows::Win32::Foundation::RECT; 3],
+        lppos: *mut std::ffi::c_void,
+    }
+
+    #[repr(C)]
+    struct StyleStruct {
+        style_old: u32,
+        style_new: u32,
+    }
+
     unsafe extern "system" {
         fn GetClientRect(hwnd: isize, lp_rect: *mut windows::Win32::Foundation::RECT) -> i32;
+        fn GetWindowRect(hwnd: isize, lp_rect: *mut windows::Win32::Foundation::RECT) -> i32;
+        fn IsZoomed(hwnd: isize) -> i32;
+        fn GetDpiForWindow(hwnd: isize) -> u32;
+        fn GetSystemMetricsForDpi(n_index: i32, dpi: u32) -> i32;
         fn FillRect(hdc: isize, lprc: *const windows::Win32::Foundation::RECT, hbr: isize) -> i32;
         fn GetCursorPos(lp_point: *mut WinPoint) -> i32;
         fn ScreenToClient(hwnd: isize, lp_point: *mut WinPoint) -> i32;
@@ -7882,6 +7941,67 @@ unsafe extern "system" fn exit_sizemove_subclass_proc(
     #[link(name = "gdi32")]
     unsafe extern "system" {
         fn GetStockObject(i: i32) -> isize;
+    }
+
+    if msg == WM_STYLECHANGING && wparam == GWL_STYLE as usize && lparam != 0 {
+        let st = unsafe { &mut *(lparam as *mut StyleStruct) };
+        st.style_new &= !WS_SYSMENU;
+    }
+
+    if msg == WM_NCCALCSIZE {
+        if wparam != 0 && lparam != 0 && unsafe { IsZoomed(hwnd) } != 0 {
+            let params = unsafe { &mut *(lparam as *mut NcCalcSizeParams) };
+            let raw_dpi = unsafe { GetDpiForWindow(hwnd) };
+            let dpi = if raw_dpi == 0 { 96 } else { raw_dpi };
+            let pad = unsafe { GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi) };
+            let frame_x = unsafe { GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi) } + pad;
+            let frame_y = unsafe { GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi) } + pad;
+            params.rgrc[0].left += frame_x;
+            params.rgrc[0].top += frame_y;
+            params.rgrc[0].right -= frame_x;
+            params.rgrc[0].bottom -= frame_y;
+        }
+        return 0;
+    }
+
+    if msg == WM_NCHITTEST {
+        if unsafe { IsZoomed(hwnd) } == 0 {
+            let x = (lparam & 0xFFFF) as i16 as i32;
+            let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
+            let mut rc = windows::Win32::Foundation::RECT::default();
+            if unsafe { GetWindowRect(hwnd, &mut rc) } != 0 {
+                const RESIZE_BORDER: i32 = 6;
+                let on_left = x >= rc.left && x < rc.left + RESIZE_BORDER;
+                let on_right = x <= rc.right && x >= rc.right - RESIZE_BORDER;
+                let on_top = y >= rc.top && y < rc.top + RESIZE_BORDER;
+                let on_bottom = y <= rc.bottom && y >= rc.bottom - RESIZE_BORDER;
+                if on_top && on_left {
+                    return HTTOPLEFT;
+                }
+                if on_top && on_right {
+                    return HTTOPRIGHT;
+                }
+                if on_bottom && on_left {
+                    return HTBOTTOMLEFT;
+                }
+                if on_bottom && on_right {
+                    return HTBOTTOMRIGHT;
+                }
+                if on_left {
+                    return HTLEFT;
+                }
+                if on_right {
+                    return HTRIGHT;
+                }
+                if on_top {
+                    return HTTOP;
+                }
+                if on_bottom {
+                    return HTBOTTOM;
+                }
+            }
+        }
+        return HTCLIENT as isize;
     }
 
     if msg == WM_ERASEBKGND {
@@ -9168,6 +9288,49 @@ fn win32_window_style(hwnd: isize) -> u32 {
 }
 
 #[cfg(target_os = "windows")]
+fn win32_strip_sysmenu(hwnd: isize) {
+    const GWL_STYLE: i32 = -16;
+    const WS_SYSMENU: u32 = 0x0008_0000;
+    const SWP_NOMOVE: u32 = 0x0002;
+    const SWP_NOSIZE: u32 = 0x0001;
+    const SWP_NOZORDER: u32 = 0x0004;
+    const SWP_NOACTIVATE: u32 = 0x0010;
+    const SWP_FRAMECHANGED: u32 = 0x0020;
+
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn GetWindowLongW(hwnd: isize, n_index: i32) -> i32;
+        fn SetWindowLongW(hwnd: isize, n_index: i32, dw_new_long: i32) -> i32;
+        fn SetWindowPos(
+            hwnd: isize,
+            hwnd_insert_after: isize,
+            x: i32,
+            y: i32,
+            cx: i32,
+            cy: i32,
+            u_flags: u32,
+        ) -> i32;
+    }
+
+    unsafe {
+        let current = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+        if current & WS_SYSMENU != 0 {
+            let updated = current & !WS_SYSMENU;
+            let _ = SetWindowLongW(hwnd, GWL_STYLE, updated as i32);
+            let _ = SetWindowPos(
+                hwnd,
+                0,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            );
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
 fn apply_window_background(window: &Window, mode: BackdropMode) {
     use tao::platform::windows::WindowExtWindows;
 
@@ -9400,6 +9563,67 @@ fn win32_set_webview_visible_no_activate(webview: &WebView, visible: bool) {
     }
 }
 
+fn build_settings_updated_event(settings: &crate::ipc::BrowserSettings) -> HostEvent {
+    HostEvent::SettingsUpdated {
+        settings: settings.clone(),
+        current_version: updater::CURRENT_VERSION.to_string(),
+        windows_transparency_enabled: read_windows_transparency_enabled(),
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn read_windows_transparency_enabled() -> bool {
+    use std::ffi::c_void;
+    use std::ptr;
+
+    const HKEY_CURRENT_USER: isize = 0x8000_0001_u32 as i32 as isize;
+    const RRF_RT_REG_DWORD: u32 = 0x0000_0010;
+    const ERROR_SUCCESS: i32 = 0;
+
+    #[link(name = "advapi32")]
+    unsafe extern "system" {
+        fn RegGetValueW(
+            hkey: isize,
+            lp_sub_key: *const u16,
+            lp_value: *const u16,
+            dw_flags: u32,
+            pdw_type: *mut u32,
+            pv_data: *mut c_void,
+            pcb_data: *mut u32,
+        ) -> i32;
+    }
+
+    fn to_wide(value: &str) -> Vec<u16> {
+        value.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    let sub_key = to_wide(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
+    let value_name = to_wide("EnableTransparency");
+    let mut data: u32 = 1;
+    let mut data_size: u32 = std::mem::size_of::<u32>() as u32;
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            sub_key.as_ptr(),
+            value_name.as_ptr(),
+            RRF_RT_REG_DWORD,
+            ptr::null_mut(),
+            (&mut data as *mut u32).cast::<c_void>(),
+            &mut data_size,
+        )
+    };
+    if status == ERROR_SUCCESS {
+        data != 0
+    } else {
+        true
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn read_windows_transparency_enabled() -> bool {
+    true
+}
+
 fn open_default_browser_settings() {
     #[cfg(target_os = "windows")]
     {
@@ -9410,6 +9634,22 @@ fn open_default_browser_settings() {
             .raw_arg("/C start \"\" ms-settings:defaultapps")
             .creation_flags(CREATE_NO_WINDOW)
             .spawn();
+    }
+}
+
+fn open_windows_transparency_settings() {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        if let Err(err) = std::process::Command::new("cmd")
+            .raw_arg("/C start \"\" ms-settings:colors")
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+        {
+            eprintln!("[NavIto] Failed to open Windows transparency settings: {err}");
+        }
     }
 }
 
@@ -9989,7 +10229,7 @@ fn win32_set_resource_sidebar_region(
     let chrome_top = chrome.y;
     let chrome_right = (chrome.x + chrome.width as i32).min(win_w);
     let chrome_bottom = (chrome.y + chrome.height as i32).min(win_h);
-    let sidebar_left = (win_w - sidebar_w_px.max(0)).max(0);
+    let sidebar_right = sidebar_w_px.clamp(0, win_w);
     let sidebar_top = if chrome.width >= size.width {
         chrome_bottom
     } else {
@@ -10013,7 +10253,7 @@ fn win32_set_resource_sidebar_region(
     };
 
     add_rect(chrome_left, chrome_top, chrome_right, chrome_bottom);
-    add_rect(sidebar_left, sidebar_top, win_w, win_h);
+    add_rect(0, sidebar_top, sidebar_right, win_h);
 
     unsafe {
         if SetWindowRgn(child_hwnd.0 as isize, combined, 1) == 0 {

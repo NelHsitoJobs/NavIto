@@ -291,8 +291,13 @@
           </svg>
         </span>
         <span id="update-banner-text" class="update-text"></span>
+        <div id="update-progress-track" class="update-progress-track hidden" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+          <div id="update-progress-fill" class="update-progress-fill"></div>
+        </div>
+        <span id="update-progress-pct" class="update-progress-pct hidden"></span>
       </div>
       <div class="update-actions">
+        <button id="btn-update-releases" class="perm-btn deny hidden" type="button" data-i18n="ui.update_open_releases">GitHub Releases</button>
         <button id="btn-update-later" class="perm-btn deny" type="button" data-i18n="ui.update_later">Later</button>
         <button id="btn-update-now" class="perm-btn update-primary" type="button" data-i18n="ui.update_now">Restart and update</button>
       </div>

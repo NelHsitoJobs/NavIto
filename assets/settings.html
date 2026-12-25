@@ -48,7 +48,7 @@
       </nav>
 
       <div class="nav-footer">
-        <span class="version-pill">NavIto v0.2.1</span>
+        <span id="sidebar-version-pill" class="version-pill">NavIto</span>
       </div>
     </aside>
 
@@ -148,6 +148,10 @@
             </div>
           </div>
           <p class="row-hint" data-i18n="set.backdrop_transparent_hint">Clean transparency without heavy DWM blur — ideal for Wallpaper Engine and animated desktops.</p>
+          <div id="windows-transparency-warning" class="inline-notice hidden" role="status">
+            <span class="inline-notice-text" data-i18n="set.win_transparency_off">Windows transparency effects are disabled, so Frosted Acrylic may appear solid.</span>
+            <button id="btn-open-win-transparency" class="btn secondary small" type="button" data-i18n="set.win_transparency_open">Open Windows Colors</button>
+          </div>
 
           <div class="card-divider"></div>
 
@@ -322,7 +326,7 @@
           <div class="card-head">
             <div class="card-block">
               <h2 data-i18n="set.about_title">About NavIto &amp; Updates</h2>
-              <p class="card-sub"><span data-i18n="set.installed_ver">Installed version:</span> <strong id="about-version">v0.2.1</strong></p>
+              <p class="card-sub"><span data-i18n="set.installed_ver">Installed version:</span> <strong id="about-version">—</strong></p>
             </div>
             <button id="btn-check-updates" class="btn primary" type="button" data-i18n="set.check_updates">Check for updates</button>
           </div>

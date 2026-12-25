@@ -197,6 +197,10 @@ pub enum AppEvent {
         release_notes: Option<String>,
         error: Option<String>,
         staged_path: Option<std::path::PathBuf>,
+        downloaded_bytes: Option<u64>,
+        total_bytes: Option<u64>,
+        percent: Option<u8>,
+        log_path: Option<String>,
     },
     AutoHibernateTick,
     PopupCreated {
@@ -874,10 +878,15 @@ pub enum UiCommand {
         startup_mode: String,
     },
     OpenDefaultBrowserSettings,
+    OpenWindowsTransparencySettings,
 }
 
 fn default_true() -> bool {
     true
+}
+
+fn default_current_version() -> String {
+    env!("CARGO_PKG_VERSION").to_string()
 }
 
 fn default_history_limit() -> usize {
@@ -979,6 +988,10 @@ pub enum HostEvent {
     },
     SettingsUpdated {
         settings: BrowserSettings,
+        #[serde(default = "default_current_version")]
+        current_version: String,
+        #[serde(default = "default_true")]
+        windows_transparency_enabled: bool,
     },
     HistoryList {
         items: Vec<HistoryEntry>,
@@ -1089,6 +1102,14 @@ pub enum HostEvent {
         latest_version: Option<String>,
         release_notes: Option<String>,
         error: Option<String>,
+        #[serde(default)]
+        downloaded_bytes: Option<u64>,
+        #[serde(default)]
+        total_bytes: Option<u64>,
+        #[serde(default)]
+        percent: Option<u8>,
+        #[serde(default)]
+        log_path: Option<String>,
     },
     SessionRestoreAvailable {
         tab_count: usize,
@@ -1522,6 +1543,10 @@ mod tests {
                 UiCommand::OpenDefaultBrowserSettings,
                 "OpenDefaultBrowserSettings",
             ),
+            (
+                UiCommand::OpenWindowsTransparencySettings,
+                "OpenWindowsTransparencySettings",
+            ),
         ];
 
         for (cmd, tag) in commands {
@@ -1741,6 +1766,8 @@ mod tests {
             (
                 HostEvent::SettingsUpdated {
                     settings: BrowserSettings::default(),
+                    current_version: env!("CARGO_PKG_VERSION").to_string(),
+                    windows_transparency_enabled: true,
                 },
                 "SettingsUpdated",
             ),
@@ -1935,11 +1962,15 @@ mod tests {
             ),
             (
                 HostEvent::UpdateStatus {
-                    state: "ready".to_string(),
-                    current_version: "0.1.4".to_string(),
-                    latest_version: Some("v0.1.5".to_string()),
+                    state: "downloading".to_string(),
+                    current_version: "0.2.3".to_string(),
+                    latest_version: Some("v0.2.4".to_string()),
                     release_notes: Some("Notas".to_string()),
                     error: None,
+                    downloaded_bytes: Some(512),
+                    total_bytes: Some(1024),
+                    percent: Some(50),
+                    log_path: Some("C:\\Users\\test\\.navito\\updater.log".to_string()),
                 },
                 "UpdateStatus",
             ),

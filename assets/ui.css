@@ -1210,9 +1210,9 @@ body.layout-compact.with-bookmarks .chrome-shell {
 
 .resource-overlay {
   position: fixed;
-  inset: auto 0 0 auto;
+  inset: auto auto 0 0;
   top: var(--resource-top, 78px);
-  right: 0;
+  left: 0;
   bottom: 0;
   width: min(360px, 100vw);
   z-index: 60;
@@ -1221,7 +1221,7 @@ body.layout-compact.with-bookmarks .chrome-shell {
   background: var(--popover-bg);
   backdrop-filter: blur(var(--glass-blur)) saturate(150%);
   -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(150%);
-  border-left: var(--border-glass);
+  border-right: var(--border-glass);
   border-bottom: none;
   box-shadow: var(--shadow-popover);
   overflow: hidden;
@@ -1621,6 +1621,67 @@ body.eco-mode *::after {
 
 .update-overlay.error .update-text {
   color: var(--status-danger-text);
+}
+
+.update-overlay.busy {
+  background:
+    radial-gradient(circle at 0% 0%, var(--accent-soft), transparent 55%),
+    var(--bg-surface);
+  border-top-color: var(--accent-glow);
+}
+
+.update-overlay.busy .update-icon {
+  color: var(--accent);
+}
+
+.update-progress-track {
+  position: relative;
+  width: 140px;
+  height: 6px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-track);
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.update-progress-fill {
+  height: 100%;
+  width: 0%;
+  border-radius: var(--radius-pill);
+  background: var(--accent);
+  transition: width var(--transition-fast);
+}
+
+.update-progress-fill.indeterminate {
+  width: 38%;
+  position: absolute;
+  top: 0;
+  left: 0;
+  animation: update-indeterminate 1.15s ease-in-out infinite;
+}
+
+@keyframes update-indeterminate {
+  0% {
+    transform: translateX(-110%);
+  }
+  100% {
+    transform: translateX(370%);
+  }
+}
+
+.update-progress-pct {
+  font-size: 11px;
+  font-weight: 600;
+  font-family: var(--font-mono);
+  color: var(--text-secondary);
+  min-width: 34px;
+  text-align: right;
+  flex-shrink: 0;
+}
+
+.perm-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
 }
 
 .permission-actions,

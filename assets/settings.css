@@ -222,6 +222,25 @@ body.solid-mode .card {
   flex-wrap: wrap;
 }
 
+.inline-notice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  background: var(--status-warning-soft);
+  border: 1px solid var(--status-warning-border);
+}
+
+.inline-notice-text {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--status-warning-text);
+  flex: 1 1 220px;
+}
+
 /* --- Segmented Language Switcher --- */
 
 .segmented-control {

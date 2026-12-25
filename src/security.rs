@@ -297,6 +297,7 @@ pub fn is_privileged_command(command: &UiCommand) -> bool {
             | UiCommand::DismissSessionRestore
             | UiCommand::CompleteOnboarding { .. }
             | UiCommand::OpenDefaultBrowserSettings
+            | UiCommand::OpenWindowsTransparencySettings
     )
 }
 
@@ -792,6 +793,27 @@ mod tests {
         let cmd = UiCommand::SetBackdropMode {
             mode: crate::ipc::BackdropMode::PureTransparent,
         };
+        assert!(is_privileged_command(&cmd));
+        assert!(is_command_allowed_from_origin(
+            WebViewSource::ChromeUi,
+            None,
+            &cmd
+        ));
+        assert!(is_command_allowed_from_origin(
+            WebViewSource::Tab(1),
+            Some("app://settings"),
+            &cmd
+        ));
+        assert!(!is_command_allowed_from_origin(
+            WebViewSource::Tab(2),
+            Some("https://example.com"),
+            &cmd
+        ));
+    }
+
+    #[test]
+    fn restricts_open_windows_transparency_settings_to_privileged_origins() {
+        let cmd = UiCommand::OpenWindowsTransparencySettings;
         assert!(is_privileged_command(&cmd));
         assert!(is_command_allowed_from_origin(
             WebViewSource::ChromeUi,
