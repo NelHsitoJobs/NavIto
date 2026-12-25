@@ -2341,48 +2341,83 @@ body.layout-compact .chrome-shell {
 body.layout-compact .chrome-shell {
   flex-direction: row;
   align-items: center;
-  padding: 0 108px 0 8px;
+  padding: 0 6px 0 8px;
   gap: 6px;
 }
 
-body.layout-compact .tab-bar {
-  height: 44px;
-  padding: 0;
-  align-items: center;
-  flex: 0 1 42%;
-  min-width: 0;
+body.layout-compact .tab-bar,
+body.layout-compact .toolbar {
+  display: contents;
+}
+
+body.layout-compact .navito-brand-dot {
+  display: none;
+}
+
+body.layout-compact .nav-controls {
+  order: 1;
+  flex: 0 0 auto;
+}
+
+body.layout-compact .omnibox-wrap {
+  order: 2;
+  flex: 0 1 300px;
+  min-width: 180px;
+}
+
+body.layout-compact .omnibox-form {
+  height: 28px;
 }
 
 body.layout-compact .tabs {
-  flex: 1 1 0;
-  max-width: 100%;
+  order: 3;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: none;
+  overflow-x: auto;
+  overflow-y: hidden;
+  align-items: center;
 }
 
 body.layout-compact .tab {
-  flex: 1 1 0;
+  flex: 0 1 180px;
   min-width: var(--tab-min-w);
   max-width: 180px;
   height: 28px;
 }
 
+body.layout-compact .new-tab-btn {
+  order: 4;
+  flex: 0 0 auto;
+}
+
 body.layout-compact .drag-spacer {
-  display: none;
+  order: 5;
+  display: block;
+  flex: 1 1 0;
+  min-width: 8px;
+  height: 44px;
+}
+
+body.layout-compact .incognito-badge,
+body.layout-compact .mcp-pill,
+body.layout-compact .update-pill {
+  order: 6;
+  flex: 0 0 auto;
+}
+
+body.layout-compact .right-controls {
+  order: 7;
+  flex: 0 0 auto;
 }
 
 body.layout-compact .window-controls {
-  position: fixed;
-  top: 0;
-  right: 0;
+  order: 8;
+  position: static;
+  flex: 0 0 auto;
   height: 44px;
-  padding-right: 6px;
-  margin-left: 0;
-}
-
-body.layout-compact .toolbar {
-  flex: 1 1 0;
-  min-width: 0;
-  height: 44px;
-  padding: 0;
+  padding: 0 2px 0 6px;
+  margin-left: 2px;
 }
 
 body.layout-compact .update-overlay,
@@ -2401,21 +2436,28 @@ body.layout-sidebar .chrome-shell {
 body.layout-sidebar .chrome-shell {
   display: flex;
   flex-direction: column;
+  justify-content: flex-start;
   padding: 8px;
   gap: 8px;
   border-bottom: none;
   border-right: var(--border-subtle);
 }
 
+body.layout-sidebar .navito-brand-dot {
+  display: none;
+}
+
 body.layout-sidebar .tab-bar {
-  order: 3;
-  flex: 1;
+  order: 2;
+  flex: 1 1 0;
   min-height: 0;
   height: auto;
-  padding: 0;
+  padding: 0 0 50px 0;
   flex-direction: column;
   align-items: stretch;
-  gap: 6px;
+  justify-content: flex-start;
+  overflow: hidden;
+  gap: 4px;
 }
 
 body.layout-sidebar .window-controls {
@@ -2434,6 +2476,8 @@ body.layout-sidebar .window-controls {
 
 body.layout-sidebar .toolbar {
   order: 1;
+  flex: 0 0 auto;
+  min-height: 0;
   margin-top: 32px;
   height: auto;
   padding: 0;
@@ -2460,10 +2504,12 @@ body.layout-sidebar .kbd-trigger {
 }
 
 body.layout-sidebar .tabs {
-  flex: 1;
+  flex: 0 1 auto;
+  min-height: 0;
   max-width: 100%;
   flex-direction: column;
   align-items: stretch;
+  justify-content: flex-start;
   overflow-y: auto;
   overflow-x: hidden;
   gap: 4px;
@@ -2477,20 +2523,43 @@ body.layout-sidebar .tab {
   height: 32px;
 }
 
+body.layout-sidebar .new-tab-btn {
+  flex: 0 0 auto;
+  width: 100%;
+  height: 30px;
+  border-radius: 9px;
+  justify-content: center;
+  border: 1px dashed rgba(255, 255, 255, 0.12);
+}
+
+body.layout-sidebar .new-tab-btn:hover:not(:disabled) {
+  border-color: rgba(255, 255, 255, 0.22);
+}
+
 body.layout-sidebar .drag-spacer {
-  min-height: 20px;
+  flex: 1 1 0;
+  min-height: 12px;
   height: auto;
+  width: 100%;
 }
 
 body.layout-sidebar .right-controls {
-  order: 4;
   position: fixed;
-  bottom: 10px;
+  bottom: 8px;
   left: 8px;
   right: 8px;
-  justify-content: space-around;
-  padding-top: 8px;
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  place-items: center;
+  gap: 2px;
+  padding: 8px 2px 2px;
   border-top: var(--border-subtle);
+  margin-top: auto;
+}
+
+body.layout-sidebar .right-controls .icon-btn {
+  width: 30px;
+  height: 30px;
 }
 
 body.layout-sidebar.sidebar-collapsed .omnibox-wrap,
@@ -2501,14 +2570,29 @@ body.layout-sidebar.sidebar-collapsed .window-controls {
   display: none;
 }
 
+body.layout-sidebar.sidebar-collapsed .tab-bar {
+  padding-bottom: 216px;
+}
+
 body.layout-sidebar.sidebar-collapsed .tab {
   justify-content: center;
   padding: 0;
 }
 
+body.layout-sidebar.sidebar-collapsed .new-tab-btn {
+  width: 32px;
+  height: 30px;
+  align-self: center;
+}
+
 body.layout-sidebar.sidebar-collapsed .right-controls {
+  display: flex;
   flex-direction: column;
+  align-items: center;
   gap: 4px;
+  left: 0;
+  right: 0;
+  padding: 8px 0 2px;
 }
 
 body.layout-sidebar .tab.drop-before::before,
