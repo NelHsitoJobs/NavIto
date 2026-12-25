@@ -45,6 +45,14 @@
           </svg>
           <span data-i18n="set.nav_security">Security</span>
         </button>
+        <button class="nav-item" type="button" data-section="updates">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+            <path d="M21 4v5h-5" />
+            <path d="M12 8v5l3 2" />
+          </svg>
+          <span data-i18n="set.nav_updates">Updates</span>
+        </button>
       </nav>
 
       <div class="nav-footer">
@@ -321,18 +329,34 @@
             <button id="btn-pick-file-manager" class="btn primary" type="button" data-i18n="set.pick_exe">Choose .exe...</button>
           </div>
         </div>
+      </section>
+
+      <section id="sec-updates" class="panel-section hidden">
+        <header class="section-header">
+          <h1 data-i18n="set.h_updates">Updates</h1>
+          <p data-i18n="set.p_updates">Check for new releases, view release notes, and manage automatic updates.</p>
+        </header>
 
         <div class="card">
           <div class="card-head">
             <div class="card-block">
               <h2 data-i18n="set.about_title">About NavIto &amp; Updates</h2>
               <p class="card-sub"><span data-i18n="set.installed_ver">Installed version:</span> <strong id="about-version">—</strong></p>
+              <p id="latest-version" class="card-sub latest-version-label hidden"></p>
             </div>
             <button id="btn-check-updates" class="btn primary" type="button" data-i18n="set.check_updates">Check for updates</button>
           </div>
           <div class="card-divider"></div>
           <div id="update-status-text" class="empty-note" data-i18n="set.up_to_date">NavIto is up to date</div>
-          <div class="card-divider"></div>
+          <div id="update-progress-row" class="update-progress-row hidden">
+            <div id="update-progress-track" class="update-progress-track">
+              <div id="update-progress-fill" class="update-progress-fill"></div>
+            </div>
+            <span id="update-progress-pct" class="update-progress-pct"></span>
+          </div>
+        </div>
+
+        <div class="card">
           <label class="switch-row">
             <div class="switch-info">
               <span class="row-label" data-i18n="set.auto_updates">Check for updates automatically</span>
@@ -341,6 +365,14 @@
             <input id="auto-check-updates" type="checkbox" checked />
             <span class="switch-track"><span class="switch-thumb"></span></span>
           </label>
+        </div>
+
+        <div id="update-notes-card" class="card hidden">
+          <div class="card-block">
+            <h2 data-i18n="set.release_notes_title">Release notes</h2>
+          </div>
+          <div class="card-divider"></div>
+          <div id="update-notes-body" class="update-notes-body"></div>
         </div>
       </section>
 

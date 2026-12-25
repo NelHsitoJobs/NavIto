@@ -66,7 +66,6 @@ pub enum AppEvent {
         focus: bool,
     },
     FullscreenChanged {
-        tab_id: TabId,
         fullscreen: bool,
     },
     DownloadStarted {

@@ -924,6 +924,111 @@ fn run_update_check(proxy: &EventLoopProxy<AppEvent>, auto_download: bool) {
     );
 }
 
+type StagedCandidate = (Option<(u64, u64, u64)>, u8, SystemTime, PathBuf);
+
+// --- Limpieza de artefactos obsoletos ---
+
+const STALE_UPDATE_MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
+
+fn is_ignorable_cleanup_error(err: &io::Error) -> bool {
+    matches!(
+        err.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied
+    )
+}
+
+fn cleanup_stale_update_artifacts_in(
+    exe_path: Option<&Path>,
+    updates_dir: Option<&Path>,
+    current_version: &str,
+    max_age: Duration,
+    now: SystemTime,
+) -> usize {
+    let mut removed = 0usize;
+
+    if let Some(parent) = exe_path.and_then(Path::parent) {
+        for old_name in [OLD_BINARY_NAME_WIN, OLD_BINARY_NAME_UNIX] {
+            let old_path = parent.join(old_name);
+            match fs::remove_file(&old_path) {
+                Ok(()) => removed += 1,
+                Err(err) if is_ignorable_cleanup_error(&err) => {}
+                Err(err) => {
+                    eprintln!(
+                        "[NavIto updater] Failed to remove old binary {}: {err}",
+                        old_path.display()
+                    );
+                }
+            }
+        }
+    }
+
+    let current_ver = parse_semver(current_version);
+    if let Some(dir) = updates_dir
+        && let Ok(entries) = fs::read_dir(dir)
+    {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.eq_ignore_ascii_case(UPDATER_LOG_FILE) {
+                continue;
+            }
+            let path = entry.path();
+            let entry_ver = parse_semver(&name);
+            let is_older = match (entry_ver, current_ver) {
+                (Some(e_ver), Some(c_ver)) => e_ver < c_ver,
+                _ => false,
+            };
+            let is_expired = entry
+                .metadata()
+                .ok()
+                .and_then(|meta| meta.modified().ok())
+                .and_then(|modified| now.duration_since(modified).ok())
+                .map(|age| age > max_age)
+                .unwrap_or(false);
+
+            if !is_older && !is_expired {
+                continue;
+            }
+
+            let res = if path.is_dir() {
+                fs::remove_dir_all(&path)
+            } else {
+                fs::remove_file(&path)
+            };
+            match res {
+                Ok(()) => removed += 1,
+                Err(err) if is_ignorable_cleanup_error(&err) => {}
+                Err(err) => {
+                    eprintln!(
+                        "[NavIto updater] Failed to remove stale artifact {}: {err}",
+                        path.display()
+                    );
+                }
+            }
+        }
+    }
+
+    removed
+}
+
+pub fn cleanup_stale_update_artifacts() {
+    let exe_path = std::env::current_exe().ok();
+    let updates_dir = navito_root()
+        .map(|root| root.join("updates"))
+        .or_else(|| Some(std::env::temp_dir().join("navito_updates")));
+    let removed = cleanup_stale_update_artifacts_in(
+        exe_path.as_deref(),
+        updates_dir.as_deref(),
+        CURRENT_VERSION,
+        STALE_UPDATE_MAX_AGE,
+        SystemTime::now(),
+    );
+    if removed > 0 {
+        log_line(&format!(
+            "Cleaned up {removed} stale update artifact(s) on startup"
+        ));
+    }
+}
+
 // --- Aplicación de actualización y reinicio ---
 
 pub fn find_staged_update() -> Option<PathBuf> {
@@ -934,8 +1039,7 @@ pub fn find_staged_update() -> Option<PathBuf> {
     roots.push(std::env::temp_dir().join("navito_updates"));
 
     let in_program_files = is_current_exe_in_program_files();
-    let mut candidates: Vec<(Option<(u64, u64, u64)>, u8, std::time::SystemTime, PathBuf)> =
-        Vec::new();
+    let mut candidates: Vec<StagedCandidate> = Vec::new();
     for root in roots {
         collect_staged_candidates_for_install(&root, &mut candidates, 0, in_program_files);
     }
@@ -949,7 +1053,7 @@ pub fn find_staged_update() -> Option<PathBuf> {
 
 fn collect_staged_candidates_for_install(
     dir: &Path,
-    out: &mut Vec<(Option<(u64, u64, u64)>, u8, std::time::SystemTime, PathBuf)>,
+    out: &mut Vec<StagedCandidate>,
     depth: u8,
     is_program_files: bool,
 ) {
@@ -1559,5 +1663,66 @@ bad_line_ignored
             normalize_windows_absolute_path(Path::new(r"\\?\C:\Users\alice\NavIto\update.msi"))
                 .unwrap();
         assert!(!normalized.to_string_lossy().starts_with(r"\\?\"));
+    }
+
+    #[test]
+    fn cleans_up_stale_update_artifacts_safely() {
+        let base = std::env::temp_dir().join(format!(
+            "navito_cleanup_test_{}_{}",
+            std::process::id(),
+            unix_seconds()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        let exe_dir = base.join("bin");
+        let updates_dir = base.join("updates");
+        fs::create_dir_all(&exe_dir).unwrap();
+        fs::create_dir_all(updates_dir.join("0.2.2")).unwrap();
+        fs::create_dir_all(updates_dir.join("0.2.5")).unwrap();
+
+        let fake_exe = exe_dir.join("navito.exe");
+        let old_exe = exe_dir.join(OLD_BINARY_NAME_WIN);
+        let old_ver_file = updates_dir.join("0.2.2").join("navito.zip");
+        let newer_ver_file = updates_dir.join("0.2.5").join("navito.zip");
+        let expired_dir = updates_dir.join("0.2.6");
+        fs::create_dir_all(&expired_dir).unwrap();
+        let expired_file = expired_dir.join("old_stage.zip");
+        let log_file = updates_dir.join(UPDATER_LOG_FILE);
+
+        fs::write(&fake_exe, b"exe").unwrap();
+        fs::write(&old_exe, b"old").unwrap();
+        fs::write(&old_ver_file, b"oldzip").unwrap();
+        fs::write(&newer_ver_file, b"newzip").unwrap();
+        fs::write(&expired_file, b"expired").unwrap();
+        fs::write(&log_file, b"log").unwrap();
+
+        let recent_now = SystemTime::now();
+        let removed_recent = cleanup_stale_update_artifacts_in(
+            Some(&fake_exe),
+            Some(&updates_dir),
+            "0.2.4",
+            Duration::from_secs(24 * 60 * 60),
+            recent_now,
+        );
+        assert_eq!(removed_recent, 2);
+        assert!(!old_exe.exists());
+        assert!(!updates_dir.join("0.2.2").exists());
+        assert!(updates_dir.join("0.2.5").exists());
+        assert!(expired_dir.exists());
+        assert!(log_file.exists());
+
+        let future_now = recent_now + Duration::from_secs(25 * 60 * 60);
+        let removed_expired = cleanup_stale_update_artifacts_in(
+            Some(&fake_exe),
+            Some(&updates_dir),
+            "0.2.4",
+            Duration::from_secs(24 * 60 * 60),
+            future_now,
+        );
+        assert_eq!(removed_expired, 2);
+        assert!(!updates_dir.join("0.2.5").exists());
+        assert!(!expired_dir.exists());
+        assert!(log_file.exists());
+
+        let _ = fs::remove_dir_all(&base);
     }
 }

@@ -130,6 +130,7 @@ body[data-backdrop="transparent"] .dock-overlay,
 body[data-backdrop="transparent"] .permission-overlay,
 body[data-backdrop="transparent"] .session-restore-overlay,
 body[data-backdrop="transparent"] .update-overlay,
+body[data-backdrop="transparent"] .update-notes-panel,
 body[data-backdrop="transparent"] .resource-overlay,
 body[data-backdrop="transparent"] .close-confirm-overlay,
 body[data-backdrop="transparent"] .tab-context-menu,
@@ -785,7 +786,8 @@ body[data-backdrop="solid"] .permission-overlay {
 body[data-backdrop="acrylic"] .more-menu,
 body[data-backdrop="acrylic"] .tiling-overlay,
 body[data-backdrop="acrylic"] .chrome-toast,
-body[data-backdrop="acrylic"] .permission-overlay {
+body[data-backdrop="acrylic"] .permission-overlay,
+body[data-backdrop="acrylic"] .update-notes-panel {
   background: var(--popover-bg);
 }
 
@@ -1799,6 +1801,69 @@ body.eco-mode *::after {
   color: var(--accent);
 }
 
+.update-notes-panel {
+  position: fixed;
+  top: calc(var(--overlay-top, 78px) + 6px);
+  right: 12px;
+  width: min(380px, calc(100vw - 24px));
+  max-height: 220px;
+  overflow-y: auto;
+  z-index: 66;
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-md);
+  border: var(--border-glass);
+  background: var(--popover-bg);
+  box-shadow: var(--shadow-popover);
+  backdrop-filter: blur(var(--glass-blur)) saturate(150%);
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(150%);
+  color: var(--text-primary);
+  font-size: 12px;
+  line-height: 1.45;
+  -webkit-app-region: no-drag;
+  pointer-events: auto;
+  user-select: text;
+}
+
+.update-notes-heading {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+  margin: var(--space-2) 0 var(--space-1);
+}
+
+.update-notes-heading:first-child {
+  margin-top: 0;
+}
+
+.update-notes-list {
+  margin: var(--space-1) 0 var(--space-2);
+  padding-left: var(--space-4);
+  color: var(--text-secondary);
+}
+
+.update-notes-list li {
+  margin-bottom: var(--space-1);
+  word-break: break-word;
+}
+
+.update-notes-list li:last-child {
+  margin-bottom: 0;
+}
+
+.update-notes-para {
+  margin: var(--space-1) 0;
+  color: var(--text-secondary);
+  word-break: break-word;
+}
+
+.update-notes-para:first-child {
+  margin-top: 0;
+}
+
+.update-notes-para:last-child {
+  margin-bottom: 0;
+}
+
 .update-progress-track {
   position: relative;
   width: 140px;
@@ -1999,6 +2064,8 @@ body.solid-mode .dock-overlay,
 body.solid-mode .permission-overlay,
 body.solid-mode .session-restore-overlay,
 body.solid-mode .update-overlay,
+body.solid-mode .update-notes-panel,
+body[data-backdrop="solid"] .update-notes-panel,
 body.solid-mode .resource-overlay,
 body.solid-mode .close-confirm-overlay,
 body.solid-mode .tab-context-menu {
@@ -2006,7 +2073,9 @@ body.solid-mode .tab-context-menu {
 }
 
 .chrome-shell.opacity-solid ~ .resource-overlay,
-body.solid-mode .resource-overlay {
+body.solid-mode .resource-overlay,
+body.solid-mode .update-notes-panel,
+body[data-backdrop="solid"] .update-notes-panel {
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
 }

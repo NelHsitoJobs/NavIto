@@ -111,6 +111,7 @@ pub enum ShortcutAction {
     CopyCleanUrl,
 }
 
+#[cfg(test)]
 pub fn resolve_shortcut(ctrl_or_cmd: bool, key: &str) -> Option<ShortcutAction> {
     if key.eq_ignore_ascii_case("Escape") {
         return Some(ShortcutAction::ExitFullscreen);

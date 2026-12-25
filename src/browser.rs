@@ -487,6 +487,7 @@ impl BrowserApp {
         app.sync_mcp_server();
         app.broadcast_tabs();
         app.schedule_suspend_for_hidden_tabs();
+        std::thread::spawn(updater::cleanup_stale_update_artifacts);
         if app.settings.get().auto_check_updates {
             updater::spawn_delayed_update_check(
                 app.proxy.clone(),
@@ -2205,7 +2206,7 @@ impl BrowserApp {
                 }
                 FlowAction::Continue
             }
-            AppEvent::FullscreenChanged { fullscreen, .. } => {
+            AppEvent::FullscreenChanged { fullscreen } => {
                 self.set_video_fullscreen(fullscreen);
                 FlowAction::Continue
             }
@@ -4814,6 +4815,13 @@ impl BrowserApp {
         }
         for detached in self.detached_windows.values() {
             send_event_to_webview(&detached.chrome_ui, event);
+            for tab in detached.tabs.all_tabs() {
+                if is_settings_url(&tab.url)
+                    && let Some(wv) = tab.webview.as_ref()
+                {
+                    let _ = wv.evaluate_script(&script);
+                }
+            }
         }
     }
 
@@ -9735,16 +9743,19 @@ unsafe fn set_win32_accent_policy(
 
     #[link(name = "kernel32")]
     unsafe extern "system" {
-        fn GetModuleHandleA(module_name: *const u8) -> isize;
-        fn GetProcAddress(module: isize, proc_name: *const u8) -> *const std::ffi::c_void;
+        fn GetModuleHandleA(module_name: *const std::ffi::c_char) -> isize;
+        fn GetProcAddress(
+            module: isize,
+            proc_name: *const std::ffi::c_char,
+        ) -> *const std::ffi::c_void;
     }
 
-    let user32 = unsafe { GetModuleHandleA(b"user32.dll\0".as_ptr()) };
+    let user32 = unsafe { GetModuleHandleA(c"user32.dll".as_ptr()) };
     if user32 == 0 {
         eprintln!("[NavIto] DWM user32.dll handle unavailable for accent policy");
         return false;
     }
-    let proc = unsafe { GetProcAddress(user32, b"SetWindowCompositionAttribute\0".as_ptr()) };
+    let proc = unsafe { GetProcAddress(user32, c"SetWindowCompositionAttribute".as_ptr()) };
     if proc.is_null() {
         eprintln!("[NavIto] DWM SetWindowCompositionAttribute unavailable");
         return false;
@@ -11185,7 +11196,6 @@ fn attach_tab_media_and_fullscreen(
                     let mut is_fs = BOOL::default();
                     if view.ContainsFullScreenElement(&mut is_fs).is_ok() {
                         let _ = fs_proxy.send_event(AppEvent::FullscreenChanged {
-                            tab_id,
                             fullscreen: is_fs.as_bool(),
                         });
                     }

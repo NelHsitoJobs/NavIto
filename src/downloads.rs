@@ -59,6 +59,7 @@ impl DownloadManager {
         self.next_id
     }
 
+    #[cfg(test)]
     pub fn allocate_id(&mut self) -> DownloadId {
         let id = self.next_id;
         self.next_id += 1;

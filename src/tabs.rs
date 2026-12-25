@@ -3,6 +3,7 @@
 use std::collections::{HashMap, VecDeque};
 
 use serde::{Deserialize, Serialize};
+#[cfg(test)]
 use wry::dpi::{PhysicalPosition, PhysicalSize};
 use wry::{Rect, WebView};
 
@@ -48,19 +49,6 @@ pub struct TileRect {
     pub y: f64,
     pub width: f64,
     pub height: f64,
-}
-
-impl TileRect {
-    pub fn to_wry_rect(self) -> Rect {
-        Rect {
-            position: PhysicalPosition::new(self.x.round() as i32, self.y.round() as i32).into(),
-            size: PhysicalSize::new(
-                self.width.max(0.0).round() as u32,
-                self.height.max(0.0).round() as u32,
-            )
-            .into(),
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -351,19 +339,6 @@ impl TileNode {
         }
         swap_inner(self, a, b);
         true
-    }
-
-    pub fn replace_leaf(&mut self, target: TabId, replacement: TabId) -> bool {
-        match self {
-            Self::Leaf { tab_id } if *tab_id == target => {
-                *tab_id = replacement;
-                true
-            }
-            Self::Leaf { .. } => false,
-            Self::Split { first, second, .. } => {
-                first.replace_leaf(target, replacement) || second.replace_leaf(target, replacement)
-            }
-        }
     }
 
     fn remove_leaf_inner(self, target: TabId) -> (Option<Self>, Option<SplitDir>) {

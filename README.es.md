@@ -11,7 +11,7 @@
   </p>
 
   <p>
-    <img src="https://img.shields.io/badge/Estado-Alfa%20%28v0.2.3%29-yellow" alt="Estado: Alfa" />
+    <img src="https://img.shields.io/badge/Estado-Alfa%20%28v0.2.4%29-yellow" alt="Estado: Alfa" />
     <img src="https://img.shields.io/badge/Rust-2024%20Edition-orange?logo=rust" alt="Rust" />
     <img src="https://img.shields.io/badge/Plataforma-Windows%2011%20%7C%20Linux-blue" alt="Plataforma" />
     <img src="https://img.shields.io/badge/Licencia-MIT-green" alt="Licencia" />
@@ -29,7 +29,7 @@
 
 ## Estado del Proyecto
 
-> **Alfa Temprana (`v0.2.3`) — En Desarrollo y Pruebas Activas**
+> **Alfa Temprana (`v0.2.4`) — En Desarrollo y Pruebas Activas**
 >
 > NavIto es un navegador experimental en etapa temprana que todavía se encuentra en fase de pruebas. Las funciones principales compilan y pasan las pruebas unitarias automatizadas, con pruebas principales realizadas en **Windows 11**. Varios flujos —como casos borde del mosaico multimonitor, aceleración por hardware, carga de extensiones `.crx` y el soporte en **Linux (WebKitGTK)**— aún no han sido probados de forma exhaustiva. Es esperable encontrar fallos menores o cambios importantes mientras continúa el desarrollo.
 

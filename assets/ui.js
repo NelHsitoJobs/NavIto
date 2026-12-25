@@ -134,6 +134,7 @@ let lastResourceEvent = null;
 let lastDangerousDownloadName = "";
 let lastUpdateEvent = null;
 let lastSplitRoot = null;
+let updateNotesPanel = null;
 
 const RELOAD_ICON_SVG = `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>`;
 const STOP_ICON_SVG = `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>`;
@@ -211,7 +212,7 @@ function syncOverlayTopOffset() {
 }
 
 function syncChromeOverlayRects() {
-  const candidates = [moreMenu, tilingOverlay, permissionOverlay, chromeToast];
+  const candidates = [moreMenu, tilingOverlay, permissionOverlay, chromeToast, updateNotesPanel];
   const anyVisible = candidates.some((el) => el && !el.classList.contains("hidden"));
   document.documentElement.classList.toggle("overlay-open", anyVisible);
   document.body.classList.toggle("overlay-open", anyVisible);
@@ -2088,6 +2089,66 @@ function setUpdateProgress(mode, percent) {
   }
 }
 
+function ensureUpdateNotesPanel() {
+  if (updateNotesPanel) {
+    return updateNotesPanel;
+  }
+  const panel = document.createElement("div");
+  panel.id = "update-notes-panel";
+  panel.className = "update-notes-panel hidden";
+  panel.setAttribute("role", "region");
+  panel.setAttribute("aria-label", tr("ui.update_pill"));
+  document.body.appendChild(panel);
+  updateNotesPanel = panel;
+  return panel;
+}
+
+function hideUpdateNotesPanel() {
+  if (updateNotesPanel) {
+    updateNotesPanel.classList.add("hidden");
+  }
+}
+
+function renderReleaseNotesSafe(rawText) {
+  const fragment = document.createDocumentFragment();
+  const lines = String(rawText || "").replace(/\r\n?/g, "\n").split("\n");
+  let listEl = null;
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) {
+      listEl = null;
+      continue;
+    }
+    if (line.startsWith("## ") || line.startsWith("### ")) {
+      listEl = null;
+      const heading = document.createElement("h4");
+      heading.className = "update-notes-heading";
+      heading.textContent = line.replace(/^#{2,3}\s+/, "").trim();
+      fragment.appendChild(heading);
+      continue;
+    }
+    if (line.startsWith("- ") || line.startsWith("* ")) {
+      if (!listEl) {
+        listEl = document.createElement("ul");
+        listEl.className = "update-notes-list";
+        fragment.appendChild(listEl);
+      }
+      const item = document.createElement("li");
+      item.textContent = line.slice(2).trim();
+      listEl.appendChild(item);
+      continue;
+    }
+    listEl = null;
+    const para = document.createElement("p");
+    para.className = "update-notes-para";
+    para.textContent = line;
+    fragment.appendChild(para);
+  }
+
+  return fragment;
+}
+
 function renderUpdateOverlay(event) {
   const state = event.state || "idle";
   const ready = state === "ready";
@@ -2113,6 +2174,7 @@ function renderUpdateOverlay(event) {
       ? tr("ui.update_downloading", { ver: verLabel })
       : tr("ui.update_downloading_generic");
     updateOverlay.classList.remove("hidden");
+    hideUpdateNotesPanel();
   } else if (state === "verifying") {
     updateOverlay.classList.remove("error");
     updateOverlay.classList.add("busy");
@@ -2123,6 +2185,7 @@ function renderUpdateOverlay(event) {
     setUpdateProgress("indeterminate", 0);
     updateBannerText.textContent = tr("ui.update_verifying");
     updateOverlay.classList.remove("hidden");
+    hideUpdateNotesPanel();
   } else if (state === "applying") {
     updateOverlay.classList.remove("error");
     updateOverlay.classList.add("busy");
@@ -2133,6 +2196,7 @@ function renderUpdateOverlay(event) {
     setUpdateProgress("indeterminate", 0);
     updateBannerText.textContent = tr("ui.update_applying");
     updateOverlay.classList.remove("hidden");
+    hideUpdateNotesPanel();
   } else if (ready) {
     updateOverlay.classList.remove("error", "busy");
     setUpdateProgress("hidden", 0);
@@ -2142,15 +2206,28 @@ function renderUpdateOverlay(event) {
     btnUpdateLater.classList.remove("hidden");
     btnUpdateLater.textContent = tr("ui.update_later");
     const rawVer = event.latest_version ? String(event.latest_version).trim() : "";
-    updateOverlay.dataset.version = rawVer || "latest";
+    const verKey = rawVer || "latest";
+    updateOverlay.dataset.version = verKey;
     btnUpdatePill.title = verLabel
       ? tr("ui.update_pill_title") + " (" + verLabel + ")"
       : tr("ui.update_pill_title");
-    if (dismissedUpdateVersion !== (rawVer || "latest")) {
+    const rawNotes = typeof event.release_notes === "string" ? event.release_notes.trim() : "";
+    if (dismissedUpdateVersion !== verKey) {
       updateBannerText.textContent = verLabel
         ? tr("ui.update_ready_ver", { ver: verLabel })
         : tr("ui.update_ready");
       updateOverlay.classList.remove("hidden");
+      if (rawNotes) {
+        const panel = ensureUpdateNotesPanel();
+        panel.setAttribute("aria-label", verLabel ? tr("ui.update_pill") + " " + verLabel : tr("ui.update_pill"));
+        panel.textContent = "";
+        panel.appendChild(renderReleaseNotesSafe(rawNotes));
+        panel.classList.remove("hidden");
+      } else {
+        hideUpdateNotesPanel();
+      }
+    } else {
+      hideUpdateNotesPanel();
     }
   } else if (isError) {
     updateOverlay.classList.remove("busy");
@@ -2170,11 +2247,14 @@ function renderUpdateOverlay(event) {
     updateBannerText.textContent = msg;
     updateBannerText.title = msg;
     updateOverlay.classList.remove("hidden");
+    hideUpdateNotesPanel();
   } else {
     updateOverlay.classList.remove("error", "busy");
     setUpdateProgress("hidden", 0);
     updateOverlay.classList.add("hidden");
+    hideUpdateNotesPanel();
   }
+  syncChromeOverlayRects();
 }
 
 btnUpdatePill.addEventListener("click", () => sendIpc({ type: "ApplyUpdateAndRestart" }));
@@ -2196,10 +2276,14 @@ btnUpdateLater.addEventListener("click", () => {
     dismissedUpdateVersion = updateOverlay.dataset.version;
   }
   updateOverlay.classList.add("hidden");
+  hideUpdateNotesPanel();
+  syncChromeOverlayRects();
 });
 btnUpdateNow.addEventListener("click", () => {
   btnUpdateNow.disabled = true;
   btnUpdateNow.textContent = tr("ui.restarting");
+  hideUpdateNotesPanel();
+  syncChromeOverlayRects();
   sendIpc({ type: "ApplyUpdateAndRestart" });
 });
 document.getElementById("btn-dl-warn-cancel").addEventListener("click", () => {

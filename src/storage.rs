@@ -215,10 +215,6 @@ impl Storage {
         Ok(storage)
     }
 
-    pub fn connection(&self) -> &Connection {
-        &self.conn
-    }
-
     fn init(&self) -> rusqlite::Result<()> {
         self.conn
             .execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")?;
@@ -935,27 +931,6 @@ impl Storage {
     }
 
     // --- Permisos por origen ---
-
-    pub fn get_permission(
-        &self,
-        origin: &str,
-        kind: PermissionKind,
-    ) -> rusqlite::Result<Option<PermissionDecision>> {
-        let kind_key = permission_kind_key(kind);
-        let raw: Option<String> = self
-            .conn
-            .query_row(
-                "SELECT decision FROM permissions WHERE origin = ?1 AND kind = ?2",
-                params![origin, kind_key],
-                |row| row.get(0),
-            )
-            .optional()?;
-        Ok(raw.and_then(|val| match val.as_str() {
-            "allow" => Some(PermissionDecision::Allow),
-            "deny" => Some(PermissionDecision::Deny),
-            _ => None,
-        }))
-    }
 
     pub fn load_all_permissions(
         &self,

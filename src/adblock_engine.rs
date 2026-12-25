@@ -327,10 +327,6 @@ impl AdblockShields {
         crate::security::should_block_local_scan(uri, source_url, enabled)
     }
 
-    pub fn shared_state(&self) -> Arc<RwLock<AdblockState>> {
-        Arc::clone(&self.state)
-    }
-
     // --- Controles globales y por dominio ---
 
     pub fn is_global_enabled(&self) -> bool {

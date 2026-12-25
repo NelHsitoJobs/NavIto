@@ -68,13 +68,7 @@ impl Default for SearchEngine {
 }
 
 impl SearchEngine {
-    // --- Construcción y resolución de entradas ---
-
-    pub fn new(engine_template: impl Into<String>) -> Self {
-        Self {
-            engine_template: engine_template.into(),
-        }
-    }
+    // --- Resolución de entradas ---
 
     pub fn resolve_input(&self, raw: &str) -> String {
         let trimmed = raw.trim();

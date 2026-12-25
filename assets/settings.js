@@ -3,7 +3,8 @@ const sections = {
   appearance: document.getElementById("sec-appearance"),
   history: document.getElementById("sec-history"),
   passwords: document.getElementById("sec-passwords"),
-  security: document.getElementById("sec-security")
+  security: document.getElementById("sec-security"),
+  updates: document.getElementById("sec-updates")
 };
 const toastEl = document.getElementById("status-toast");
 
@@ -38,7 +39,13 @@ const accentSwatches = document.querySelectorAll(".accent-swatch");
 const autoCheckUpdatesCheckbox = document.getElementById("auto-check-updates");
 const sidebarVersionPill = document.getElementById("sidebar-version-pill");
 const aboutVersionEl = document.getElementById("about-version");
+const latestVersionEl = document.getElementById("latest-version");
 const updateStatusText = document.getElementById("update-status-text");
+const updateProgressRow = document.getElementById("update-progress-row");
+const updateProgressFill = document.getElementById("update-progress-fill");
+const updateProgressPct = document.getElementById("update-progress-pct");
+const updateNotesCard = document.getElementById("update-notes-card");
+const updateNotesBody = document.getElementById("update-notes-body");
 const btnCheckUpdates = document.getElementById("btn-check-updates");
 const blockLocalScanCheckbox = document.getElementById("block-local-scan");
 const httpsOnlyCheckbox = document.getElementById("https-only-mode");
@@ -933,13 +940,99 @@ document.getElementById("btn-mcp-copy-config").addEventListener("click", () => {
   showToast(tr("set.toast_mcp_copied"));
 });
 
+function renderReleaseNotesSafe(rawText) {
+  const fragment = document.createDocumentFragment();
+  const lines = String(rawText || "").replace(/\r\n?/g, "\n").split("\n");
+  let listEl = null;
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) {
+      listEl = null;
+      continue;
+    }
+    if (line.startsWith("## ") || line.startsWith("### ")) {
+      listEl = null;
+      const heading = document.createElement("h4");
+      heading.className = "update-notes-heading";
+      heading.textContent = line.replace(/^#{2,3}\s+/, "").trim();
+      fragment.appendChild(heading);
+      continue;
+    }
+    if (line.startsWith("- ") || line.startsWith("* ")) {
+      if (!listEl) {
+        listEl = document.createElement("ul");
+        listEl.className = "update-notes-list";
+        fragment.appendChild(listEl);
+      }
+      const item = document.createElement("li");
+      item.textContent = line.slice(2).trim();
+      listEl.appendChild(item);
+      continue;
+    }
+    listEl = null;
+    const para = document.createElement("p");
+    para.className = "update-notes-para";
+    para.textContent = line;
+    fragment.appendChild(para);
+  }
+  return fragment;
+}
+
 function renderUpdateStatus(event) {
   lastUpdateEvent = event;
   currentUpdateState = event.state || "idle";
   if (event.current_version) {
     updateVersionBadges(event.current_version);
   }
-  const latest = event.latest_version ? event.latest_version : "";
+  const latest = event.latest_version ? String(event.latest_version).trim() : "";
+  if (latestVersionEl) {
+    if (latest) {
+      const formatted = "v" + latest.replace(/^v/i, "");
+      latestVersionEl.textContent = tr("set.latest_ver") + " " + formatted;
+      latestVersionEl.classList.remove("hidden");
+    } else {
+      latestVersionEl.textContent = "";
+      latestVersionEl.classList.add("hidden");
+    }
+  }
+  if (updateProgressRow && updateProgressFill && updateProgressPct) {
+    if (currentUpdateState === "downloading" && typeof event.percent === "number" && Number.isFinite(event.percent)) {
+      const clamped = Math.max(0, Math.min(100, event.percent));
+      updateProgressRow.classList.remove("hidden");
+      updateProgressFill.classList.remove("indeterminate");
+      updateProgressFill.style.width = clamped + "%";
+      updateProgressPct.textContent = Math.round(clamped) + "%";
+      updateProgressPct.classList.remove("hidden");
+    } else if (currentUpdateState === "downloading" || currentUpdateState === "verifying" || currentUpdateState === "applying") {
+      updateProgressRow.classList.remove("hidden");
+      updateProgressFill.classList.add("indeterminate");
+      updateProgressFill.style.width = "";
+      updateProgressPct.textContent = "";
+      updateProgressPct.classList.add("hidden");
+    } else {
+      updateProgressRow.classList.add("hidden");
+      updateProgressFill.classList.remove("indeterminate");
+      updateProgressFill.style.width = "0%";
+      updateProgressPct.textContent = "";
+    }
+  }
+  if (updateNotesCard && updateNotesBody) {
+    updateNotesBody.textContent = "";
+    const rawNotes = event.release_notes ? String(event.release_notes).trim() : "";
+    const showNotes =
+      rawNotes.length > 0 &&
+      (currentUpdateState === "ready" ||
+        currentUpdateState === "downloading" ||
+        currentUpdateState === "verifying" ||
+        currentUpdateState === "applying");
+    if (showNotes) {
+      updateNotesBody.appendChild(renderReleaseNotesSafe(rawNotes));
+      updateNotesCard.classList.remove("hidden");
+    } else {
+      updateNotesCard.classList.add("hidden");
+    }
+  }
   switch (currentUpdateState) {
     case "checking":
       updateStatusText.textContent = tr("set.upd_checking");

@@ -1,7 +1,7 @@
 // --- Configuración persistente y cálculo de layout dinámico ---
 
 use wry::Rect;
-use wry::dpi::{LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize};
+use wry::dpi::{PhysicalPosition, PhysicalSize};
 
 use crate::ipc::{BackdropMode, BackgroundMode, BrowserSettings, UiLayoutMode};
 use crate::storage::Storage;
@@ -109,27 +109,7 @@ impl SettingsManager {
         )
     }
 
-    pub fn chrome_rect(&self, width: f64, height: f64) -> Rect {
-        let extra = self.bookmarks_bar_extra();
-        match self.current.layout_mode {
-            UiLayoutMode::TopBar => Rect {
-                position: LogicalPosition::new(0.0, 0.0).into(),
-                size: LogicalSize::new(width.max(1.0), TOP_BAR_HEIGHT + extra).into(),
-            },
-            UiLayoutMode::CompactTop => Rect {
-                position: LogicalPosition::new(0.0, 0.0).into(),
-                size: LogicalSize::new(width.max(1.0), COMPACT_TOP_HEIGHT + extra).into(),
-            },
-            UiLayoutMode::SidebarLeft => {
-                let sw = self.sidebar_width();
-                Rect {
-                    position: LogicalPosition::new(0.0, 0.0).into(),
-                    size: LogicalSize::new(sw, height.max(1.0)).into(),
-                }
-            }
-        }
-    }
-
+    #[cfg(test)]
     pub fn content_area(&self, width: f64, height: f64) -> (f64, f64, f64, f64) {
         let extra = self.bookmarks_bar_extra();
         match self.current.layout_mode {
@@ -146,10 +126,6 @@ impl SettingsManager {
                 (sw, 0.0, (width - sw).max(0.0), height.max(1.0))
             }
         }
-    }
-
-    pub fn chrome_rect_physical(&self, size: tao::dpi::PhysicalSize<u32>, scale: f64) -> Rect {
-        self.window_rects_physical(size, scale).0.to_wry_rect()
     }
 
     pub fn content_area_physical(
@@ -176,6 +152,7 @@ impl SettingsManager {
         }
     }
 
+    #[cfg(test)]
     fn sidebar_width(&self) -> f64 {
         if self.current.sidebar_collapsed {
             SIDEBAR_COLLAPSED_WIDTH

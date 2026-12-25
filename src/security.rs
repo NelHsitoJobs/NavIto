@@ -185,15 +185,6 @@ pub fn is_internal_app_url(url: &str) -> bool {
     lower.starts_with("app://") || lower.starts_with("http://app.localhost")
 }
 
-pub fn is_local_url(url: &str) -> bool {
-    let lower = url.trim().to_ascii_lowercase();
-    if is_internal_app_url(&lower) {
-        return true;
-    }
-    let host = extract_domain(&lower);
-    is_local_host(&host)
-}
-
 pub fn should_block_local_scan(request_url: &str, source_url: &str, enabled: bool) -> bool {
     if !enabled {
         return false;
