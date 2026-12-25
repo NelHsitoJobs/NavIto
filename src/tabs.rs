@@ -673,8 +673,54 @@ pub struct Tab {
     pub is_muted: bool,
     pub pinned: bool,
     pub hibernated: bool,
+    pub last_active_at: std::time::Instant,
     pub zoom_factor: f64,
     pub webview: Option<WebView>,
+}
+
+pub fn is_internal_url_for_hibernate(url: &str) -> bool {
+    let lower = url.trim().to_ascii_lowercase();
+    lower.starts_with("app://")
+        || lower.starts_with("http://app.localhost")
+        || lower.starts_with("https://app.localhost")
+        || lower.starts_with("about:")
+}
+
+pub fn auto_hibernate_threshold(
+    eco_mode: bool,
+    auto_hibernate_minutes: u32,
+) -> std::time::Duration {
+    if eco_mode {
+        std::time::Duration::from_secs(3 * 60)
+    } else {
+        std::time::Duration::from_secs(u64::from(auto_hibernate_minutes.max(1)) * 60)
+    }
+}
+
+pub fn is_tab_hibernate_eligible(
+    is_active: bool,
+    is_tiled: bool,
+    url: &str,
+    is_playing_audio: bool,
+    hibernated: bool,
+    has_webview: bool,
+) -> bool {
+    !is_active
+        && !is_tiled
+        && !is_internal_url_for_hibernate(url)
+        && !is_playing_audio
+        && !hibernated
+        && has_webview
+}
+
+pub fn is_tab_auto_hibernate_due(
+    last_active_at: std::time::Instant,
+    now: std::time::Instant,
+    eco_mode: bool,
+    auto_hibernate_minutes: u32,
+) -> bool {
+    now.saturating_duration_since(last_active_at)
+        >= auto_hibernate_threshold(eco_mode, auto_hibernate_minutes)
 }
 
 pub fn strip_navito_prefix(title: &str) -> String {
@@ -998,6 +1044,15 @@ impl TabManager {
             .map(|r| r.contains_tab(tab_id))
             .unwrap_or(false);
         if visible {
+            let now = std::time::Instant::now();
+            if let Some(prev_id) = self.active_id
+                && let Some(prev) = self.tabs.get_mut(&prev_id)
+            {
+                prev.last_active_at = now;
+            }
+            if let Some(next) = self.tabs.get_mut(&tab_id) {
+                next.last_active_at = now;
+            }
             self.active_id = Some(tab_id);
             return true;
         }
@@ -1119,18 +1174,21 @@ impl TabManager {
         id
     }
 
-    pub fn insert_and_activate(&mut self, tab: Tab, bounds: Rect) -> TabId {
+    pub fn insert_and_activate(&mut self, mut tab: Tab, bounds: Rect) -> TabId {
+        let now = std::time::Instant::now();
         let id = tab.id;
+        tab.last_active_at = now;
         let is_tiled = matches!(self.tile_root, Some(TileNode::Split { .. }));
         if is_tiled {
             if let Some(root) = self.tile_root.take() {
                 let mut visible_ids = Vec::new();
                 root.visible_tabs(&mut visible_ids);
                 for vis_id in visible_ids {
-                    if let Some(prev) = self.tabs.get(&vis_id)
-                        && let Some(wv) = prev.webview.as_ref()
-                    {
-                        let _ = wv.set_visible(false);
+                    if let Some(prev) = self.tabs.get_mut(&vis_id) {
+                        prev.last_active_at = now;
+                        if let Some(wv) = prev.webview.as_ref() {
+                            let _ = wv.set_visible(false);
+                        }
                     }
                 }
                 self.saved_tile_root = Some(root);
@@ -1138,10 +1196,12 @@ impl TabManager {
             self.tile_root = Some(TileNode::leaf(id));
         } else {
             if let Some(prev_id) = self.active_id
-                && let Some(prev) = self.tabs.get(&prev_id)
-                && let Some(wv) = prev.webview.as_ref()
+                && let Some(prev) = self.tabs.get_mut(&prev_id)
             {
-                let _ = wv.set_visible(false);
+                prev.last_active_at = now;
+                if let Some(wv) = prev.webview.as_ref() {
+                    let _ = wv.set_visible(false);
+                }
             }
             self.tile_root = Some(TileNode::leaf(id));
         }
@@ -1191,6 +1251,7 @@ impl TabManager {
             is_transparent,
             pinned: false,
             hibernated: false,
+            last_active_at: std::time::Instant::now(),
             is_playing_audio: false,
             is_muted: false,
             zoom_factor: 1.0,
@@ -1209,15 +1270,21 @@ impl TabManager {
             self.tile_root = Some(root);
             return false;
         }
+        let now = std::time::Instant::now();
         let mut prev_visible = Vec::new();
         root.visible_tabs(&mut prev_visible);
         for vis_id in prev_visible {
             if vis_id != id
-                && let Some(tab) = self.tabs.get(&vis_id)
-                && let Some(wv) = tab.webview.as_ref()
+                && let Some(tab) = self.tabs.get_mut(&vis_id)
             {
-                let _ = wv.set_visible(false);
+                tab.last_active_at = now;
+                if let Some(wv) = tab.webview.as_ref() {
+                    let _ = wv.set_visible(false);
+                }
             }
+        }
+        if let Some(active) = self.tabs.get_mut(&id) {
+            active.last_active_at = now;
         }
         let remaining = root.remove_leaf_rebalanced(id);
         self.saved_tile_root = match remaining {
@@ -1300,11 +1367,13 @@ impl TabManager {
         if !self.tabs.contains_key(&id) {
             return None;
         }
+        let now = std::time::Instant::now();
         if self.active_id == Some(id) {
-            if let Some(target) = self.tabs.get(&id)
-                && let Some(wv) = target.webview.as_ref()
-            {
-                let _ = wv.focus();
+            if let Some(target) = self.tabs.get_mut(&id) {
+                target.last_active_at = now;
+                if let Some(wv) = target.webview.as_ref() {
+                    let _ = wv.focus();
+                }
             }
             return Some(id);
         }
@@ -1316,11 +1385,17 @@ impl TabManager {
             .unwrap_or(false);
 
         if already_visible {
-            self.active_id = Some(id);
-            if let Some(target) = self.tabs.get(&id)
-                && let Some(wv) = target.webview.as_ref()
+            if let Some(prev_id) = self.active_id
+                && let Some(prev) = self.tabs.get_mut(&prev_id)
             {
-                let _ = wv.focus();
+                prev.last_active_at = now;
+            }
+            self.active_id = Some(id);
+            if let Some(target) = self.tabs.get_mut(&id) {
+                target.last_active_at = now;
+                if let Some(wv) = target.webview.as_ref() {
+                    let _ = wv.focus();
+                }
             }
             return Some(id);
         }
@@ -1335,14 +1410,18 @@ impl TabManager {
                 let mut prev_visible = Vec::new();
                 prev_root.visible_tabs(&mut prev_visible);
                 for vis_id in prev_visible {
-                    if let Some(tab) = self.tabs.get(&vis_id)
-                        && let Some(wv) = tab.webview.as_ref()
-                    {
-                        let _ = wv.set_visible(false);
+                    if let Some(tab) = self.tabs.get_mut(&vis_id) {
+                        tab.last_active_at = now;
+                        if let Some(wv) = tab.webview.as_ref() {
+                            let _ = wv.set_visible(false);
+                        }
                     }
                 }
             }
             self.tile_root = self.saved_tile_root.take();
+            if let Some(target) = self.tabs.get_mut(&id) {
+                target.last_active_at = now;
+            }
             self.active_id = Some(id);
             let pos = bounds.position.to_physical::<i32>(1.0);
             let sz = bounds.size.to_physical::<u32>(1.0);
@@ -1362,10 +1441,12 @@ impl TabManager {
                 root.visible_tabs(&mut prev_visible);
                 for vis_id in prev_visible {
                     if vis_id != id
-                        && let Some(tab) = self.tabs.get(&vis_id)
-                        && let Some(wv) = tab.webview.as_ref()
+                        && let Some(tab) = self.tabs.get_mut(&vis_id)
                     {
-                        let _ = wv.set_visible(false);
+                        tab.last_active_at = now;
+                        if let Some(wv) = tab.webview.as_ref() {
+                            let _ = wv.set_visible(false);
+                        }
                     }
                 }
                 self.saved_tile_root = Some(root);
@@ -1377,32 +1458,35 @@ impl TabManager {
             }
             for vis_id in prev_visible {
                 if vis_id != id
-                    && let Some(tab) = self.tabs.get(&vis_id)
-                    && let Some(wv) = tab.webview.as_ref()
+                    && let Some(tab) = self.tabs.get_mut(&vis_id)
                 {
-                    let _ = wv.set_visible(false);
+                    tab.last_active_at = now;
+                    if let Some(wv) = tab.webview.as_ref() {
+                        let _ = wv.set_visible(false);
+                    }
                 }
             }
         }
         self.tile_root = Some(TileNode::leaf(id));
-        if let Some(target) = self.tabs.get(&id)
-            && let Some(wv) = target.webview.as_ref()
-        {
-            let pos = bounds.position.to_physical::<i32>(1.0);
-            let sz = bounds.size.to_physical::<u32>(1.0);
-            apply_webview_bounds_sync(
-                wv,
-                crate::settings::PhysRect {
-                    x: pos.x,
-                    y: pos.y,
-                    width: sz.width,
-                    height: sz.height,
-                },
-            );
-            let _ = wv.set_visible(true);
-            apply_tab_surface(wv, target.is_transparent);
-            sync_webview_position(wv);
-            let _ = wv.focus();
+        if let Some(target) = self.tabs.get_mut(&id) {
+            target.last_active_at = now;
+            if let Some(wv) = target.webview.as_ref() {
+                let pos = bounds.position.to_physical::<i32>(1.0);
+                let sz = bounds.size.to_physical::<u32>(1.0);
+                apply_webview_bounds_sync(
+                    wv,
+                    crate::settings::PhysRect {
+                        x: pos.x,
+                        y: pos.y,
+                        width: sz.width,
+                        height: sz.height,
+                    },
+                );
+                let _ = wv.set_visible(true);
+                apply_tab_surface(wv, target.is_transparent);
+                sync_webview_position(wv);
+                let _ = wv.focus();
+            }
         }
         self.active_id = Some(id);
         Some(id)
@@ -1528,15 +1612,6 @@ impl TabManager {
             &mut dividers,
         );
         dividers
-    }
-
-    pub fn visible_tab_ids(&self) -> Vec<TabId> {
-        let Some(root) = self.tile_root.as_ref() else {
-            return Vec::new();
-        };
-        let mut ids = Vec::new();
-        root.visible_tabs(&mut ids);
-        ids
     }
 
     pub fn raw_visible_pane_rects(
@@ -1718,6 +1793,9 @@ impl TabManager {
             return false;
         };
         let changed = tab.is_playing_audio != is_playing || tab.is_muted != is_muted;
+        if tab.is_playing_audio && !is_playing {
+            tab.last_active_at = std::time::Instant::now();
+        }
         tab.is_playing_audio = is_playing;
         tab.is_muted = is_muted;
         changed
@@ -1730,18 +1808,84 @@ impl TabManager {
     }
 
     pub fn can_hibernate(&self, id: TabId) -> bool {
-        if self.active_id == Some(id) {
-            return false;
-        }
-        if let Some(root) = self.tile_root.as_ref()
-            && root.contains_tab(id)
-        {
-            return false;
-        }
+        let is_active = self.active_id == Some(id);
+        let is_tiled = self
+            .tile_root
+            .as_ref()
+            .map(|root| root.contains_tab(id))
+            .unwrap_or(false);
         match self.tabs.get(&id) {
-            Some(tab) => !tab.is_playing_audio && !tab.hibernated && tab.webview.is_some(),
+            Some(tab) => is_tab_hibernate_eligible(
+                is_active,
+                is_tiled,
+                &tab.url,
+                tab.is_playing_audio,
+                tab.hibernated,
+                tab.webview.is_some(),
+            ),
             None => false,
         }
+    }
+
+    pub fn can_auto_hibernate(
+        &self,
+        id: TabId,
+        now: std::time::Instant,
+        eco_mode: bool,
+        auto_hibernate_minutes: u32,
+    ) -> bool {
+        if !self.can_hibernate(id) {
+            return false;
+        }
+        self.tabs
+            .get(&id)
+            .map(|tab| {
+                is_tab_auto_hibernate_due(tab.last_active_at, now, eco_mode, auto_hibernate_minutes)
+            })
+            .unwrap_or(false)
+    }
+
+    pub fn hibernate_eligible_ids(&self) -> Vec<TabId> {
+        self.order
+            .iter()
+            .copied()
+            .filter(|&id| self.can_hibernate(id))
+            .collect()
+    }
+
+    pub fn auto_hibernate_candidates(
+        &self,
+        now: std::time::Instant,
+        eco_mode: bool,
+        auto_hibernate_minutes: u32,
+    ) -> Vec<TabId> {
+        self.order
+            .iter()
+            .copied()
+            .filter(|&id| self.can_auto_hibernate(id, now, eco_mode, auto_hibernate_minutes))
+            .collect()
+    }
+
+    pub fn mark_soft_hibernated(&mut self, id: TabId) -> bool {
+        if !self.can_hibernate(id) {
+            return false;
+        }
+        if let Some(tab) = self.tabs.get_mut(&id) {
+            tab.hibernated = true;
+            return true;
+        }
+        false
+    }
+
+    pub fn clear_hibernated(&mut self, id: TabId) -> bool {
+        if let Some(tab) = self.tabs.get_mut(&id) {
+            tab.last_active_at = std::time::Instant::now();
+            if tab.hibernated {
+                tab.hibernated = false;
+                return true;
+            }
+        }
+        false
     }
 
     pub fn hibernate_tab(&mut self, id: TabId) -> bool {
@@ -1795,6 +1939,7 @@ impl TabManager {
             let _ = webview.focus();
             tab.webview = Some(webview);
             tab.hibernated = false;
+            tab.last_active_at = std::time::Instant::now();
         }
     }
 
@@ -2040,6 +2185,7 @@ mod tests {
                     is_muted: false,
                     pinned: false,
                     hibernated: false,
+                    last_active_at: std::time::Instant::now(),
                     zoom_factor: 1.0,
                     webview: None,
                 },
@@ -2116,6 +2262,7 @@ mod tests {
                     is_muted: false,
                     pinned: false,
                     hibernated: false,
+                    last_active_at: std::time::Instant::now(),
                     zoom_factor: 1.0,
                     webview: None,
                 },
@@ -2166,6 +2313,7 @@ mod tests {
                     is_muted: false,
                     pinned: false,
                     hibernated: false,
+                    last_active_at: std::time::Instant::now(),
                     zoom_factor: 1.0,
                     webview: None,
                 },
@@ -2194,6 +2342,7 @@ mod tests {
             is_muted: false,
             pinned: false,
             hibernated: false,
+            last_active_at: std::time::Instant::now(),
             zoom_factor: 1.0,
             webview: None,
         };
@@ -2236,6 +2385,7 @@ mod tests {
                     is_muted: false,
                     pinned: false,
                     hibernated: false,
+                    last_active_at: std::time::Instant::now(),
                     zoom_factor: 1.0,
                     webview: None,
                 },
@@ -2337,5 +2487,97 @@ mod tests {
         assert_eq!(strip_navito_prefix("NavIto - İİİİİİİİİİ"), "İİİİİİİİİİ");
         assert_eq!(strip_navito_prefix("İ"), "İ");
         assert_eq!(strip_navito_prefix("GitHub"), "GitHub");
+    }
+
+    #[test]
+    fn enforces_auto_hibernate_exclusions_and_thresholds() {
+        assert!(is_tab_hibernate_eligible(
+            false,
+            false,
+            "https://example.com",
+            false,
+            false,
+            true
+        ));
+        assert!(!is_tab_hibernate_eligible(
+            true,
+            false,
+            "https://example.com",
+            false,
+            false,
+            true
+        ));
+        assert!(!is_tab_hibernate_eligible(
+            false,
+            true,
+            "https://example.com",
+            false,
+            false,
+            true
+        ));
+        assert!(!is_tab_hibernate_eligible(
+            false,
+            false,
+            "app://settings",
+            false,
+            false,
+            true
+        ));
+        assert!(!is_tab_hibernate_eligible(
+            false,
+            false,
+            "http://app.localhost/newtab",
+            false,
+            false,
+            true
+        ));
+        assert!(!is_tab_hibernate_eligible(
+            false,
+            false,
+            "about:blank",
+            false,
+            false,
+            true
+        ));
+        assert!(!is_tab_hibernate_eligible(
+            false,
+            false,
+            "https://music.example.com",
+            true,
+            false,
+            true
+        ));
+        assert!(!is_tab_hibernate_eligible(
+            false,
+            false,
+            "https://example.com",
+            false,
+            true,
+            true
+        ));
+        assert!(!is_tab_hibernate_eligible(
+            false,
+            false,
+            "https://example.com",
+            false,
+            false,
+            false
+        ));
+
+        let now = std::time::Instant::now();
+        let four_min_ago = now - std::time::Duration::from_secs(4 * 60);
+        let sixteen_min_ago = now - std::time::Duration::from_secs(16 * 60);
+
+        assert!(!is_tab_auto_hibernate_due(four_min_ago, now, false, 15));
+        assert!(is_tab_auto_hibernate_due(four_min_ago, now, true, 15));
+        assert!(is_tab_auto_hibernate_due(sixteen_min_ago, now, false, 15));
+        assert_eq!(
+            auto_hibernate_threshold(false, 15),
+            std::time::Duration::from_secs(15 * 60)
+        );
+        assert_eq!(
+            auto_hibernate_threshold(true, 15),
+            std::time::Duration::from_secs(3 * 60)
+        );
     }
 }

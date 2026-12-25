@@ -92,6 +92,12 @@
       </div>
 
       <div class="right-controls">
+        <button id="btn-eco" class="icon-btn eco-btn" type="button" title="Gaming / Eco Mode" aria-label="Gaming / Eco Mode" aria-pressed="false" data-i18n-title="ui.eco_toggle_title">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M11 20A7 7 0 0 1 9.8 6.1C15.5 5 17 4.48 19 2c1 2 2 4.18 2 8 0 5.5-4.78 10-10 10Z" />
+            <path d="M2 21c0-3 1.85-5.36 5.08-6C9.5 14.52 12 13 13 12" />
+          </svg>
+        </button>
         <button id="btn-shield" class="icon-btn shield-btn active" type="button" title="Adblock shield" aria-label="Adblock shield" data-i18n-title="ui.shield">
           <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
             <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
@@ -238,17 +244,6 @@
       <button id="ctx-close-tab" class="ctx-item danger" type="button" role="menuitem" data-i18n="ui.ctx_close">Close tab</button>
     </div>
 
-    <div id="resource-overlay" class="resource-overlay hidden" role="dialog" aria-label="Resource Monitor">
-      <div class="resource-head">
-        <span id="resource-summary" class="overlay-title" data-i18n="ui.resource_title">Resource Monitor</span>
-        <div class="resource-head-actions">
-          <button id="btn-hibernate-all" class="dl-action" type="button" data-i18n="ui.free_ram">Free RAM now</button>
-          <button id="btn-resource-close" class="kbd-trigger" type="button">Esc</button>
-        </div>
-      </div>
-      <div id="resource-list" class="resource-list"></div>
-    </div>
-
     <div id="dl-warning-overlay" class="close-confirm-overlay hidden" role="dialog" aria-label="Download warning">
       <span id="dl-warning-text" class="close-confirm-text">Potentially dangerous file</span>
       <div class="close-confirm-actions">
@@ -323,6 +318,42 @@
     </div>
     <div id="chrome-toast" class="chrome-toast hidden" role="status" aria-live="polite"></div>
   </header>
+
+  <aside id="resource-overlay" class="resource-overlay hidden" role="dialog" aria-label="Resource Monitor">
+    <div class="resource-head">
+      <div class="resource-head-title-row">
+        <span class="overlay-title" data-i18n="ui.resource_title">Resource Monitor</span>
+        <span id="resource-eco-badge" class="res-eco-badge hidden" data-i18n="ui.eco_on">Eco ON</span>
+      </div>
+      <button id="btn-resource-close" class="kbd-trigger" type="button" title="Close (Esc)">Esc</button>
+    </div>
+    <div class="resource-summary-card">
+      <span id="resource-summary" class="resource-summary-text" data-i18n="ui.resource_title">Resource Monitor</span>
+      <span id="resource-error" class="res-error hidden" role="alert"></span>
+      <div class="resource-head-actions">
+        <button id="btn-eco-overlay" class="dl-action eco-pill-btn" type="button" aria-pressed="false" data-i18n="ui.eco_mode">Eco Mode</button>
+        <button id="btn-hibernate-all" class="dl-action" type="button" data-i18n="ui.free_ram">Free RAM now</button>
+      </div>
+    </div>
+    <div class="resource-body">
+      <div class="resource-table-wrap">
+        <table class="resource-table" aria-label="Processes">
+          <thead>
+            <tr>
+              <th data-i18n="ui.res_col_name">Process</th>
+              <th class="num" data-i18n="ui.res_col_pid">PID</th>
+              <th class="num" data-i18n="ui.res_col_ram">RAM</th>
+              <th class="num" data-i18n="ui.res_col_cpu">CPU</th>
+              <th class="act" data-i18n="ui.res_col_action">Action</th>
+            </tr>
+          </thead>
+          <tbody id="resource-processes-body"></tbody>
+        </table>
+      </div>
+      <div id="resource-list" class="resource-list"></div>
+    </div>
+  </aside>
+
   <script src="/i18n.js"></script>
   <script src="/ui.js"></script>
 </body>

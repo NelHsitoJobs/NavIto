@@ -13,6 +13,7 @@ mod mcp;
 mod passwords;
 mod permissions;
 mod popup;
+mod resources;
 mod search;
 mod security;
 mod settings;
@@ -67,7 +68,24 @@ fn append_startup_log(message: &str) {
 }
 
 #[cfg(target_os = "windows")]
-struct ProcessJobGuard(isize);
+pub struct ProcessJobGuard(isize);
+
+#[cfg(target_os = "windows")]
+impl ProcessJobGuard {
+    pub fn raw_handle(&self) -> isize {
+        self.0
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub struct ProcessJobGuard;
+
+#[cfg(not(target_os = "windows"))]
+impl ProcessJobGuard {
+    pub fn raw_handle(&self) -> isize {
+        0
+    }
+}
 
 #[cfg(target_os = "windows")]
 impl Drop for ProcessJobGuard {
@@ -212,7 +230,9 @@ fn show_startup_error(message: &str) {
 
 fn main() {
     #[cfg(target_os = "windows")]
-    let _job_guard = init_windows_process_grouping();
+    let job_guard = init_windows_process_grouping();
+    #[cfg(not(target_os = "windows"))]
+    let job_guard: Option<ProcessJobGuard> = None;
 
     if std::env::args().skip(1).any(|arg| arg == "--mcp") {
         mcp::run_stdio_bridge();
@@ -265,7 +285,7 @@ fn main() {
         }
     };
 
-    let mut app = match BrowserApp::new(window, proxy) {
+    let mut app = match BrowserApp::new(window, proxy, job_guard) {
         Ok(app) => app,
         Err(err) => {
             show_startup_error(&format!(

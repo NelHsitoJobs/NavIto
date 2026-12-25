@@ -198,10 +198,7 @@ pub enum AppEvent {
         error: Option<String>,
         staged_path: Option<std::path::PathBuf>,
     },
-    SuspendTabIfInactive {
-        tab_id: TabId,
-        generation: u64,
-    },
+    AutoHibernateTick,
     PopupCreated {
         hwnd: isize,
         parent_hwnd: isize,
@@ -285,6 +282,16 @@ pub enum TabResourceStatus {
     Active,
     Background,
     Hibernated,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ProcessMetric {
+    pub pid: u32,
+    pub name: String,
+    pub role: String,
+    pub ram_mb: f64,
+    pub cpu_pct: f64,
+    pub is_self: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -464,6 +471,14 @@ pub struct BrowserSettings {
     pub theme_accent: String,
     #[serde(default = "default_startup_mode")]
     pub startup_mode: String,
+    #[serde(default)]
+    pub eco_mode: bool,
+    #[serde(default = "default_auto_hibernate_minutes")]
+    pub auto_hibernate_minutes: u32,
+}
+
+fn default_auto_hibernate_minutes() -> u32 {
+    15
 }
 
 fn default_language() -> String {
@@ -514,6 +529,8 @@ impl Default for BrowserSettings {
             transparent_mode: true,
             theme_accent: default_theme_accent(),
             startup_mode: default_startup_mode(),
+            eco_mode: false,
+            auto_hibernate_minutes: default_auto_hibernate_minutes(),
         }
     }
 }
@@ -796,6 +813,10 @@ pub enum UiCommand {
     },
     OpenResourceMonitor,
     GetResourceStats,
+    ToggleEcoMode,
+    TerminateProcess {
+        pid: u32,
+    },
     HibernateTab {
         tab_id: TabId,
     },
@@ -996,6 +1017,20 @@ pub enum HostEvent {
         tabs: Vec<TabResourceInfo>,
         active_count: usize,
         hibernated_count: usize,
+        #[serde(default)]
+        processes: Vec<ProcessMetric>,
+        #[serde(default)]
+        total_ram_mb: f64,
+        #[serde(default)]
+        process_count: usize,
+        #[serde(default)]
+        eco_mode: bool,
+        #[serde(default = "default_auto_hibernate_minutes")]
+        auto_hibernate_minutes: u32,
+    },
+    ProcessTerminateError {
+        pid: u32,
+        error: String,
     },
     OpenResourceMonitor,
     TabLoadingChanged {
@@ -1411,6 +1446,11 @@ mod tests {
             ),
             (UiCommand::OpenResourceMonitor, "OpenResourceMonitor"),
             (UiCommand::GetResourceStats, "GetResourceStats"),
+            (UiCommand::ToggleEcoMode, "ToggleEcoMode"),
+            (
+                UiCommand::TerminateProcess { pid: 4242 },
+                "TerminateProcess",
+            ),
             (UiCommand::HibernateTab { tab_id: 2 }, "HibernateTab"),
             (UiCommand::HibernateAllInactive, "HibernateAllInactive"),
             (
@@ -1794,8 +1834,27 @@ mod tests {
                     }],
                     active_count: 1,
                     hibernated_count: 0,
+                    processes: vec![ProcessMetric {
+                        pid: 1000,
+                        name: "NavIto Core".to_string(),
+                        role: "core".to_string(),
+                        ram_mb: 120.5,
+                        cpu_pct: 1.2,
+                        is_self: true,
+                    }],
+                    total_ram_mb: 120.5,
+                    process_count: 1,
+                    eco_mode: false,
+                    auto_hibernate_minutes: 15,
                 },
                 "ResourceStatsUpdated",
+            ),
+            (
+                HostEvent::ProcessTerminateError {
+                    pid: 1000,
+                    error: "Refusing to terminate NavIto main process".to_string(),
+                },
+                "ProcessTerminateError",
             ),
             (HostEvent::OpenResourceMonitor, "OpenResourceMonitor"),
             (
@@ -1876,6 +1935,47 @@ mod tests {
 
         for (event, tag) in events {
             assert_event_roundtrip(event, tag);
+        }
+    }
+
+    #[test]
+    fn browser_settings_and_resource_stats_support_legacy_defaults() {
+        let legacy_settings = r##"{
+            "layout_mode": "top_bar",
+            "accent_color": "#6c5ce7",
+            "surface_color": "#151821",
+            "glass_opacity": 0.8,
+            "glass_blur_px": 20,
+            "newtab_bg_type": "acrylic",
+            "newtab_bg_value": ""
+        }"##;
+        let parsed: BrowserSettings = serde_json::from_str(legacy_settings).unwrap();
+        assert!(!parsed.eco_mode);
+        assert_eq!(parsed.auto_hibernate_minutes, 15);
+
+        let legacy_event = r#"{
+            "type": "ResourceStatsUpdated",
+            "tabs": [],
+            "active_count": 1,
+            "hibernated_count": 0
+        }"#;
+        let decoded: HostEvent = serde_json::from_str(legacy_event).unwrap();
+        match decoded {
+            HostEvent::ResourceStatsUpdated {
+                processes,
+                total_ram_mb,
+                process_count,
+                eco_mode,
+                auto_hibernate_minutes,
+                ..
+            } => {
+                assert!(processes.is_empty());
+                assert_eq!(total_ram_mb, 0.0);
+                assert_eq!(process_count, 0);
+                assert!(!eco_mode);
+                assert_eq!(auto_hibernate_minutes, 15);
+            }
+            other => panic!("unexpected event variant: {other:?}"),
         }
     }
 }

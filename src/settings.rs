@@ -330,6 +330,7 @@ pub fn sanitize_settings(mut settings: BrowserSettings) -> BrowserSettings {
     if settings.theme_accent.trim().is_empty() {
         settings.theme_accent = "#6c5ce7".to_string();
     }
+    settings.auto_hibernate_minutes = settings.auto_hibernate_minutes.clamp(1, 240);
     settings
 }
 
@@ -369,6 +370,36 @@ mod tests {
         assert!(clean.transparent_mode);
         assert_eq!(clean.theme_accent, "#6c5ce7");
         assert_eq!(clean.startup_mode, "newtab");
+        assert!(!clean.eco_mode);
+        assert_eq!(clean.auto_hibernate_minutes, 15);
+    }
+
+    #[test]
+    fn sanitizes_auto_hibernate_minutes() {
+        assert_eq!(
+            sanitize_settings(BrowserSettings {
+                auto_hibernate_minutes: 0,
+                ..Default::default()
+            })
+            .auto_hibernate_minutes,
+            1
+        );
+        assert_eq!(
+            sanitize_settings(BrowserSettings {
+                auto_hibernate_minutes: 15,
+                ..Default::default()
+            })
+            .auto_hibernate_minutes,
+            15
+        );
+        assert_eq!(
+            sanitize_settings(BrowserSettings {
+                auto_hibernate_minutes: 500,
+                ..Default::default()
+            })
+            .auto_hibernate_minutes,
+            240
+        );
     }
 
     #[test]

@@ -13,6 +13,8 @@ const btnAddons = document.getElementById("btn-addons");
 const btnMore = document.getElementById("btn-more");
 const moreMenu = document.getElementById("more-menu");
 const btnShield = document.getElementById("btn-shield");
+const btnEco = document.getElementById("btn-eco");
+const btnEcoOverlay = document.getElementById("btn-eco-overlay");
 const shieldBadge = document.getElementById("shield-badge");
 const btnZoomPill = document.getElementById("btn-zoom-pill");
 const btnPin = document.getElementById("btn-pin");
@@ -31,6 +33,9 @@ const btnStar = document.getElementById("btn-star");
 const bookmarksBar = document.getElementById("bookmarks-bar");
 const resourceOverlay = document.getElementById("resource-overlay");
 const resourceSummary = document.getElementById("resource-summary");
+const resourceEcoBadge = document.getElementById("resource-eco-badge");
+const resourceError = document.getElementById("resource-error");
+const resourceProcessesBody = document.getElementById("resource-processes-body");
 const resourceList = document.getElementById("resource-list");
 const ctxPinTabBtn = document.getElementById("ctx-pin-tab");
 const btnTiling = document.getElementById("btn-tiling");
@@ -96,6 +101,8 @@ let activeDragState = null;
 let suppressTabClickId = null;
 let contextTabId = null;
 let resourceOpen = false;
+let resourcePollTimer = null;
+let ecoMode = false;
 let lastInputWasDeletion = false;
 let activeTabLoading = false;
 let pendingDangerousDownloadId = null;
@@ -321,6 +328,12 @@ function applyBrowserSettings(settings) {
   if (typeof settings.mcp_enabled === "boolean") {
     btnMcpPill.classList.toggle("hidden", !settings.mcp_enabled);
   }
+  if (typeof settings.eco_mode === "boolean") {
+    applyEcoModeUi(settings.eco_mode);
+    if (lastResourceEvent) {
+      lastResourceEvent.eco_mode = settings.eco_mode;
+    }
+  }
   document.body.classList.remove("layout-top", "layout-compact", "layout-sidebar", "sidebar-collapsed");
   if (settings.layout_mode === "sidebar_left") {
     document.body.classList.add("layout-sidebar");
@@ -337,6 +350,9 @@ function applyBrowserSettings(settings) {
   bookmarksBar.classList.toggle("hidden", !showBar);
   if (showBar) {
     sendIpc({ type: "GetBookmarks" });
+  }
+  if (resourceOpen) {
+    syncResourceTopOffset();
   }
   applyOpacityMode();
   setReloadButtonState(activeTabLoading);
@@ -399,15 +415,139 @@ function renderBookmarks(items, isCurrentBookmarked) {
   }
 }
 
+function applyEcoModeUi(enabled) {
+  ecoMode = Boolean(enabled);
+  document.body.classList.toggle("eco-mode", ecoMode);
+  if (btnEco) {
+    btnEco.classList.toggle("active", ecoMode);
+    btnEco.setAttribute("aria-pressed", String(ecoMode));
+    btnEco.title = tr("ui.eco_toggle_title") + " — " + (ecoMode ? tr("ui.eco_on") : tr("ui.eco_off"));
+  }
+  if (btnEcoOverlay) {
+    btnEcoOverlay.classList.toggle("active", ecoMode);
+    btnEcoOverlay.setAttribute("aria-pressed", String(ecoMode));
+  }
+  if (resourceEcoBadge) {
+    resourceEcoBadge.classList.toggle("hidden", !ecoMode);
+    resourceEcoBadge.textContent = ecoMode ? tr("ui.eco_on") : tr("ui.eco_off");
+  }
+}
+
+function isInternalResourceUrl(url) {
+  const lower = String(url || "").trim().toLowerCase();
+  return (
+    lower.startsWith("app://") ||
+    lower.startsWith("http://app.localhost") ||
+    lower.startsWith("https://app.localhost") ||
+    lower.startsWith("about:")
+  );
+}
+
+function stopResourcePolling() {
+  if (resourcePollTimer !== null) {
+    clearInterval(resourcePollTimer);
+    resourcePollTimer = null;
+  }
+}
+
+function startResourcePolling() {
+  stopResourcePolling();
+  resourcePollTimer = setInterval(() => {
+    if (!resourceOpen) {
+      stopResourcePolling();
+      return;
+    }
+    sendIpc({ type: "GetResourceStats" });
+  }, 1500);
+}
+
+function showResourceError(message) {
+  if (!resourceError) {
+    return;
+  }
+  if (!message) {
+    resourceError.textContent = "";
+    resourceError.classList.add("hidden");
+    return;
+  }
+  resourceError.textContent = message;
+  resourceError.classList.remove("hidden");
+}
+
 function renderResourceMonitor(event) {
   lastResourceEvent = event;
   const list = Array.isArray(event.tabs) ? event.tabs : [];
+  const procs = Array.isArray(event.processes) ? event.processes : [];
   const activeCount = Number(event.active_count || 0);
   const hibernatedCount = Number(event.hibernated_count || 0);
-  resourceSummary.textContent = tr("ui.res_summary", {
+  const totalRam = Number(event.total_ram_mb || 0);
+  const procCount = Number(event.process_count || procs.length || 0);
+  if (typeof event.eco_mode === "boolean") {
+    applyEcoModeUi(event.eco_mode);
+  }
+  resourceSummary.textContent = tr("ui.res_summary_full", {
+    ram: totalRam.toFixed(1),
+    procs: procCount,
     active: activeCount,
     hibernated: hibernatedCount
   });
+
+  if (resourceProcessesBody) {
+    resourceProcessesBody.innerHTML = "";
+    if (!procs.length) {
+      const trEl = document.createElement("tr");
+      const tdEl = document.createElement("td");
+      tdEl.colSpan = 5;
+      tdEl.className = "res-empty-cell";
+      tdEl.textContent = tr("ui.res_no_procs");
+      trEl.appendChild(tdEl);
+      resourceProcessesBody.appendChild(trEl);
+    } else {
+      for (const proc of procs) {
+        const row = document.createElement("tr");
+
+        const nameTd = document.createElement("td");
+        nameTd.className = "res-proc-name";
+        nameTd.textContent = String(proc.name || "");
+        nameTd.title = String(proc.name || "") + " (PID " + String(proc.pid || "") + ")";
+
+        const pidTd = document.createElement("td");
+        pidTd.className = "num";
+        pidTd.textContent = String(proc.pid || "");
+
+        const ramTd = document.createElement("td");
+        ramTd.className = "num";
+        ramTd.textContent = Number(proc.ram_mb || 0).toFixed(1) + " MB";
+
+        const cpuTd = document.createElement("td");
+        cpuTd.className = "num";
+        cpuTd.textContent = Number(proc.cpu_pct || 0).toFixed(1) + "%";
+
+        const actTd = document.createElement("td");
+        actTd.className = "act";
+        if (proc.is_self) {
+          const badge = document.createElement("span");
+          badge.className = "res-proc-protected";
+          badge.textContent = tr("ui.res_protected");
+          actTd.appendChild(badge);
+        } else {
+          const endBtn = document.createElement("button");
+          endBtn.type = "button";
+          endBtn.className = "res-kill-btn";
+          endBtn.textContent = tr("ui.res_end");
+          endBtn.addEventListener("click", () => {
+            showResourceError("");
+            sendIpc({ type: "TerminateProcess", pid: Number(proc.pid) });
+          });
+          actTd.appendChild(endBtn);
+        }
+
+        row.append(nameTd, pidTd, ramTd, cpuTd, actTd);
+        resourceProcessesBody.appendChild(row);
+      }
+    }
+  }
+
   resourceList.innerHTML = "";
 
   for (const item of list) {
@@ -433,7 +573,7 @@ function renderResourceMonitor(event) {
     meta.appendChild(status);
     chip.appendChild(meta);
 
-    if (item.status === "background" && !item.is_playing_audio) {
+    if (item.status === "background" && !item.is_playing_audio && !isInternalResourceUrl(item.url)) {
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "dl-action";
@@ -446,19 +586,41 @@ function renderResourceMonitor(event) {
   }
 }
 
+function syncResourceTopOffset() {
+  if (document.body.classList.contains("layout-sidebar")) {
+    document.documentElement.style.setProperty("--resource-top", "0px");
+    return;
+  }
+  const topPx = Math.max(0, Math.round(chromeShell.getBoundingClientRect().bottom));
+  document.documentElement.style.setProperty("--resource-top", topPx + "px");
+}
+
 function openResourceMonitor() {
   closeTiling();
   closeDownloads();
   closeFind();
   closePalette();
   resourceOpen = true;
+  syncResourceTopOffset();
+  document.documentElement.classList.add("resource-open");
+  document.body.classList.add("resource-open");
+  showResourceError("");
   resourceOverlay.classList.remove("hidden");
   sendIpc({ type: "GetResourceStats" });
+  startResourcePolling();
 }
 
-function closeResourceMonitor() {
+function closeResourceMonitor(notifyBackend = true) {
+  const wasOpen = resourceOpen;
   resourceOpen = false;
+  stopResourcePolling();
+  document.documentElement.classList.remove("resource-open");
+  document.body.classList.remove("resource-open");
+  showResourceError("");
   resourceOverlay.classList.add("hidden");
+  if (notifyBackend && wasOpen) {
+    sendIpc({ type: "CloseResourceMonitor" });
+  }
 }
 
 function tabDomainInitial(tab) {
@@ -1010,7 +1172,7 @@ function renderTabs(tabs, activeId) {
       (tab.is_transparent ? " transparent-tab" : "") +
       (isTiled ? " tiled-tab" : "") +
       (isPinned ? " pinned" : "") +
-      (tab.hibernated ? " hibernated" : "");
+      (tab.hibernated && tab.id !== activeId ? " hibernated" : "");
     el.dataset.tabId = String(tab.id);
     el.title = displayTabTitle(tab) || tab.url || "";
     el.setAttribute("draggable", "false");
@@ -1021,6 +1183,7 @@ function renderTabs(tabs, activeId) {
         suppressTabClickId = null;
         return;
       }
+      el.classList.remove("hibernated");
       sendIpc({ type: "SwitchTab", id: tab.id });
     });
 
@@ -1528,7 +1691,22 @@ window.__rustyNavReceive = (event) => {
       omniboxInput.setSelectionRange(typedLen, event.completion.length);
     }
   } else if (event.type === "OpenResourceMonitor") {
-    openResourceMonitor();
+    if (resourceOpen) {
+      closeResourceMonitor(false);
+    } else {
+      openResourceMonitor();
+    }
+  } else if (event.type === "CloseResourceMonitor") {
+    closeResourceMonitor(false);
+  } else if (event.type === "ProcessTerminateError") {
+    const msg = tr("ui.res_kill_error", {
+      pid: event.pid,
+      err: event.error || ""
+    });
+    if (resourceOpen) {
+      showResourceError(msg);
+    }
+    showChromeToast(msg);
   } else if (event.type === "TabLoadingChanged") {
     if (typeof event.tab_id === "number") {
       if (event.is_loading) {
@@ -1655,6 +1833,13 @@ btnAddons.addEventListener("click", () => {
 });
 btnSettings.addEventListener("click", () => sendIpc({ type: "OpenSettings" }));
 btnShield.addEventListener("click", () => sendIpc({ type: "ToggleShieldsPanel" }));
+if (btnEco) {
+  btnEco.addEventListener("click", () => sendIpc({ type: "ToggleEcoMode" }));
+}
+if (btnEcoOverlay) {
+  btnEcoOverlay.addEventListener("click", () => sendIpc({ type: "ToggleEcoMode" }));
+}
+window.addEventListener("beforeunload", stopResourcePolling);
 btnZoomPill.addEventListener("click", () => sendIpc({ type: "ResetZoom" }));
 btnPin.addEventListener("click", () => {
   if (moreMenu) {
@@ -1726,7 +1911,12 @@ document.getElementById("ctx-pin-tab").addEventListener("click", () => {
   closeTabContextMenu();
 });
 document.getElementById("btn-star").addEventListener("click", () => sendIpc({ type: "ToggleBookmarkCurrent" }));
-document.getElementById("btn-resource-close").addEventListener("click", closeResourceMonitor);
+document.getElementById("btn-resource-close").addEventListener("click", () => closeResourceMonitor(true));
+window.addEventListener("resize", () => {
+  if (resourceOpen) {
+    syncResourceTopOffset();
+  }
+});
 document.getElementById("btn-hibernate-all").addEventListener("click", () => sendIpc({ type: "HibernateAllInactive" }));
 document.getElementById("ctx-move-window").addEventListener("click", () => {
   if (contextTabId !== null) {
@@ -1918,6 +2108,9 @@ document.addEventListener("mousedown", (event) => {
   if (contextTabId !== null && !tabContextMenu.contains(event.target)) {
     closeTabContextMenu();
   }
+  if (resourceOpen && !resourceOverlay.contains(event.target) && (!btnEco || !btnEco.contains(event.target))) {
+    closeResourceMonitor(true);
+  }
   if (tilingOpen && !tilingOverlay.contains(event.target) && !btnTiling.contains(event.target)) {
     closeTiling();
   }
@@ -1963,7 +2156,7 @@ document.addEventListener("keydown", (event) => {
       if (btnMore) btnMore.classList.remove("active");
     } else if (resourceOpen) {
       event.preventDefault();
-      closeResourceMonitor();
+      closeResourceMonitor(true);
     } else if (contextTabId !== null) {
       event.preventDefault();
       closeTabContextMenu();

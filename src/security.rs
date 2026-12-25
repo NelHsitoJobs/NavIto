@@ -282,6 +282,8 @@ pub fn is_privileged_command(command: &UiCommand) -> bool {
             | UiCommand::ImportChromeBookmarks
             | UiCommand::HibernateTab { .. }
             | UiCommand::HibernateAllInactive
+            | UiCommand::ToggleEcoMode
+            | UiCommand::TerminateProcess { .. }
             | UiCommand::AllowUnsafeHost { .. }
             | UiCommand::ListSecurityExceptions
             | UiCommand::RevokeSecurityException { .. }
@@ -719,6 +721,39 @@ mod tests {
             WebViewSource::Tab(2),
             Some("https://evil.example"),
             &cmd
+        ));
+    }
+
+    #[test]
+    fn restricts_eco_and_terminate_commands_to_privileged_origins() {
+        let eco = UiCommand::ToggleEcoMode;
+        let kill = UiCommand::TerminateProcess { pid: 1234 };
+        assert!(is_privileged_command(&eco));
+        assert!(is_privileged_command(&kill));
+        assert!(is_command_allowed_from_origin(
+            WebViewSource::ChromeUi,
+            None,
+            &eco
+        ));
+        assert!(is_command_allowed_from_origin(
+            WebViewSource::ChromeUi,
+            None,
+            &kill
+        ));
+        assert!(is_command_allowed_from_origin(
+            WebViewSource::Tab(1),
+            Some("app://settings"),
+            &eco
+        ));
+        assert!(!is_command_allowed_from_origin(
+            WebViewSource::Tab(2),
+            Some("https://example.com"),
+            &eco
+        ));
+        assert!(!is_command_allowed_from_origin(
+            WebViewSource::Tab(2),
+            Some("https://example.com"),
+            &kill
         ));
     }
 

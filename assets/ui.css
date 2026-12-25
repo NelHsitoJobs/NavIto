@@ -21,6 +21,11 @@ body {
   font-family: var(--font-sans);
 }
 
+html.resource-open,
+body.resource-open {
+  height: 100%;
+}
+
 .hidden {
   display: none !important;
   pointer-events: none !important;
@@ -187,6 +192,10 @@ body.solid-mode .chrome-shell {
 
 .tab.hibernated {
   opacity: 0.58;
+}
+
+.tab.active {
+  opacity: 1;
 }
 
 .tab-initial {
@@ -839,7 +848,6 @@ body.layout-compact.with-bookmarks .chrome-shell {
 .palette-overlay,
 .tiling-overlay,
 .dock-overlay,
-.resource-overlay,
 .close-confirm-overlay {
   position: absolute;
   inset: 0;
@@ -961,8 +969,7 @@ body.layout-compact.with-bookmarks .chrome-shell {
   flex-direction: column;
 }
 
-.tiling-head,
-.resource-head {
+.tiling-head {
   height: 28px;
   padding: 0 12px;
   display: flex;
@@ -1167,30 +1174,243 @@ body.layout-compact.with-bookmarks .chrome-shell {
 }
 
 .resource-overlay {
-  z-index: 33;
+  position: fixed;
+  inset: auto 0 0 auto;
+  top: var(--resource-top, 78px);
+  right: 0;
+  bottom: 0;
+  width: min(360px, 100vw);
+  z-index: 60;
+  display: flex;
   flex-direction: column;
+  background: var(--popover-bg);
+  backdrop-filter: blur(var(--glass-blur)) saturate(150%);
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(150%);
+  border-left: var(--border-glass);
+  border-bottom: none;
+  box-shadow: var(--shadow-popover);
+  overflow: hidden;
+  pointer-events: auto;
+  -webkit-app-region: no-drag;
+}
+
+.resource-overlay button,
+.resource-overlay input,
+.resource-overlay table {
+  pointer-events: auto;
+  -webkit-app-region: no-drag;
+}
+
+.resource-head {
+  height: 36px;
+  padding: 0 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  border-bottom: var(--border-subtle);
+  flex-shrink: 0;
+}
+
+.resource-head-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.resource-summary-card {
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  border-bottom: var(--border-subtle);
+  background: var(--bg-chip);
+  flex-shrink: 0;
+}
+
+.resource-summary-text {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  line-height: 1.35;
 }
 
 .resource-head-actions {
   display: flex;
   align-items: center;
   gap: 6px;
+  flex-wrap: wrap;
+}
+
+.eco-btn.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+  box-shadow: inset 0 0 0 1px rgba(var(--accent-rgb), 0.45);
+}
+
+.eco-pill-btn.active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--text-on-accent);
+  box-shadow: var(--shadow-btn-primary);
+}
+
+.res-eco-badge {
+  padding: 1px 7px;
+  border-radius: var(--radius-pill);
+  background: var(--accent-soft);
+  border: 1px solid rgba(var(--accent-rgb), 0.45);
+  color: var(--text-primary);
+  font-size: 9.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.res-error {
+  font-size: 10.5px;
+  color: var(--status-danger-text);
+  background: var(--status-danger-soft);
+  border: 1px solid var(--status-danger-border);
+  border-radius: var(--radius-sm);
+  padding: 4px 8px;
+  line-height: 1.3;
+  word-break: break-word;
+}
+
+.resource-body {
+  flex: 1;
+  min-height: 0;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+
+.resource-table-wrap {
+  flex: 0 0 auto;
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: visible;
+  border: var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--bg-chip);
+}
+
+.resource-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11px;
+  line-height: 1.35;
+}
+
+.resource-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: 5px 6px;
+  text-align: left;
+  font-size: 9.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  background: var(--bg-header);
+  border-bottom: var(--border-subtle);
+  white-space: nowrap;
+}
+
+.resource-table tbody td {
+  padding: 5px 6px;
+  color: var(--text-primary);
+  border-bottom: 1px solid var(--border-divider-subtle);
+  white-space: nowrap;
+}
+
+.resource-table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.resource-table tbody tr:hover {
+  background: var(--bg-surface-hover);
+}
+
+.resource-table th.num,
+.resource-table td.num {
+  text-align: right;
+  font-family: var(--font-mono);
+}
+
+.resource-table th.act,
+.resource-table td.act {
+  text-align: right;
+}
+
+.res-proc-name {
+  max-width: 124px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.res-proc-protected {
+  font-size: 9.5px;
+  color: var(--text-muted);
+}
+
+.res-kill-btn {
+  height: 20px;
+  padding: 0 7px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--status-danger-border);
+  background: var(--status-danger-soft);
+  color: var(--status-danger-text);
+  font-size: 10px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background var(--transition-fast), color var(--transition-fast);
+}
+
+.res-kill-btn:hover {
+  background: var(--status-danger);
+  color: var(--text-on-accent);
+}
+
+.res-empty-cell {
+  text-align: center;
+  color: var(--text-muted);
+  padding: 10px;
 }
 
 .resource-list {
-  flex: 1;
-  min-height: 44px;
-  padding: 0 10px;
+  flex: 0 0 auto;
+  min-width: 0;
   display: flex;
-  align-items: center;
-  gap: 8px;
-  overflow-x: auto;
-  overflow-y: hidden;
-  scrollbar-width: none;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
 }
 
-.resource-list::-webkit-scrollbar {
-  display: none;
+.resource-list .res-chip {
+  width: 100%;
+  max-width: none;
+  height: auto;
+  min-height: 36px;
+  padding: 6px 10px;
+  justify-content: space-between;
+}
+
+.resource-list .dl-name {
+  max-width: 200px;
+}
+
+body.eco-mode *,
+body.eco-mode *::before,
+body.eco-mode *::after {
+  transition-duration: 0.01ms !important;
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  scroll-behavior: auto !important;
 }
 
 .res-chip {
@@ -1505,6 +1725,7 @@ body.layout-compact.with-bookmarks .chrome-shell {
 .chrome-shell.opacity-solid .resource-overlay,
 .chrome-shell.opacity-solid .close-confirm-overlay,
 .chrome-shell.opacity-solid .tab-context-menu,
+.chrome-shell.opacity-solid ~ .resource-overlay,
 body.solid-mode .palette-overlay,
 body.solid-mode .tiling-overlay,
 body.solid-mode .dock-overlay,
@@ -1515,6 +1736,12 @@ body.solid-mode .resource-overlay,
 body.solid-mode .close-confirm-overlay,
 body.solid-mode .tab-context-menu {
   background: var(--bg-surface-solid);
+}
+
+.chrome-shell.opacity-solid ~ .resource-overlay,
+body.solid-mode .resource-overlay {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 
 /* --- Compact Layout (44px) --- */

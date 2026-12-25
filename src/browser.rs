@@ -249,7 +249,10 @@ pub struct BrowserApp {
     downloads_panel_height: f64,
     last_panel_blur_close: Option<(PanelMode, std::time::Instant)>,
     last_dl_progress_emit: HashMap<String, (u64, std::time::Instant)>,
-    suspend_gens: HashMap<TabId, u64>,
+    job_guard: Option<crate::ProcessJobGuard>,
+    resource_monitor: crate::resources::ResourceMonitor,
+    resource_monitor_open: bool,
+    auto_hibernate_ticker_started: bool,
     reconcile_gen: Arc<AtomicU64>,
     proxy: EventLoopProxy<AppEvent>,
     #[cfg(target_os = "linux")]
@@ -257,7 +260,11 @@ pub struct BrowserApp {
 }
 
 impl BrowserApp {
-    pub fn new(window: Window, proxy: EventLoopProxy<AppEvent>) -> wry::Result<Self> {
+    pub fn new(
+        window: Window,
+        proxy: EventLoopProxy<AppEvent>,
+        job_guard: Option<crate::ProcessJobGuard>,
+    ) -> wry::Result<Self> {
         let storage = Storage::open_default().unwrap_or_else(|_| {
             Storage::open_in_memory().expect("No se pudo inicializar SQLite en memoria")
         });
@@ -448,7 +455,10 @@ impl BrowserApp {
             downloads_panel_height: 196.0,
             last_panel_blur_close: None,
             last_dl_progress_emit: HashMap::new(),
-            suspend_gens: HashMap::new(),
+            job_guard,
+            resource_monitor: crate::resources::ResourceMonitor::new(),
+            resource_monitor_open: false,
+            auto_hibernate_ticker_started: false,
             reconcile_gen: Arc::new(AtomicU64::new(0)),
             proxy,
             #[cfg(target_os = "linux")]
@@ -467,6 +477,7 @@ impl BrowserApp {
         app.reconcile_window_geometry(main_window_id);
         app.sync_mcp_server();
         app.broadcast_tabs();
+        app.schedule_suspend_for_hidden_tabs();
         if app.settings.get().auto_check_updates {
             updater::spawn_delayed_update_check(
                 app.proxy.clone(),
@@ -627,6 +638,7 @@ impl BrowserApp {
             #[cfg(not(debug_assertions))]
             let _ = backdrop_mode;
             if self.is_fullscreen {
+                win32_clear_webview_region(&self.chrome_ui);
                 let full_rect = PhysRect {
                     x: 0,
                     y: 0,
@@ -636,7 +648,25 @@ impl BrowserApp {
                 self.tabs.resize_active(full_rect.to_wry_rect());
             } else {
                 self.tabs.set_dpi_scale(scale);
-                apply_webview_bounds_with_scale(&self.chrome_ui, snap.chrome, scale);
+                if self.resource_monitor_open {
+                    let full_rect = PhysRect {
+                        x: 0,
+                        y: 0,
+                        width: size.width.max(1),
+                        height: size.height.max(1),
+                    };
+                    apply_webview_bounds_with_scale(&self.chrome_ui, full_rect, scale);
+                    let sidebar_w_px = (360.0 * scale).round() as i32;
+                    win32_set_resource_sidebar_region(
+                        &self.chrome_ui,
+                        snap.chrome,
+                        size,
+                        sidebar_w_px,
+                    );
+                } else {
+                    apply_webview_bounds_with_scale(&self.chrome_ui, snap.chrome, scale);
+                    win32_clear_webview_region(&self.chrome_ui);
+                }
                 apply_tab_surface(&self.chrome_ui, true);
                 self.tabs.resize_layout(
                     snap.content.x as f64,
@@ -1143,6 +1173,11 @@ impl BrowserApp {
         }
         self.is_fullscreen = fullscreen;
         if fullscreen {
+            if self.resource_monitor_open {
+                self.resource_monitor_open = false;
+                self.send_ui_signal("CloseResourceMonitor");
+            }
+            win32_clear_webview_region(&self.chrome_ui);
             self.set_panel_mode(PanelMode::Closed);
             let _ = self.chrome_ui.set_visible(false);
             self.window
@@ -1529,6 +1564,7 @@ impl BrowserApp {
             is_muted: false,
             pinned: false,
             hibernated: false,
+            last_active_at: std::time::Instant::now(),
             zoom_factor: 1.0,
             webview: Some(webview),
         };
@@ -2372,20 +2408,23 @@ impl BrowserApp {
                 self.emit_update_status(&event);
                 FlowAction::Continue
             }
-            AppEvent::SuspendTabIfInactive { tab_id, generation } => {
-                if self.suspend_gens.get(&tab_id).copied() != Some(generation) {
-                    return FlowAction::Continue;
+            AppEvent::AutoHibernateTick => {
+                let eco_mode = self.settings.get().eco_mode;
+                let minutes = self.settings.get().auto_hibernate_minutes;
+                let now = std::time::Instant::now();
+                let active_id = self.tabs.active_id();
+                let candidates = self.tabs.auto_hibernate_candidates(now, eco_mode, minutes);
+                let mut suspended_any = false;
+                for tab_id in candidates {
+                    if active_id == Some(tab_id) {
+                        continue;
+                    }
+                    if self.soft_suspend_tab(tab_id) {
+                        suspended_any = true;
+                    }
                 }
-                let visible = self.tabs.visible_tab_ids();
-                if self.tabs.active_id() == Some(tab_id) || visible.contains(&tab_id) {
-                    return FlowAction::Continue;
-                }
-                if let Some(tab) = self.tabs.get(tab_id)
-                    && !tab.pinned
-                    && !tab.is_playing_audio
-                    && let Some(wv) = tab.webview.as_ref()
-                {
-                    try_suspend_webview(wv);
+                if suspended_any {
+                    self.broadcast_tabs();
                 }
                 FlowAction::Continue
             }
@@ -2398,6 +2437,17 @@ impl BrowserApp {
         raw: &str,
         target: &EventLoopWindowTarget<AppEvent>,
     ) -> FlowAction {
+        if matches!(source, WebViewSource::ChromeUi)
+            && let Ok(value) = serde_json::from_str::<serde_json::Value>(raw)
+            && value.get("type").and_then(|v| v.as_str()) == Some("CloseResourceMonitor")
+        {
+            if self.resource_monitor_open {
+                self.resource_monitor_open = false;
+                self.reconcile_window_geometry(self.window.id());
+            }
+            return FlowAction::Continue;
+        }
+
         let Ok(command) = UiCommand::parse(raw) else {
             return FlowAction::Continue;
         };
@@ -2442,9 +2492,10 @@ impl BrowserApp {
             }
             UiCommand::SwitchTab { id } => {
                 self.ensure_tab_webview_loaded(id);
-                self.resume_and_cancel_suspend(id);
                 let bounds = self.current_content_rect();
                 if self.tabs.switch_to(id, bounds).is_some() {
+                    self.resume_and_cancel_suspend(id);
+                    self.tabs.focus_active();
                     if let Some(tab) = self.tabs.get(id) {
                         self.send_to_chrome(&HostEvent::UrlChanged {
                             tab_id: tab.id,
@@ -2458,15 +2509,23 @@ impl BrowserApp {
                     self.schedule_suspend_for_hidden_tabs();
                     self.broadcast_tabs();
                     self.broadcast_tile_layout();
+                    if self.resource_monitor_open {
+                        self.emit_resource_stats();
+                    }
                     self.save_session();
                 }
             }
             UiCommand::CloseTab { id } => {
                 let area = self.current_content_area();
-                if self.tabs.close_tab(id, area).is_some() {
+                if let Some(next_active) = self.tabs.close_tab(id, area) {
                     self.shields.remove_tab_count(id);
                     if self.tabs.is_empty() {
                         return self.close_main_window();
+                    }
+                    if let Some(active_id) = next_active {
+                        self.ensure_tab_webview_loaded(active_id);
+                        self.resume_and_cancel_suspend(active_id);
+                        self.tabs.focus_active();
                     }
                     if let Some(active) = self.tabs.active_tab() {
                         self.send_to_chrome(&HostEvent::UrlChanged {
@@ -2479,6 +2538,9 @@ impl BrowserApp {
                     }
                     self.broadcast_tabs();
                     self.broadcast_tile_layout();
+                    if self.resource_monitor_open {
+                        self.emit_resource_stats();
+                    }
                     self.save_session();
                 }
             }
@@ -3152,6 +3214,8 @@ impl BrowserApp {
                 self.resume_and_cancel_suspend(tab_id);
                 let area = self.current_content_area();
                 if self.tabs.untile_tab(tab_id, area) {
+                    self.resume_and_cancel_suspend(tab_id);
+                    self.tabs.focus_active();
                     if let Some(active) = self.tabs.active_tab() {
                         self.send_to_chrome(&HostEvent::UrlChanged {
                             tab_id: active.id,
@@ -3164,6 +3228,9 @@ impl BrowserApp {
                     self.schedule_suspend_for_hidden_tabs();
                     self.broadcast_tabs();
                     self.broadcast_tile_layout();
+                    if self.resource_monitor_open {
+                        self.emit_resource_stats();
+                    }
                     self.save_session();
                 }
             }
@@ -3277,11 +3344,44 @@ impl BrowserApp {
                 );
             }
             UiCommand::OpenResourceMonitor => {
-                self.emit_resource_stats();
-                self.send_to_chrome(&HostEvent::OpenResourceMonitor);
+                self.toggle_resource_monitor();
             }
             UiCommand::GetResourceStats => {
                 self.emit_resource_stats();
+            }
+            UiCommand::ToggleEcoMode => {
+                let mut next = self.settings.get().clone();
+                next.eco_mode = !next.eco_mode;
+                let updated = self.settings.update(&self.storage, next);
+                if updated.eco_mode {
+                    let targets = self.tabs.hibernate_eligible_ids();
+                    let mut suspended_any = false;
+                    for tab_id in targets {
+                        if self.soft_suspend_tab(tab_id) {
+                            suspended_any = true;
+                        }
+                    }
+                    if suspended_any {
+                        self.broadcast_tabs();
+                    }
+                }
+                self.broadcast_settings(&updated);
+                self.emit_resource_stats();
+            }
+            UiCommand::TerminateProcess { pid } => {
+                let job_handle = self.job_handle();
+                match self
+                    .resource_monitor
+                    .terminate_process_in_job(job_handle, pid)
+                {
+                    Ok(()) => {
+                        self.emit_resource_stats();
+                    }
+                    Err(err) => {
+                        eprintln!("[NavIto] TerminateProcess({pid}) rejected: {err}");
+                        self.send_to_chrome(&HostEvent::ProcessTerminateError { pid, error: err });
+                    }
+                }
             }
             UiCommand::HibernateTab { tab_id } => {
                 if self.tabs.hibernate_tab(tab_id) {
@@ -3457,6 +3557,11 @@ impl BrowserApp {
     // --- Ejecución centralizada de atajos y foco ---
 
     fn close_main_window(&mut self) -> FlowAction {
+        if self.resource_monitor_open {
+            self.resource_monitor_open = false;
+            win32_clear_webview_region(&self.chrome_ui);
+            self.send_ui_signal("CloseResourceMonitor");
+        }
         if self.detached_windows.is_empty() {
             self.close_all_popups();
             return FlowAction::Exit;
@@ -3643,8 +3748,7 @@ impl BrowserApp {
                 self.toggle_bookmarks_bar();
             }
             shortcuts::ShortcutAction::OpenResourceMonitor => {
-                self.emit_resource_stats();
-                self.send_to_chrome(&HostEvent::OpenResourceMonitor);
+                self.toggle_resource_monitor();
             }
             shortcuts::ShortcutAction::CopyCleanUrl => {
                 self.copy_active_clean_url();
@@ -3919,10 +4023,22 @@ impl BrowserApp {
         }
     }
 
+    fn toggle_resource_monitor(&mut self) {
+        self.resource_monitor_open = !self.resource_monitor_open;
+        self.reconcile_window_geometry(self.window.id());
+        if self.resource_monitor_open {
+            self.emit_resource_stats();
+            self.send_to_chrome(&HostEvent::OpenResourceMonitor);
+        } else {
+            self.send_ui_signal("CloseResourceMonitor");
+        }
+    }
+
     fn activate_tab_with_focus(&mut self, target_id: TabId) {
         self.ensure_tab_webview_loaded(target_id);
         let bounds = self.current_content_rect();
         if self.tabs.switch_to(target_id, bounds).is_some() {
+            self.resume_and_cancel_suspend(target_id);
             self.tabs.focus_active();
             if let Some(tab) = self.tabs.get(target_id) {
                 self.send_to_chrome(&HostEvent::UrlChanged {
@@ -3934,8 +4050,12 @@ impl BrowserApp {
                 self.emit_adblock_stats(tab.id, &tab.url);
                 self.emit_bookmarks();
             }
+            self.schedule_suspend_for_hidden_tabs();
             self.broadcast_tabs();
             self.broadcast_tile_layout();
+            if self.resource_monitor_open {
+                self.emit_resource_stats();
+            }
             self.save_session();
         }
     }
@@ -3968,12 +4088,27 @@ impl BrowserApp {
         });
     }
 
-    fn emit_resource_stats(&self) {
+    fn job_handle(&self) -> Option<isize> {
+        self.job_guard
+            .as_ref()
+            .map(crate::ProcessJobGuard::raw_handle)
+            .filter(|&h| h != 0 && h != -1)
+    }
+
+    fn emit_resource_stats(&mut self) {
+        let job_handle = self.job_handle();
+        let snapshot = self.resource_monitor.collect_snapshot(job_handle);
         let (tabs, active_count, hibernated_count) = self.tabs.resource_stats();
+        let settings = self.settings.get();
         self.send_to_chrome(&HostEvent::ResourceStatsUpdated {
             tabs,
             active_count,
             hibernated_count,
+            processes: snapshot.processes,
+            total_ram_mb: snapshot.total_ram_mb,
+            process_count: snapshot.process_count,
+            eco_mode: settings.eco_mode,
+            auto_hibernate_minutes: settings.auto_hibernate_minutes,
         });
     }
 
@@ -4159,9 +4294,20 @@ impl BrowserApp {
         self.send_to_chrome(&event);
     }
 
+    fn soft_suspend_tab(&mut self, tab_id: TabId) -> bool {
+        if !self.tabs.can_hibernate(tab_id) {
+            return false;
+        }
+        if let Some(tab) = self.tabs.get(tab_id)
+            && let Some(wv) = tab.webview.as_ref()
+        {
+            try_suspend_webview(wv);
+        }
+        self.tabs.mark_soft_hibernated(tab_id)
+    }
+
     fn resume_and_cancel_suspend(&mut self, tab_id: TabId) {
-        let next_gen = self.suspend_gens.get(&tab_id).copied().unwrap_or(0) + 1;
-        self.suspend_gens.insert(tab_id, next_gen);
+        let _ = self.tabs.clear_hibernated(tab_id);
         if let Some(tab) = self.tabs.get(tab_id)
             && let Some(wv) = tab.webview.as_ref()
         {
@@ -4172,30 +4318,16 @@ impl BrowserApp {
     fn schedule_suspend_for_hidden_tabs(&mut self) {
         #[cfg(target_os = "windows")]
         {
-            let visible = self.tabs.visible_tab_ids();
-            let active_id = self.tabs.active_id();
-            let targets: Vec<TabId> = self
-                .tabs
-                .all_tabs()
-                .filter(|tab| {
-                    !tab.pinned
-                        && !tab.is_playing_audio
-                        && tab.webview.is_some()
-                        && active_id != Some(tab.id)
-                        && !visible.contains(&tab.id)
-                })
-                .map(|tab| tab.id)
-                .collect();
-            for tab_id in targets {
-                let next_gen = self.suspend_gens.get(&tab_id).copied().unwrap_or(0) + 1;
-                self.suspend_gens.insert(tab_id, next_gen);
+            if !self.auto_hibernate_ticker_started {
+                self.auto_hibernate_ticker_started = true;
                 let proxy = self.proxy.clone();
                 std::thread::spawn(move || {
-                    std::thread::sleep(std::time::Duration::from_secs(10));
-                    let _ = proxy.send_event(AppEvent::SuspendTabIfInactive {
-                        tab_id,
-                        generation: next_gen,
-                    });
+                    loop {
+                        std::thread::sleep(std::time::Duration::from_secs(30));
+                        if proxy.send_event(AppEvent::AutoHibernateTick).is_err() {
+                            break;
+                        }
+                    }
                 });
             }
         }
@@ -4925,6 +5057,7 @@ impl BrowserApp {
             is_muted: false,
             pinned: false,
             hibernated: false,
+            last_active_at: std::time::Instant::now(),
             zoom_factor: 1.0,
             webview: Some(webview),
         };
@@ -6271,6 +6404,13 @@ impl BrowserApp {
                         .into(),
                     };
                     if detached.tabs.switch_to(id, bounds).is_some() {
+                        let _ = detached.tabs.clear_hibernated(id);
+                        if let Some(tab) = detached.tabs.get(id)
+                            && let Some(wv) = tab.webview.as_ref()
+                        {
+                            resume_webview(wv);
+                        }
+                        detached.tabs.focus_active();
                         if let Some(tab) = detached.tabs.get(id) {
                             send_event_to_webview(
                                 &detached.chrome_ui,
@@ -9094,16 +9234,46 @@ fn short_domain_for_pane(url: &str) -> String {
 }
 
 #[cfg(target_os = "windows")]
+pub fn set_memory_usage_target_level(webview: &WebView, low: bool) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
+        ICoreWebView2_19,
+    };
+    use windows_core::Interface;
+    use wry::WebViewExtWindows;
+
+    if let Ok(core19) = webview.webview().cast::<ICoreWebView2_19>() {
+        let level = if low {
+            COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
+        } else {
+            COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
+        };
+        if let Err(err) = unsafe { core19.SetMemoryUsageTargetLevel(level) } {
+            eprintln!("[NavIto] SetMemoryUsageTargetLevel(low={low}) failed: {err}");
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn set_memory_usage_target_level(_webview: &WebView, _low: bool) {}
+
+#[cfg(target_os = "windows")]
 fn try_suspend_webview(webview: &WebView) {
     use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_3;
     use webview2_com::TrySuspendCompletedHandler;
     use windows_core::Interface;
     use wry::WebViewExtWindows;
 
+    set_memory_usage_target_level(webview, true);
     if let Ok(core3) = webview.webview().cast::<ICoreWebView2_3>() {
-        let handler = TrySuspendCompletedHandler::create(Box::new(|_, _| Ok(())));
-        unsafe {
-            let _ = core3.TrySuspend(&handler);
+        let handler = TrySuspendCompletedHandler::create(Box::new(|hr, _| {
+            if let Err(err) = hr {
+                eprintln!("[NavIto] TrySuspend completion failed: {err}");
+            }
+            Ok(())
+        }));
+        if let Err(err) = unsafe { core3.TrySuspend(&handler) } {
+            eprintln!("[NavIto] TrySuspend failed: {err}");
         }
     }
 }
@@ -9117,10 +9287,11 @@ pub fn resume_webview(webview: &WebView) {
     use windows_core::Interface;
     use wry::WebViewExtWindows;
 
-    if let Ok(core3) = webview.webview().cast::<ICoreWebView2_3>() {
-        unsafe {
-            let _ = core3.Resume();
-        }
+    set_memory_usage_target_level(webview, false);
+    if let Ok(core3) = webview.webview().cast::<ICoreWebView2_3>()
+        && let Err(err) = unsafe { core3.Resume() }
+    {
+        eprintln!("[NavIto] Resume failed: {err}");
     }
 }
 
@@ -9584,6 +9755,83 @@ fn win32_clear_webview_region(webview: &WebView) {
 
 #[cfg(not(target_os = "windows"))]
 fn win32_clear_webview_region(_webview: &WebView) {}
+
+#[cfg(target_os = "windows")]
+fn win32_set_resource_sidebar_region(
+    webview: &WebView,
+    chrome: PhysRect,
+    size: PhysicalSize<u32>,
+    sidebar_w_px: i32,
+) {
+    use wry::WebViewExtWindows;
+
+    const RGN_OR: i32 = 2;
+
+    #[link(name = "gdi32")]
+    unsafe extern "system" {
+        fn CreateRectRgn(left: i32, top: i32, right: i32, bottom: i32) -> isize;
+        fn CombineRgn(dst: isize, src1: isize, src2: isize, mode: i32) -> i32;
+        fn DeleteObject(obj: isize) -> i32;
+    }
+    unsafe extern "system" {
+        fn SetWindowRgn(hwnd: isize, hrgn: isize, b_redraw: i32) -> i32;
+    }
+
+    let mut child_hwnd = windows::Win32::Foundation::HWND::default();
+    let ok = unsafe {
+        webview.controller().ParentWindow(&mut child_hwnd).is_ok() && !child_hwnd.0.is_null()
+    };
+    if !ok {
+        return;
+    }
+
+    let win_w = size.width.max(1) as i32;
+    let win_h = size.height.max(1) as i32;
+    let chrome_left = chrome.x;
+    let chrome_top = chrome.y;
+    let chrome_right = (chrome.x + chrome.width as i32).min(win_w);
+    let chrome_bottom = (chrome.y + chrome.height as i32).min(win_h);
+    let sidebar_left = (win_w - sidebar_w_px.max(0)).max(0);
+    let sidebar_top = if chrome.width >= size.width {
+        chrome_bottom
+    } else {
+        0
+    };
+
+    let combined = unsafe { CreateRectRgn(0, 0, 0, 0) };
+    if combined == 0 {
+        return;
+    }
+
+    let add_rect = |l: i32, t: i32, r: i32, b: i32| unsafe {
+        if r <= l || b <= t {
+            return;
+        }
+        let part = CreateRectRgn(l, t, r, b);
+        if part != 0 {
+            let _ = CombineRgn(combined, combined, part, RGN_OR);
+            let _ = DeleteObject(part);
+        }
+    };
+
+    add_rect(chrome_left, chrome_top, chrome_right, chrome_bottom);
+    add_rect(sidebar_left, sidebar_top, win_w, win_h);
+
+    unsafe {
+        if SetWindowRgn(child_hwnd.0 as isize, combined, 1) == 0 {
+            let _ = DeleteObject(combined);
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn win32_set_resource_sidebar_region(
+    _webview: &WebView,
+    _chrome: PhysRect,
+    _size: PhysicalSize<u32>,
+    _sidebar_w_px: i32,
+) {
+}
 
 #[cfg(target_os = "windows")]
 fn win32_set_tiled_overlay_region(
