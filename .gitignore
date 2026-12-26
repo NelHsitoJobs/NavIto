@@ -10,3 +10,8 @@ navito_debug.txt
 Thumbs.db
 .vscode/
 .idea/
+
+releases/
+google_oauth.json
+google_tokens.dpapi
+*.dpapi

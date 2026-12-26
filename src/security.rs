@@ -308,7 +308,112 @@ pub fn is_privileged_command(command: &UiCommand) -> bool {
             | UiCommand::CopyPendingScreenshot
             | UiCommand::SavePendingScreenshot
             | UiCommand::DismissPendingScreenshot
+            | UiCommand::GetProfileState
+            | UiCommand::UpdateProfile { .. }
+            | UiCommand::PickLocalAvatar
+            | UiCommand::UpsertLinkedAccount { .. }
+            | UiCommand::DeleteLinkedAccount { .. }
+            | UiCommand::OpenLinkedAccount { .. }
+            | UiCommand::SaveGoogleOAuthConfig { .. }
+            | UiCommand::SignInGoogle
+            | UiCommand::SignOutGoogle
+            | UiCommand::SyncNowGoogle
+            | UiCommand::OpenSettingsSection { .. }
     )
+}
+
+pub fn is_valid_ring_mode(mode: &str) -> bool {
+    matches!(mode.trim(), "auto" | "pro" | "accent" | "none")
+}
+
+pub fn is_valid_email(email: &str) -> bool {
+    let trimmed = email.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    if trimmed.len() > 254 || trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return false;
+    }
+    let Some((local, domain)) = trimmed.split_once('@') else {
+        return false;
+    };
+    !local.is_empty()
+        && !domain.is_empty()
+        && !domain.contains('@')
+        && domain.contains('.')
+        && !domain.starts_with('.')
+        && !domain.ends_with('.')
+}
+
+pub fn is_valid_account_provider(provider: &str) -> bool {
+    matches!(provider.trim(), "gmail" | "outlook" | "proton" | "custom")
+}
+
+pub fn is_valid_https_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    if trimmed.is_empty() || trimmed.len() > 2048 {
+        return false;
+    }
+    if trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let Some(rest) = lower.strip_prefix("https://") else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host = authority.rsplit('@').next().unwrap_or("");
+    !host.is_empty() && !host.starts_with(':')
+}
+
+pub fn is_valid_settings_section(section: &str) -> bool {
+    matches!(
+        section.trim(),
+        "appearance" | "profile" | "history" | "passwords" | "security" | "updates"
+    )
+}
+
+pub fn build_linked_account_url(account: &crate::ipc::LinkedAccount) -> Option<String> {
+    let provider = account.provider.trim().to_ascii_lowercase();
+    match provider.as_str() {
+        "gmail" => {
+            let email = account.email.trim();
+            let continue_url = match account.google_slot {
+                Some(slot) => format!("https://mail.google.com/mail/u/{slot}/"),
+                None => "https://mail.google.com/mail/".to_string(),
+            };
+            if is_valid_email(email) && !email.is_empty() {
+                Some(format!(
+                    "https://accounts.google.com/AccountChooser?Email={}&continue={}",
+                    encode_blocked_url_query(email),
+                    encode_blocked_url_query(&continue_url),
+                ))
+            } else {
+                Some(continue_url)
+            }
+        }
+        "outlook" => {
+            let email = account.email.trim();
+            if is_valid_email(email) && !email.is_empty() {
+                Some(format!(
+                    "https://outlook.live.com/mail/0/?login_hint={}",
+                    encode_blocked_url_query(email),
+                ))
+            } else {
+                Some("https://outlook.live.com/mail/".to_string())
+            }
+        }
+        "proton" => Some("https://mail.proton.me/".to_string()),
+        "custom" => {
+            let custom = account.custom_url.trim();
+            if is_valid_https_url(custom) {
+                Some(custom.to_string())
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
 }
 
 pub fn is_allowed_peek_url(url: &str) -> bool {
@@ -1144,5 +1249,144 @@ mod tests {
                 cmd
             ));
         }
+    }
+
+    #[test]
+    fn restricts_profile_and_google_commands_to_privileged_origins() {
+        let privileged = [
+            UiCommand::GetProfileState,
+            UiCommand::UpdateProfile {
+                display_name: "Nel".to_string(),
+                primary_email: "nel@example.com".to_string(),
+                ring_mode: "auto".to_string(),
+            },
+            UiCommand::PickLocalAvatar,
+            UiCommand::UpsertLinkedAccount {
+                account: crate::ipc::LinkedAccount {
+                    id: "a1".to_string(),
+                    label: "Main".to_string(),
+                    email: "nel@gmail.com".to_string(),
+                    provider: "gmail".to_string(),
+                    google_slot: Some(0),
+                    custom_url: String::new(),
+                    is_primary: true,
+                    sort_order: 0,
+                },
+            },
+            UiCommand::DeleteLinkedAccount {
+                id: "a1".to_string(),
+            },
+            UiCommand::OpenLinkedAccount {
+                id: "a1".to_string(),
+            },
+            UiCommand::SaveGoogleOAuthConfig {
+                client_id: "id".to_string(),
+                client_secret: "secret".to_string(),
+            },
+            UiCommand::SignInGoogle,
+            UiCommand::SignOutGoogle,
+            UiCommand::SyncNowGoogle,
+            UiCommand::OpenSettingsSection {
+                section: "profile".to_string(),
+            },
+        ];
+        for cmd in &privileged {
+            assert!(is_privileged_command(cmd));
+            assert!(is_command_allowed_from_origin(
+                WebViewSource::ChromeUi,
+                None,
+                cmd
+            ));
+            assert!(is_command_allowed_from_origin(
+                WebViewSource::Tab(1),
+                Some("app://settings"),
+                cmd
+            ));
+            assert!(!is_command_allowed_from_origin(
+                WebViewSource::Tab(2),
+                Some("https://evil.example"),
+                cmd
+            ));
+        }
+    }
+
+    #[test]
+    fn validates_profile_fields_and_builds_account_urls() {
+        assert!(is_valid_ring_mode("auto"));
+        assert!(is_valid_ring_mode("pro"));
+        assert!(is_valid_ring_mode("accent"));
+        assert!(is_valid_ring_mode("none"));
+        assert!(!is_valid_ring_mode("rainbow"));
+
+        assert!(is_valid_email(""));
+        assert!(is_valid_email("nel@example.com"));
+        assert!(!is_valid_email("not-an-email"));
+        assert!(!is_valid_email("bad@domain"));
+        assert!(!is_valid_email("a b@example.com"));
+
+        assert!(is_valid_account_provider("gmail"));
+        assert!(is_valid_account_provider("outlook"));
+        assert!(is_valid_account_provider("proton"));
+        assert!(is_valid_account_provider("custom"));
+        assert!(!is_valid_account_provider("yahoo"));
+
+        assert!(is_valid_https_url("https://mail.example.com/inbox"));
+        assert!(!is_valid_https_url("http://mail.example.com"));
+        assert!(!is_valid_https_url("javascript:alert(1)"));
+        assert!(!is_valid_https_url("https://"));
+
+        assert!(is_valid_settings_section("profile"));
+        assert!(is_valid_settings_section("passwords"));
+        assert!(!is_valid_settings_section("admin"));
+
+        let gmail = crate::ipc::LinkedAccount {
+            id: "g1".to_string(),
+            label: "Work".to_string(),
+            email: "work+1@gmail.com".to_string(),
+            provider: "gmail".to_string(),
+            google_slot: Some(2),
+            custom_url: String::new(),
+            is_primary: false,
+            sort_order: 0,
+        };
+        let url = build_linked_account_url(&gmail).unwrap();
+        assert!(url.starts_with("https://accounts.google.com/AccountChooser?Email=work%2B1%40gmail.com&continue="));
+        assert!(url.contains("%2Fmail%2Fu%2F2%2F"));
+
+        let outlook = crate::ipc::LinkedAccount {
+            provider: "outlook".to_string(),
+            email: "me@outlook.com".to_string(),
+            ..gmail.clone()
+        };
+        assert_eq!(
+            build_linked_account_url(&outlook).unwrap(),
+            "https://outlook.live.com/mail/0/?login_hint=me%40outlook.com"
+        );
+
+        let proton = crate::ipc::LinkedAccount {
+            provider: "proton".to_string(),
+            ..gmail.clone()
+        };
+        assert_eq!(
+            build_linked_account_url(&proton).unwrap(),
+            "https://mail.proton.me/"
+        );
+
+        let custom_bad = crate::ipc::LinkedAccount {
+            provider: "custom".to_string(),
+            custom_url: "http://insecure.example".to_string(),
+            ..gmail.clone()
+        };
+        assert!(build_linked_account_url(&custom_bad).is_none());
+
+        let custom_ok = crate::ipc::LinkedAccount {
+            provider: "custom".to_string(),
+            custom_url: "https://webmail.example.com/".to_string(),
+            ..gmail
+        };
+        assert_eq!(
+            build_linked_account_url(&custom_ok).unwrap(),
+            "https://webmail.example.com/"
+        );
     }
 }

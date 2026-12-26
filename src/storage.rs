@@ -7,9 +7,12 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, OptionalExtension, params};
 
+use serde::{Deserialize, Serialize};
+
 use crate::ipc::{
-    AddonKind, ClearRange, HistoryEntry, InstalledAddon, PasswordSummary, PermissionDecision,
-    PermissionKind, SearchResult, SearchSource, Shortcut, WorkspaceSnapshotSummary,
+    AddonKind, BackdropMode, BrowserSettings, ClearRange, HistoryEntry, InstalledAddon,
+    LinkedAccount, PasswordSummary, PermissionDecision, PermissionKind, SearchResult, SearchSource,
+    Shortcut, UiLayoutMode, UserProfileData, WorkspaceSnapshotSummary,
 };
 
 const SCHEMA_SQL: &str = "
@@ -168,6 +171,32 @@ CREATE TABLE IF NOT EXISTS workspace_snapshots (
     layout_json TEXT NOT NULL,
     tab_count INTEGER NOT NULL,
     created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS user_profile (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    display_name TEXT NOT NULL DEFAULT 'NelHsito',
+    primary_email TEXT NOT NULL DEFAULT '',
+    avatar_path TEXT NOT NULL DEFAULT '',
+    ring_mode TEXT NOT NULL DEFAULT 'auto',
+    google_connected INTEGER NOT NULL DEFAULT 0,
+    google_is_pro INTEGER NOT NULL DEFAULT 0,
+    storage_used_bytes INTEGER NOT NULL DEFAULT 0,
+    storage_limit_bytes INTEGER NOT NULL DEFAULT 0,
+    last_sync_at INTEGER NOT NULL DEFAULT 0
+);
+
+INSERT OR IGNORE INTO user_profile (id) VALUES (1);
+
+CREATE TABLE IF NOT EXISTS linked_accounts (
+    id TEXT PRIMARY KEY,
+    label TEXT NOT NULL,
+    email TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    google_slot INTEGER,
+    custom_url TEXT NOT NULL DEFAULT '',
+    is_primary INTEGER NOT NULL DEFAULT 0,
+    sort_order INTEGER NOT NULL DEFAULT 0
 );
 ";
 
@@ -1371,6 +1400,357 @@ impl Storage {
             .execute("DELETE FROM workspace_snapshots WHERE id = ?1", params![id])?;
         Ok(changed > 0)
     }
+
+    // --- Perfil de usuario y cuentas de correo vinculadas ---
+
+    pub fn get_user_profile(&self) -> rusqlite::Result<UserProfileData> {
+        let row = self
+            .conn
+            .query_row(
+                "SELECT display_name, primary_email, avatar_path, ring_mode,
+                        google_connected, google_is_pro, storage_used_bytes,
+                        storage_limit_bytes, last_sync_at
+                 FROM user_profile WHERE id = 1",
+                [],
+                |row| {
+                    Ok(UserProfileData {
+                        display_name: row.get(0)?,
+                        primary_email: row.get(1)?,
+                        avatar_path: row.get(2)?,
+                        ring_mode: row.get(3)?,
+                        google_connected: row.get::<_, i64>(4)? != 0,
+                        google_is_pro: row.get::<_, i64>(5)? != 0,
+                        storage_used_bytes: row.get::<_, i64>(6)?.max(0) as u64,
+                        storage_limit_bytes: row.get::<_, i64>(7)?.max(0) as u64,
+                        last_sync_at: row.get(8)?,
+                    })
+                },
+            )
+            .optional()?;
+        Ok(row.unwrap_or_default())
+    }
+
+    pub fn update_local_profile(
+        &mut self,
+        display_name: &str,
+        primary_email: &str,
+        ring_mode: &str,
+    ) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "INSERT INTO user_profile (id, display_name, primary_email, ring_mode)
+             VALUES (1, ?1, ?2, ?3)
+             ON CONFLICT(id) DO UPDATE SET
+                 display_name = excluded.display_name,
+                 primary_email = excluded.primary_email,
+                 ring_mode = excluded.ring_mode",
+            params![display_name, primary_email, ring_mode],
+        )?;
+        Ok(())
+    }
+
+    pub fn update_profile_avatar(&mut self, avatar_path: &str) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "INSERT INTO user_profile (id, avatar_path)
+             VALUES (1, ?1)
+             ON CONFLICT(id) DO UPDATE SET avatar_path = excluded.avatar_path",
+            params![avatar_path],
+        )?;
+        Ok(())
+    }
+
+    pub fn update_google_profile_status(
+        &mut self,
+        connected: bool,
+        email: Option<&str>,
+        name: Option<&str>,
+        is_pro: bool,
+        used_bytes: u64,
+        limit_bytes: u64,
+    ) -> rusqlite::Result<()> {
+        self.conn
+            .execute("INSERT OR IGNORE INTO user_profile (id) VALUES (1)", [])?;
+        let used = used_bytes.min(i64::MAX as u64) as i64;
+        let limit = limit_bytes.min(i64::MAX as u64) as i64;
+        self.conn.execute(
+            "UPDATE user_profile
+             SET google_connected = ?1,
+                 primary_email = CASE WHEN ?2 IS NOT NULL AND length(?2) > 0 THEN ?2 ELSE primary_email END,
+                 display_name = CASE WHEN ?3 IS NOT NULL AND length(?3) > 0 THEN ?3 ELSE display_name END,
+                 google_is_pro = ?4,
+                 storage_used_bytes = ?5,
+                 storage_limit_bytes = ?6
+             WHERE id = 1",
+            params![
+                if connected { 1_i64 } else { 0_i64 },
+                email,
+                name,
+                if is_pro { 1_i64 } else { 0_i64 },
+                used,
+                limit,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_profile_last_sync(&mut self, ts: i64) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "INSERT INTO user_profile (id, last_sync_at)
+             VALUES (1, ?1)
+             ON CONFLICT(id) DO UPDATE SET last_sync_at = excluded.last_sync_at",
+            params![ts],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_linked_accounts(&self) -> rusqlite::Result<Vec<LinkedAccount>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, label, email, provider, google_slot, custom_url, is_primary, sort_order
+             FROM linked_accounts
+             ORDER BY is_primary DESC, sort_order ASC, label ASC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            let slot_raw: Option<i64> = row.get(4)?;
+            let google_slot = slot_raw.and_then(|v| u8::try_from(v).ok());
+            Ok(LinkedAccount {
+                id: row.get(0)?,
+                label: row.get(1)?,
+                email: row.get(2)?,
+                provider: row.get(3)?,
+                google_slot,
+                custom_url: row.get(5)?,
+                is_primary: row.get::<_, i64>(6)? != 0,
+                sort_order: row.get(7)?,
+            })
+        })?;
+        rows.collect()
+    }
+
+    pub fn upsert_linked_account(&mut self, account: &LinkedAccount) -> rusqlite::Result<()> {
+        let tx = self.conn.transaction()?;
+        if account.is_primary {
+            tx.execute("UPDATE linked_accounts SET is_primary = 0", [])?;
+        }
+        let slot_val: Option<i64> = account.google_slot.map(i64::from);
+        tx.execute(
+            "INSERT INTO linked_accounts
+                (id, label, email, provider, google_slot, custom_url, is_primary, sort_order)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+             ON CONFLICT(id) DO UPDATE SET
+                 label = excluded.label,
+                 email = excluded.email,
+                 provider = excluded.provider,
+                 google_slot = excluded.google_slot,
+                 custom_url = excluded.custom_url,
+                 is_primary = excluded.is_primary,
+                 sort_order = excluded.sort_order",
+            params![
+                account.id,
+                account.label,
+                account.email,
+                account.provider,
+                slot_val,
+                account.custom_url,
+                if account.is_primary { 1_i64 } else { 0_i64 },
+                account.sort_order,
+            ],
+        )?;
+        tx.commit()
+    }
+
+    pub fn delete_linked_account(&mut self, id: &str) -> rusqlite::Result<bool> {
+        let changed = self
+            .conn
+            .execute("DELETE FROM linked_accounts WHERE id = ?1", params![id])?;
+        Ok(changed > 0)
+    }
+
+    // --- Exportación y merge no destructivo para Drive appDataFolder ---
+
+    pub fn export_sync_snapshot(
+        &self,
+        settings: &BrowserSettings,
+    ) -> rusqlite::Result<SyncSnapshotV1> {
+        let bookmarks = self
+            .list_bookmarks(5000)?
+            .into_iter()
+            .map(|bm| SyncBookmark {
+                url: bm.url,
+                title: bm.title,
+                folder: bm.folder,
+            })
+            .collect();
+
+        let summaries = self.list_workspace_snapshots()?;
+        let mut workspace_snapshots = Vec::with_capacity(summaries.len());
+        for summary in summaries {
+            if let Some((name, layout_json)) = self.get_workspace_snapshot(&summary.id)? {
+                workspace_snapshots.push(SyncWorkspaceSnapshot {
+                    id: summary.id,
+                    name,
+                    layout_json,
+                    tab_count: summary.tab_count,
+                    created_at: summary.created_at,
+                });
+            }
+        }
+
+        let linked_accounts = self.list_linked_accounts()?;
+        let appearance_prefs = SyncAppearancePrefs {
+            theme_accent: settings.theme_accent.clone(),
+            backdrop_mode: settings.backdrop_mode,
+            layout_mode: settings.layout_mode,
+            language: settings.language.clone(),
+            density: "comfortable".to_string(),
+            tab_style: "equal".to_string(),
+        };
+
+        Ok(SyncSnapshotV1 {
+            version: SYNC_SNAPSHOT_VERSION,
+            updated_at: unix_timestamp(),
+            bookmarks,
+            workspace_snapshots,
+            linked_accounts,
+            appearance_prefs,
+        })
+    }
+
+    pub fn merge_sync_snapshot(&mut self, remote: &SyncSnapshotV1) -> rusqlite::Result<MergeStats> {
+        let bm_items: Vec<(String, String, String)> = remote
+            .bookmarks
+            .iter()
+            .filter(|b| !b.url.trim().is_empty())
+            .map(|b| (b.url.clone(), b.title.clone(), b.folder.clone()))
+            .collect();
+        let (bookmarks_added, _) = self.add_bookmarks_batch(&bm_items)?;
+
+        let existing_snapshot_ids: HashSet<String> = self
+            .list_workspace_snapshots()?
+            .into_iter()
+            .map(|s| s.id)
+            .collect();
+        let mut snapshots_added = 0_usize;
+        for snap in &remote.workspace_snapshots {
+            if snap.id.trim().is_empty() || existing_snapshot_ids.contains(&snap.id) {
+                continue;
+            }
+            if serde_json::from_str::<serde_json::Value>(&snap.layout_json).is_err() {
+                continue;
+            }
+            let clean_name = crate::security::sanitize_snapshot_name(Some(&snap.name), 1);
+            self.save_workspace_snapshot(&snap.id, &clean_name, &snap.layout_json, snap.tab_count)?;
+            snapshots_added += 1;
+        }
+
+        let existing_accounts = self.list_linked_accounts()?;
+        let mut existing_keys: HashSet<(String, String)> = existing_accounts
+            .iter()
+            .map(|a| {
+                (
+                    a.provider.trim().to_ascii_lowercase(),
+                    a.email.trim().to_ascii_lowercase(),
+                )
+            })
+            .collect();
+        let mut existing_ids: HashSet<String> =
+            existing_accounts.iter().map(|a| a.id.clone()).collect();
+        let mut accounts_added = 0_usize;
+        for remote_acc in &remote.linked_accounts {
+            let key = (
+                remote_acc.provider.trim().to_ascii_lowercase(),
+                remote_acc.email.trim().to_ascii_lowercase(),
+            );
+            if key.0.is_empty() || key.1.is_empty() || existing_keys.contains(&key) {
+                continue;
+            }
+            let mut candidate = remote_acc.clone();
+            if candidate.id.trim().is_empty() || existing_ids.contains(&candidate.id) {
+                candidate.id = format!("sync-{}-{}", key.0, existing_ids.len() + accounts_added);
+            }
+            candidate.is_primary = false;
+            self.upsert_linked_account(&candidate)?;
+            existing_keys.insert(key);
+            existing_ids.insert(candidate.id);
+            accounts_added += 1;
+        }
+
+        Ok(MergeStats {
+            bookmarks_added,
+            snapshots_added,
+            accounts_added,
+        })
+    }
+}
+
+pub const SYNC_SNAPSHOT_VERSION: u32 = 1;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncBookmark {
+    pub url: String,
+    pub title: String,
+    #[serde(default)]
+    pub folder: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncWorkspaceSnapshot {
+    pub id: String,
+    pub name: String,
+    pub layout_json: String,
+    pub tab_count: usize,
+    #[serde(default)]
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncAppearancePrefs {
+    #[serde(default)]
+    pub theme_accent: String,
+    #[serde(default)]
+    pub backdrop_mode: BackdropMode,
+    #[serde(default = "default_sync_layout_mode")]
+    pub layout_mode: UiLayoutMode,
+    #[serde(default = "default_sync_language")]
+    pub language: String,
+    #[serde(default = "default_sync_density")]
+    pub density: String,
+    #[serde(default = "default_sync_tab_style")]
+    pub tab_style: String,
+}
+
+fn default_sync_layout_mode() -> UiLayoutMode {
+    UiLayoutMode::TopBar
+}
+
+fn default_sync_language() -> String {
+    "en".to_string()
+}
+
+fn default_sync_density() -> String {
+    "comfortable".to_string()
+}
+
+fn default_sync_tab_style() -> String {
+    "equal".to_string()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncSnapshotV1 {
+    pub version: u32,
+    pub updated_at: i64,
+    #[serde(default)]
+    pub bookmarks: Vec<SyncBookmark>,
+    #[serde(default)]
+    pub workspace_snapshots: Vec<SyncWorkspaceSnapshot>,
+    #[serde(default)]
+    pub linked_accounts: Vec<LinkedAccount>,
+    pub appearance_prefs: SyncAppearancePrefs,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct MergeStats {
+    pub bookmarks_added: usize,
+    pub snapshots_added: usize,
+    pub accounts_added: usize,
 }
 
 fn permission_kind_key(kind: PermissionKind) -> &'static str {
@@ -1579,5 +1959,207 @@ mod tests {
         let after = storage.list_workspace_snapshots().unwrap();
         assert_eq!(after.len(), 1);
         assert_eq!(after[0].id, "ws-2");
+    }
+
+    #[test]
+    fn user_profile_and_linked_accounts_crud_is_idempotent() {
+        let mut storage = Storage::open_in_memory().unwrap();
+        storage.init().unwrap();
+
+        let initial = storage.get_user_profile().unwrap();
+        assert_eq!(initial.display_name, "NelHsito");
+        assert_eq!(initial.ring_mode, "auto");
+        assert!(!initial.google_connected);
+        assert!(!initial.google_is_pro);
+
+        storage
+            .update_local_profile("Nel", "nel@example.com", "pro")
+            .unwrap();
+        storage
+            .update_profile_avatar("C:\\profile\\local_avatar.png")
+            .unwrap();
+        storage
+            .update_google_profile_status(
+                true,
+                Some("nel.pro@gmail.com"),
+                Some("Nel Pro"),
+                true,
+                100_000,
+                2_199_023_255_552,
+            )
+            .unwrap();
+        storage.set_profile_last_sync(1_700_000_500).unwrap();
+
+        let updated = storage.get_user_profile().unwrap();
+        assert_eq!(updated.display_name, "Nel Pro");
+        assert_eq!(updated.primary_email, "nel.pro@gmail.com");
+        assert_eq!(updated.avatar_path, "C:\\profile\\local_avatar.png");
+        assert_eq!(updated.ring_mode, "pro");
+        assert!(updated.google_connected);
+        assert!(updated.google_is_pro);
+        assert_eq!(updated.storage_used_bytes, 100_000);
+        assert_eq!(updated.storage_limit_bytes, 2_199_023_255_552);
+        assert_eq!(updated.last_sync_at, 1_700_000_500);
+
+        storage
+            .upsert_linked_account(&LinkedAccount {
+                id: "acc-1".to_string(),
+                label: "Personal".to_string(),
+                email: "me@gmail.com".to_string(),
+                provider: "gmail".to_string(),
+                google_slot: Some(0),
+                custom_url: String::new(),
+                is_primary: true,
+                sort_order: 0,
+            })
+            .unwrap();
+        storage
+            .upsert_linked_account(&LinkedAccount {
+                id: "acc-2".to_string(),
+                label: "Work".to_string(),
+                email: "work@company.com".to_string(),
+                provider: "outlook".to_string(),
+                google_slot: None,
+                custom_url: String::new(),
+                is_primary: true,
+                sort_order: 1,
+            })
+            .unwrap();
+
+        let accounts = storage.list_linked_accounts().unwrap();
+        assert_eq!(accounts.len(), 2);
+        assert_eq!(accounts[0].id, "acc-2");
+        assert!(accounts[0].is_primary);
+        assert!(!accounts[1].is_primary);
+
+        storage.init().unwrap();
+        assert_eq!(storage.list_linked_accounts().unwrap().len(), 2);
+        assert!(storage.delete_linked_account("acc-1").unwrap());
+        assert!(!storage.delete_linked_account("acc-1").unwrap());
+        assert_eq!(storage.list_linked_accounts().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn sync_snapshot_export_omits_passwords_and_merges_non_destructively() {
+        let mut storage = Storage::open_in_memory().unwrap();
+        storage
+            .save_encrypted_password("https://secret.example", "admin", &[1; 12], &[2; 16])
+            .unwrap();
+        storage
+            .add_bookmark("https://local.example", "Local", "work")
+            .unwrap();
+        storage
+            .save_workspace_snapshot(
+                "ws-local",
+                "Local WS",
+                r#"{"kind":"leaf","url":"https://local.example","title":"Local"}"#,
+                1,
+            )
+            .unwrap();
+        storage
+            .upsert_linked_account(&LinkedAccount {
+                id: "local-1".to_string(),
+                label: "Local Gmail".to_string(),
+                email: "same@gmail.com".to_string(),
+                provider: "gmail".to_string(),
+                google_slot: Some(0),
+                custom_url: String::new(),
+                is_primary: true,
+                sort_order: 0,
+            })
+            .unwrap();
+
+        let settings = BrowserSettings::default();
+        let exported = storage.export_sync_snapshot(&settings).unwrap();
+        let exported_json = serde_json::to_string(&exported).unwrap();
+        assert_eq!(exported.version, SYNC_SNAPSHOT_VERSION);
+        assert!(!exported_json.contains("password"));
+        assert!(!exported_json.contains("secret.example"));
+        assert!(!exported_json.contains("access_token"));
+        assert!(!exported_json.contains("refresh_token"));
+
+        let remote = SyncSnapshotV1 {
+            version: 1,
+            updated_at: 1_700_000_000,
+            bookmarks: vec![
+                SyncBookmark {
+                    url: "https://local.example".to_string(),
+                    title: "Overwrite Attempt".to_string(),
+                    folder: "remote".to_string(),
+                },
+                SyncBookmark {
+                    url: "https://remote.example".to_string(),
+                    title: "Remote BM".to_string(),
+                    folder: "sync".to_string(),
+                },
+            ],
+            workspace_snapshots: vec![
+                SyncWorkspaceSnapshot {
+                    id: "ws-local".to_string(),
+                    name: "Remote Overwrite".to_string(),
+                    layout_json: r#"{"kind":"leaf","url":"https://evil.example","title":"X"}"#
+                        .to_string(),
+                    tab_count: 1,
+                    created_at: 100,
+                },
+                SyncWorkspaceSnapshot {
+                    id: "ws-remote".to_string(),
+                    name: "Remote WS".to_string(),
+                    layout_json: r#"{"kind":"leaf","url":"https://remote.example","title":"R"}"#
+                        .to_string(),
+                    tab_count: 1,
+                    created_at: 200,
+                },
+                SyncWorkspaceSnapshot {
+                    id: "ws-bad".to_string(),
+                    name: "Bad JSON".to_string(),
+                    layout_json: "{not-json".to_string(),
+                    tab_count: 1,
+                    created_at: 201,
+                },
+            ],
+            linked_accounts: vec![
+                LinkedAccount {
+                    id: "remote-dup".to_string(),
+                    label: "Should Not Overwrite".to_string(),
+                    email: "SAME@gmail.com".to_string(),
+                    provider: "GMAIL".to_string(),
+                    google_slot: Some(3),
+                    custom_url: String::new(),
+                    is_primary: true,
+                    sort_order: 9,
+                },
+                LinkedAccount {
+                    id: "local-1".to_string(),
+                    label: "Second Inbox".to_string(),
+                    email: "second@proton.me".to_string(),
+                    provider: "proton".to_string(),
+                    google_slot: None,
+                    custom_url: String::new(),
+                    is_primary: true,
+                    sort_order: 2,
+                },
+            ],
+            appearance_prefs: exported.appearance_prefs.clone(),
+        };
+
+        let stats = storage.merge_sync_snapshot(&remote).unwrap();
+        assert_eq!(stats.bookmarks_added, 1);
+        assert_eq!(stats.snapshots_added, 1);
+        assert_eq!(stats.accounts_added, 1);
+
+        let local_ws = storage.get_workspace_snapshot("ws-local").unwrap().unwrap();
+        assert_eq!(local_ws.0, "Local WS");
+        assert!(storage.get_workspace_snapshot("ws-remote").unwrap().is_some());
+        assert!(storage.get_workspace_snapshot("ws-bad").unwrap().is_none());
+
+        let accounts = storage.list_linked_accounts().unwrap();
+        assert_eq!(accounts.len(), 2);
+        let gmail = accounts.iter().find(|a| a.provider == "gmail").unwrap();
+        assert_eq!(gmail.label, "Local Gmail");
+        assert!(gmail.is_primary);
+        let proton = accounts.iter().find(|a| a.provider == "proton").unwrap();
+        assert!(!proton.is_primary);
+        assert_ne!(proton.id, "local-1");
     }
 }

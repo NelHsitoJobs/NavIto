@@ -133,6 +133,14 @@
             <rect x="3" y="13" width="8" height="8" rx="1.5" />
           </svg>
         </button>
+        <button id="btn-profile" class="icon-btn profile-btn ring-none" type="button" title="Profile, Sync &amp; Emails" aria-label="Profile, Sync &amp; Emails" data-i18n-title="prof.btn_title">
+          <span class="avatar-ring">
+            <span class="avatar-inner">
+              <span id="toolbar-avatar-fallback" class="avatar-fallback">N</span>
+              <img id="toolbar-avatar-img" class="avatar-img hidden" alt="" />
+            </span>
+          </span>
+        </button>
         <button id="btn-more" class="icon-btn more-btn" type="button" title="More actions" aria-label="More actions" data-i18n-title="ui.more_actions">
           <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
             <circle cx="12" cy="5" r="1" /><circle cx="12" cy="12" r="1" /><circle cx="12" cy="19" r="1" />
@@ -254,6 +262,54 @@
       </div>
     </div>
     <div id="chrome-toast" class="chrome-toast hidden" role="status" aria-live="polite"></div>
+  </div>
+
+  <div id="profile-overlay" class="profile-overlay hidden" role="dialog" aria-label="Profile &amp; Accounts" data-i18n-aria="prof.title">
+    <div class="profile-head">
+      <div id="pop-avatar-ring" class="profile-avatar-lg ring-none">
+        <span class="avatar-inner">
+          <span id="pop-avatar-fallback" class="avatar-fallback">N</span>
+          <img id="pop-avatar-img" class="avatar-img hidden" alt="" />
+        </span>
+      </div>
+      <div class="profile-meta">
+        <div class="profile-name-row">
+          <span id="pop-display-name" class="profile-display-name">NelHsito</span>
+          <span id="pop-pro-pill" class="profile-pro-pill hidden" data-i18n="prof.pro_badge">PRO</span>
+        </div>
+        <span id="pop-primary-email" class="profile-email"></span>
+        <span id="pop-quota" class="profile-quota"></span>
+        <span id="pop-last-sync" class="profile-last-sync"></span>
+      </div>
+    </div>
+    <div class="profile-sync-actions">
+      <button id="btn-pop-sync" class="profile-primary-btn hidden" type="button" data-i18n="prof.sync_now">Sync now</button>
+      <button id="btn-pop-signin" class="profile-primary-btn" type="button" data-i18n="prof.sign_in">Sign in with Google</button>
+    </div>
+    <div class="more-divider" role="separator"></div>
+    <div class="more-section-label" data-i18n="prof.emails_title">Linked email accounts</div>
+    <div id="pop-accounts-list" class="profile-accounts-list"></div>
+    <button id="btn-pop-add-email" class="more-item" type="button">
+      <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
+        <path d="M8 3v10M3 8h10" />
+      </svg>
+      <span class="more-item-label" data-i18n="prof.add_email">+ Add email / Gmail</span>
+    </button>
+    <div class="more-divider" role="separator"></div>
+    <button id="btn-pop-passwords" class="more-item" type="button">
+      <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="5" y="10.5" width="14" height="9.5" rx="2.5" />
+        <path d="M8 10.5V7.8a4 4 0 0 1 8 0v2.7" />
+      </svg>
+      <span class="more-item-label" data-i18n="prof.manage_passwords">Manage passwords</span>
+    </button>
+    <button id="btn-pop-settings" class="more-item" type="button">
+      <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+        <circle cx="12" cy="8" r="4" />
+        <path d="M4 20c0-4 3.6-7 8-7s8 3 8 7" />
+      </svg>
+      <span class="more-item-label" data-i18n="prof.open_settings">Profile settings</span>
+    </button>
   </div>
 
   <div id="more-menu" class="more-menu hidden" role="menu" aria-label="More actions" data-i18n-aria="ui.more_actions">

@@ -23,6 +23,13 @@
           </svg>
           <span data-i18n="set.nav_appearance">Appearance &amp; Layout</span>
         </button>
+        <button class="nav-item" type="button" data-section="profile">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="8.2" r="3.6" />
+            <path d="M4.8 19.5c0-3.6 3.2-6.2 7.2-6.2s7.2 2.6 7.2 6.2" />
+          </svg>
+          <span data-i18n="set.nav_profile">Profile &amp; Sync</span>
+        </button>
         <button class="nav-item" type="button" data-section="history">
           <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">
             <circle cx="12" cy="12" r="8.2" />
@@ -328,6 +335,117 @@
             <button id="btn-reset-file-manager" class="btn secondary" type="button" data-i18n="set.reset_auto">Reset automatic</button>
             <button id="btn-pick-file-manager" class="btn primary" type="button" data-i18n="set.pick_exe">Choose .exe...</button>
           </div>
+        </div>
+      </section>
+
+      <section id="sec-profile" class="panel-section hidden">
+        <header class="section-header">
+          <h1 data-i18n="set.h_profile">Profile &amp; Google Sync</h1>
+          <p data-i18n="set.p_profile">Manage your local identity, avatar ring, Google Drive sync, and linked email accounts.</p>
+        </header>
+
+        <div class="card">
+          <div class="card-block">
+            <h2 data-i18n="set.prof_identity_title">Local Identity &amp; Avatar</h2>
+            <p class="card-sub" data-i18n="set.prof_identity_sub">Your profile works completely offline without signing in.</p>
+          </div>
+          <div class="profile-settings-head">
+            <div id="set-avatar-ring" class="profile-avatar-lg ring-none">
+              <span class="avatar-inner">
+                <span id="set-avatar-fallback" class="avatar-fallback">N</span>
+                <img id="set-avatar-img" class="avatar-img hidden" alt="" />
+              </span>
+            </div>
+            <div class="profile-settings-actions">
+              <div class="profile-name-row">
+                <strong id="set-profile-name-preview">NelHsito</strong>
+                <span id="set-pro-pill" class="profile-pro-pill hidden" data-i18n="prof.pro_badge">PRO</span>
+              </div>
+              <span id="set-google-quota-preview" class="card-sub"></span>
+              <button id="btn-pick-local-avatar" class="btn secondary small" type="button" data-i18n="set.prof_pick_avatar">Choose local avatar...</button>
+            </div>
+          </div>
+          <div class="card-divider"></div>
+          <div class="controls-grid">
+            <label class="field">
+              <span data-i18n="set.prof_display_name">Display name</span>
+              <input id="prof-display-name" type="text" maxlength="64" placeholder="NelHsito" />
+            </label>
+            <label class="field">
+              <span data-i18n="set.prof_primary_email">Primary email</span>
+              <input id="prof-primary-email" type="email" maxlength="254" placeholder="you@gmail.com" />
+            </label>
+          </div>
+          <label class="field">
+            <span data-i18n="set.prof_ring_mode">Avatar ring style</span>
+            <select id="prof-ring-mode">
+              <option value="auto" data-i18n="set.prof_ring_auto">Auto (Pro when &gt; 15 GB)</option>
+              <option value="pro" data-i18n="set.prof_ring_pro">Google Pro gradient</option>
+              <option value="accent" data-i18n="set.prof_ring_accent">Theme accent</option>
+              <option value="none" data-i18n="set.prof_ring_none">None</option>
+            </select>
+          </label>
+          <div class="row-actions end">
+            <button id="btn-save-profile" class="btn primary" type="button" data-i18n="set.prof_save">Save profile</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <div class="card-block">
+              <h2 data-i18n="set.google_title">Google OAuth &amp; Drive Sync</h2>
+              <p class="card-sub" data-i18n="set.google_sub">Syncs bookmarks, Workspace Snapshots, linked accounts, and appearance prefs to Drive appDataFolder. Passwords stay 100% local under DPAPI.</p>
+            </div>
+            <span id="google-cfg-badge" class="status-chip" data-i18n="set.google_cfg_missing">Not configured yet</span>
+          </div>
+          <div class="card-divider"></div>
+          <div class="controls-grid">
+            <label class="field">
+              <span data-i18n="set.google_client_id">OAuth Client ID</span>
+              <input id="google-client-id" type="text" autocomplete="off" spellcheck="false" placeholder="YOUR_CLIENT_ID.apps.googleusercontent.com" />
+            </label>
+            <label class="field">
+              <span data-i18n="set.google_client_secret">OAuth Client Secret</span>
+              <input id="google-client-secret" type="password" autocomplete="off" spellcheck="false" placeholder="Stored locally — never shown" data-i18n-placeholder="set.google_secret_ph" />
+            </label>
+          </div>
+          <div class="row-actions end">
+            <button id="btn-save-google-cfg" class="btn secondary" type="button" data-i18n="set.google_save_cfg">Save OAuth credentials</button>
+          </div>
+          <div class="card-divider"></div>
+          <div class="google-sync-bar">
+            <div class="google-sync-meta">
+              <span id="google-conn-status" class="row-label" data-i18n="prof.not_connected">Not connected to Google</span>
+              <span id="google-sync-detail" class="row-hint"></span>
+            </div>
+            <div class="row-actions">
+              <button id="btn-google-signin" class="btn primary" type="button" data-i18n="prof.sign_in">Sign in with Google</button>
+              <button id="btn-google-sync" class="btn primary hidden" type="button" data-i18n="prof.sync_now">Sync now</button>
+              <button id="btn-google-signout" class="btn danger hidden" type="button" data-i18n="prof.sign_out">Disconnect</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-block">
+            <h2 data-i18n="set.accounts_title">Linked Email Accounts</h2>
+            <p class="card-sub" data-i18n="set.accounts_sub">Open multiple Gmail, Outlook, Proton, or custom HTTPS webmail accounts in 1 click.</p>
+          </div>
+          <form id="add-account-form" class="add-account-grid">
+            <input id="acc-label" type="text" maxlength="48" placeholder="Label (e.g. Work)" data-i18n-placeholder="set.acc_label_ph" />
+            <input id="acc-email" type="email" maxlength="254" placeholder="Email address" data-i18n-placeholder="set.acc_email_ph" />
+            <select id="acc-provider">
+              <option value="gmail" data-i18n="set.google_prov_gmail">Gmail</option>
+              <option value="outlook" data-i18n="set.google_prov_outlook">Outlook</option>
+              <option value="proton" data-i18n="set.google_prov_proton">Proton Mail</option>
+              <option value="custom" data-i18n="set.google_prov_custom">Custom HTTPS</option>
+            </select>
+            <input id="acc-slot" type="number" min="0" max="15" placeholder="Slot (0, 1…)" data-i18n-placeholder="set.acc_slot_ph" />
+            <input id="acc-custom-url" class="hidden" type="url" placeholder="https://webmail.example.com" data-i18n-placeholder="set.acc_url_ph" />
+            <button class="btn primary" type="submit" data-i18n="set.acc_add">Add account</button>
+          </form>
+          <div class="card-divider"></div>
+          <ul id="linked-accounts-list" class="passwords-list"></ul>
         </div>
       </section>
 

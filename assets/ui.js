@@ -12,6 +12,25 @@ const btnAddons = document.getElementById("btn-addons");
 const btnReader = document.getElementById("btn-reader");
 const btnMore = document.getElementById("btn-more");
 const moreMenu = document.getElementById("more-menu");
+const btnProfile = document.getElementById("btn-profile");
+const profileOverlay = document.getElementById("profile-overlay");
+const toolbarAvatarImg = document.getElementById("toolbar-avatar-img");
+const toolbarAvatarFallback = document.getElementById("toolbar-avatar-fallback");
+const popAvatarRing = document.getElementById("pop-avatar-ring");
+const popAvatarImg = document.getElementById("pop-avatar-img");
+const popAvatarFallback = document.getElementById("pop-avatar-fallback");
+const popDisplayName = document.getElementById("pop-display-name");
+const popProPill = document.getElementById("pop-pro-pill");
+const popPrimaryEmail = document.getElementById("pop-primary-email");
+const popQuota = document.getElementById("pop-quota");
+const popLastSync = document.getElementById("pop-last-sync");
+const btnPopSync = document.getElementById("btn-pop-sync");
+const btnPopSignin = document.getElementById("btn-pop-signin");
+const popAccountsList = document.getElementById("pop-accounts-list");
+const btnPopAddEmail = document.getElementById("btn-pop-add-email");
+const btnPopPasswords = document.getElementById("btn-pop-passwords");
+const btnPopSettings = document.getElementById("btn-pop-settings");
+let currentProfileState = null;
 const menuNewTab = document.getElementById("menu-new-tab");
 const menuNewWindow = document.getElementById("menu-new-window");
 const menuHistory = document.getElementById("menu-history");
@@ -222,6 +241,160 @@ function closeMoreMenu() {
   syncChromeOverlayRects();
 }
 
+function closeProfileOverlay() {
+  if (!profileOverlay || profileOverlay.classList.contains("hidden")) {
+    return;
+  }
+  profileOverlay.classList.add("hidden");
+  if (btnProfile) {
+    btnProfile.classList.remove("active");
+  }
+  syncChromeOverlayRects();
+}
+
+function formatStorageQuota(bytes) {
+  const num = Number(bytes || 0);
+  if (!Number.isFinite(num) || num <= 0) return "";
+  const gib = 1024 * 1024 * 1024;
+  const tib = gib * 1024;
+  if (num >= tib * 0.9) return (num / tib).toFixed(num % tib === 0 ? 0 : 1) + " TB";
+  if (num >= gib * 0.9) return (num / gib).toFixed(num >= 100 * gib ? 0 : 1) + " GB";
+  return Math.max(1, Math.round(num / (1024 * 1024))) + " MB";
+}
+
+function formatSyncTime(tsSeconds) {
+  const num = Number(tsSeconds || 0);
+  if (!Number.isFinite(num) || num <= 0) return tr("prof.never_synced");
+  try {
+    const dt = new Date(num * 1000);
+    return tr("prof.last_sync", { time: dt.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) });
+  } catch (_) {
+    return tr("prof.never_synced");
+  }
+}
+
+function applyRingClass(el, ringMode, isPro) {
+  if (!el) return;
+  el.classList.remove("ring-pro", "ring-accent", "ring-none");
+  const mode = String(ringMode || "auto");
+  if (mode === "pro" || (mode === "auto" && isPro)) {
+    el.classList.add("ring-pro");
+  } else if (mode === "accent") {
+    el.classList.add("ring-accent");
+  } else {
+    el.classList.add("ring-none");
+  }
+}
+
+function applyAvatarElement(imgEl, fallbackEl, avatarUrl, displayName) {
+  const initial = (String(displayName || "N").trim().charAt(0) || "N").toUpperCase();
+  if (fallbackEl) {
+    fallbackEl.textContent = initial;
+  }
+  if (!imgEl) return;
+  if (avatarUrl) {
+    imgEl.onload = () => {
+      imgEl.classList.remove("hidden");
+      if (fallbackEl) fallbackEl.classList.add("hidden");
+    };
+    imgEl.onerror = () => {
+      imgEl.classList.add("hidden");
+      if (fallbackEl) fallbackEl.classList.remove("hidden");
+    };
+    imgEl.src = avatarUrl;
+  } else {
+    imgEl.removeAttribute("src");
+    imgEl.classList.add("hidden");
+    if (fallbackEl) fallbackEl.classList.remove("hidden");
+  }
+}
+
+function renderProfileState(payload) {
+  if (!payload || !payload.profile) return;
+  currentProfileState = payload;
+  const profile = payload.profile;
+  const google = payload.google || {};
+  const accounts = Array.isArray(payload.accounts) ? payload.accounts : [];
+  const isPro = Boolean(google.is_pro || profile.google_is_pro);
+  const connected = Boolean(google.connected);
+  const syncing = Boolean(google.syncing);
+  const displayName = profile.display_name || "NelHsito";
+
+  applyRingClass(btnProfile, profile.ring_mode, isPro);
+  applyRingClass(popAvatarRing, profile.ring_mode, isPro);
+  applyAvatarElement(toolbarAvatarImg, toolbarAvatarFallback, payload.avatar_url, displayName);
+  applyAvatarElement(popAvatarImg, popAvatarFallback, payload.avatar_url, displayName);
+
+  if (popDisplayName) popDisplayName.textContent = displayName;
+  if (popProPill) popProPill.classList.toggle("hidden", !isPro);
+  if (popPrimaryEmail) {
+    popPrimaryEmail.textContent = profile.primary_email || tr("prof.local_account");
+  }
+  if (popQuota) {
+    if (connected && Number(google.storage_limit_bytes || 0) > 0) {
+      const limit = formatStorageQuota(google.storage_limit_bytes);
+      const used = formatStorageQuota(google.storage_used_bytes);
+      popQuota.textContent = used
+        ? tr("prof.quota_used_fmt", { used, limit })
+        : tr("prof.quota_fmt", { limit });
+    } else if (connected) {
+      popQuota.textContent = tr("prof.connected");
+    } else {
+      popQuota.textContent = tr("prof.not_connected");
+    }
+  }
+  if (popLastSync) {
+    popLastSync.textContent = syncing ? tr("prof.syncing") : formatSyncTime(google.last_sync_at);
+  }
+  if (btnPopSync) {
+    btnPopSync.classList.toggle("hidden", !connected);
+    btnPopSync.disabled = syncing;
+    btnPopSync.textContent = syncing ? tr("prof.syncing") : tr("prof.sync_now");
+  }
+  if (btnPopSignin) {
+    btnPopSignin.classList.toggle("hidden", connected);
+    btnPopSignin.disabled = syncing;
+  }
+
+  if (popAccountsList) {
+    while (popAccountsList.firstChild) {
+      popAccountsList.removeChild(popAccountsList.firstChild);
+    }
+    if (accounts.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "profile-empty-note";
+      empty.textContent = tr("prof.emails_empty");
+      popAccountsList.appendChild(empty);
+    } else {
+      for (const acc of accounts) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "profile-account-item";
+        btn.addEventListener("click", () => {
+          closeProfileOverlay();
+          sendIpc({ type: "OpenLinkedAccount", id: acc.id });
+        });
+        const badge = document.createElement("span");
+        badge.className = "profile-account-badge";
+        badge.textContent = String(acc.provider || "m").charAt(0).toUpperCase();
+        const textWrap = document.createElement("span");
+        textWrap.className = "profile-account-text";
+        const lbl = document.createElement("span");
+        lbl.className = "profile-account-label";
+        lbl.textContent = acc.label || acc.email || acc.provider;
+        const mail = document.createElement("span");
+        mail.className = "profile-account-email";
+        mail.textContent = acc.email || acc.custom_url || "";
+        textWrap.appendChild(lbl);
+        textWrap.appendChild(mail);
+        btn.appendChild(badge);
+        btn.appendChild(textWrap);
+        popAccountsList.appendChild(btn);
+      }
+    }
+  }
+}
+
 function syncOverlayTopOffset() {
   if (document.body.classList.contains("layout-sidebar")) {
     document.documentElement.style.setProperty("--resource-top", "0px");
@@ -234,7 +407,7 @@ function syncOverlayTopOffset() {
 }
 
 function syncChromeOverlayRects() {
-  const candidates = [moreMenu, paletteOverlay, tilingOverlay, permissionOverlay, screenshotCard, chromeToast, updateNotesPanel, peekHeader];
+  const candidates = [moreMenu, profileOverlay, paletteOverlay, tilingOverlay, permissionOverlay, screenshotCard, chromeToast, updateNotesPanel, peekHeader];
   const anyVisible = candidates.some((el) => el && !el.classList.contains("hidden")) || peekOpen;
   document.documentElement.classList.toggle("overlay-open", anyVisible);
   document.body.classList.toggle("overlay-open", anyVisible);
@@ -434,6 +607,9 @@ function applyBrowserSettings(settings) {
   const root = document.documentElement;
   if (typeof settings.language === "string" && window.applyLanguage) {
     window.applyLanguage(settings.language);
+    if (currentProfileState) {
+      renderProfileState(currentProfileState);
+    }
   }
   const accent = settings.accent_color || settings.theme_accent;
   if (accent) {
@@ -722,6 +898,7 @@ function syncResourceTopOffset() {
 
 function openResourceMonitor() {
   closeMoreMenu();
+  closeProfileOverlay();
   closeTiling();
   closeDownloads();
   closeFind();
@@ -958,6 +1135,7 @@ function openTiling() {
     return;
   }
   closeMoreMenu();
+  closeProfileOverlay();
   closePalette(false);
   closeDownloads();
   closeFind();
@@ -1425,6 +1603,7 @@ function sourceLabel(source, url) {
 
 function openPalette() {
   closeMoreMenu();
+  closeProfileOverlay();
   closeTiling();
   closeFind();
   closeDownloads();
@@ -1595,6 +1774,7 @@ function renderDownloads() {
 
 function openDownloads() {
   closeMoreMenu();
+  closeProfileOverlay();
   closePalette(false);
   closeFind();
   closeTiling();
@@ -1671,6 +1851,7 @@ function respondPermission(allow) {
 
 function openFind() {
   closeMoreMenu();
+  closeProfileOverlay();
   closePalette(false);
   closeDownloads();
   closeTiling();
@@ -2314,7 +2495,14 @@ window.__rustyNavReceive = (event) => {
     closeResourceMonitor(false);
   } else if (event.type === "CloseMoreMenu") {
     closeMoreMenu();
+    closeProfileOverlay();
     closeTiling();
+  } else if (event.type === "ProfileStateUpdated") {
+    renderProfileState(event);
+  } else if (event.type === "GoogleSyncResult") {
+    if (event.message) {
+      showChromeToast(event.message);
+    }
   } else if (event.type === "ReaderModeChanged") {
     if (event.tab_id === activeTabId) {
       readerModeActive = Boolean(event.active);
@@ -2433,6 +2621,7 @@ if (btnMore && moreMenu) {
     const opening = moreMenu.classList.contains("hidden");
     if (opening) {
       closeTabContextMenu();
+      closeProfileOverlay();
       closeTiling();
       closeFind();
       closePalette(false);
@@ -2448,8 +2637,62 @@ if (btnMore && moreMenu) {
     }
   });
 }
+if (btnProfile && profileOverlay) {
+  btnProfile.addEventListener("click", (event) => {
+    event.stopPropagation();
+    const opening = profileOverlay.classList.contains("hidden");
+    if (opening) {
+      closeTabContextMenu();
+      closeMoreMenu();
+      closeResourceMonitor(false);
+      closeTiling();
+      closeFind();
+      closePalette(false);
+      if (currentPanelMode !== "closed" && currentPanelMode !== "prompt") {
+        sendIpc({ type: "CloseAddonsPanel" });
+      }
+      syncOverlayTopOffset();
+      profileOverlay.classList.remove("hidden");
+      btnProfile.classList.add("active");
+      syncChromeOverlayRects();
+      sendIpc({ type: "GetProfileState" });
+    } else {
+      closeProfileOverlay();
+    }
+  });
+}
+if (btnPopSync) {
+  btnPopSync.addEventListener("click", () => {
+    sendIpc({ type: "SyncNowGoogle" });
+  });
+}
+if (btnPopSignin) {
+  btnPopSignin.addEventListener("click", () => {
+    closeProfileOverlay();
+    sendIpc({ type: "SignInGoogle" });
+  });
+}
+if (btnPopAddEmail) {
+  btnPopAddEmail.addEventListener("click", () => {
+    closeProfileOverlay();
+    sendIpc({ type: "OpenSettingsSection", section: "profile" });
+  });
+}
+if (btnPopPasswords) {
+  btnPopPasswords.addEventListener("click", () => {
+    closeProfileOverlay();
+    sendIpc({ type: "OpenSettingsSection", section: "passwords" });
+  });
+}
+if (btnPopSettings) {
+  btnPopSettings.addEventListener("click", () => {
+    closeProfileOverlay();
+    sendIpc({ type: "OpenSettingsSection", section: "profile" });
+  });
+}
 btnAddons.addEventListener("click", () => {
   closeMoreMenu();
+  closeProfileOverlay();
   sendIpc({ type: "ToggleAddonsPanel" });
 });
 if (btnReader) {
@@ -2573,7 +2816,10 @@ if (menuCheckUpdates) {
     showChromeToast(tr("ui.menu_checking_updates"));
   });
 }
-btnShield.addEventListener("click", () => sendIpc({ type: "ToggleShieldsPanel" }));
+btnShield.addEventListener("click", () => {
+  closeProfileOverlay();
+  sendIpc({ type: "ToggleShieldsPanel" });
+});
 if (btnEco) {
   btnEco.addEventListener("click", () => sendIpc({ type: "ToggleEcoMode" }));
 }
@@ -3080,6 +3326,9 @@ document.addEventListener("mousedown", (event) => {
   if (moreMenu && !moreMenu.classList.contains("hidden") && !moreMenu.contains(event.target) && (!btnMore || !btnMore.contains(event.target))) {
     closeMoreMenu();
   }
+  if (profileOverlay && !profileOverlay.classList.contains("hidden") && !profileOverlay.contains(event.target) && (!btnProfile || !btnProfile.contains(event.target))) {
+    closeProfileOverlay();
+  }
   if (contextTabId !== null && !tabContextMenu.contains(event.target)) {
     closeTabContextMenu();
   }
@@ -3133,6 +3382,9 @@ document.addEventListener("keydown", (event) => {
     if (moreMenu && !moreMenu.classList.contains("hidden")) {
       event.preventDefault();
       closeMoreMenu();
+    } else if (profileOverlay && !profileOverlay.classList.contains("hidden")) {
+      event.preventDefault();
+      closeProfileOverlay();
     } else if (resourceOpen) {
       event.preventDefault();
       closeResourceMonitor(true);

@@ -353,13 +353,23 @@ mod win_dpapi {
 }
 
 #[cfg(target_os = "windows")]
-fn dpapi_protect(data: &[u8]) -> Result<Vec<u8>, String> {
+pub(crate) fn dpapi_protect(data: &[u8]) -> Result<Vec<u8>, String> {
     win_dpapi::protect(data)
 }
 
 #[cfg(target_os = "windows")]
-fn dpapi_unprotect(data: &[u8]) -> Result<Vec<u8>, String> {
+pub(crate) fn dpapi_unprotect(data: &[u8]) -> Result<Vec<u8>, String> {
     win_dpapi::unprotect(data)
+}
+
+#[cfg(not(target_os = "windows"))]
+pub(crate) fn dpapi_protect(_data: &[u8]) -> Result<Vec<u8>, String> {
+    Err("DPAPI is only available on Windows".to_string())
+}
+
+#[cfg(not(target_os = "windows"))]
+pub(crate) fn dpapi_unprotect(_data: &[u8]) -> Result<Vec<u8>, String> {
+    Err("DPAPI is only available on Windows".to_string())
 }
 
 // --- Pruebas unitarias de cifrado ---

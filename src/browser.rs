@@ -311,6 +311,10 @@ pub struct BrowserApp {
     auto_hibernate_ticker_started: bool,
     peek: Option<PeekState>,
     pending_screenshot: Option<PendingScreenshot>,
+    google_syncing: bool,
+    google_last_error: Option<String>,
+    profile_avatar_version: u64,
+    pending_settings_section: Option<String>,
     reconcile_gen: Arc<AtomicU64>,
     proxy: EventLoopProxy<AppEvent>,
     #[cfg(target_os = "linux")]
@@ -530,6 +534,10 @@ impl BrowserApp {
             auto_hibernate_ticker_started: false,
             peek: None,
             pending_screenshot: None,
+            google_syncing: false,
+            google_last_error: None,
+            profile_avatar_version: 1,
+            pending_settings_section: None,
             reconcile_gen: Arc::new(AtomicU64::new(0)),
             proxy,
             #[cfg(target_os = "linux")]
@@ -1890,6 +1898,140 @@ impl BrowserApp {
                 }
                 FlowAction::Continue
             }
+            AppEvent::GoogleAuthOpenUrl { url } => {
+                if security::is_valid_https_url(&url) {
+                    if self.main_window_hidden {
+                        self.window.set_visible(true);
+                        self.main_window_hidden = false;
+                    }
+                    self.window.set_focus();
+                    let _ = self.create_tab(&url);
+                    self.broadcast_tabs();
+                    self.save_session();
+                }
+                FlowAction::Continue
+            }
+            AppEvent::GoogleAuthCompleted { result } => {
+                self.google_syncing = false;
+                match result {
+                    Ok(success) => {
+                        let p = success.profile;
+                        if let Some(avatar_path) = p.avatar_path.as_deref() {
+                            if let Err(err) = self.storage.update_profile_avatar(avatar_path) {
+                                eprintln!("[profile] failed to persist Google avatar path: {err}");
+                            }
+                            self.profile_avatar_version =
+                                self.profile_avatar_version.wrapping_add(1);
+                        }
+                        if let Err(err) = self.storage.update_google_profile_status(
+                            true,
+                            p.email.as_deref(),
+                            p.name.as_deref(),
+                            p.is_pro,
+                            p.storage_used_bytes,
+                            p.storage_limit_bytes,
+                        ) {
+                            eprintln!("[profile] failed to update Google profile status: {err}");
+                        }
+                        self.google_last_error = None;
+                        self.emit_profile_state();
+                        let msg = if p.is_pro {
+                            "Google connected (Pro plan detected).".to_string()
+                        } else {
+                            "Google connected.".to_string()
+                        };
+                        self.emit_google_sync_result(true, msg, p.is_pro);
+                    }
+                    Err(err) => {
+                        eprintln!("[profile] Google OAuth error: {err}");
+                        self.google_last_error = Some(err.clone());
+                        self.emit_profile_state();
+                        self.emit_google_sync_result(false, err, false);
+                    }
+                }
+                FlowAction::Continue
+            }
+            AppEvent::GoogleSyncCompleted { result } => {
+                self.google_syncing = false;
+                match result {
+                    Ok(outcome) => {
+                        let p = outcome.profile;
+                        if let Some(avatar_path) = p.avatar_path.as_deref() {
+                            if let Err(err) = self.storage.update_profile_avatar(avatar_path) {
+                                eprintln!("[profile] failed to persist synced avatar path: {err}");
+                            }
+                            self.profile_avatar_version =
+                                self.profile_avatar_version.wrapping_add(1);
+                        }
+                        if let Err(err) = self.storage.update_google_profile_status(
+                            true,
+                            p.email.as_deref(),
+                            p.name.as_deref(),
+                            p.is_pro,
+                            p.storage_used_bytes,
+                            p.storage_limit_bytes,
+                        ) {
+                            eprintln!("[profile] failed to update synced Google status: {err}");
+                        }
+                        let stats = match self.storage.merge_sync_snapshot(&outcome.merged_snapshot)
+                        {
+                            Ok(stats) => stats,
+                            Err(err) => {
+                                let msg = format!("Failed to merge remote sync snapshot: {err}");
+                                eprintln!("[profile] {msg}");
+                                self.google_last_error = Some(msg.clone());
+                                self.emit_profile_state();
+                                self.emit_google_sync_result(false, msg, p.is_pro);
+                                return FlowAction::Continue;
+                            }
+                        };
+                        if let Err(err) = self.storage.set_profile_last_sync(outcome.synced_at) {
+                            eprintln!("[profile] failed to update last_sync_at: {err}");
+                        }
+                        self.google_last_error = None;
+                        self.emit_profile_state();
+                        self.emit_bookmarks();
+                        self.emit_workspace_snapshots();
+                        let msg = format!(
+                            "Synced (+{} bookmarks, +{} workspaces, +{} accounts).",
+                            stats.bookmarks_added, stats.snapshots_added, stats.accounts_added
+                        );
+                        self.emit_google_sync_result(true, msg, p.is_pro);
+                    }
+                    Err(err) => {
+                        eprintln!("[profile] Google sync error: {err}");
+                        self.google_last_error = Some(err.clone());
+                        self.emit_profile_state();
+                        self.emit_google_sync_result(false, err, false);
+                    }
+                }
+                FlowAction::Continue
+            }
+            AppEvent::LocalAvatarPicked { result } => {
+                match result {
+                    Ok(path) => {
+                        if let Err(err) = self.storage.update_profile_avatar(&path) {
+                            eprintln!("[profile] failed to save local avatar path: {err}");
+                            self.emit_google_sync_result(
+                                false,
+                                "Failed to save local avatar.".to_string(),
+                                false,
+                            );
+                        } else {
+                            self.profile_avatar_version =
+                                self.profile_avatar_version.wrapping_add(1);
+                            self.emit_profile_state();
+                        }
+                    }
+                    Err(err) => {
+                        if err != "cancelled" {
+                            eprintln!("[profile] local avatar error: {err}");
+                            self.emit_google_sync_result(false, err, false);
+                        }
+                    }
+                }
+                FlowAction::Continue
+            }
             AppEvent::Ipc { source, message } => self.handle_ipc(source, &message, target),
             AppEvent::DetachedIpc { window_id, message } => {
                 self.handle_detached_ipc(window_id, &message, target)
@@ -1908,6 +2050,9 @@ impl BrowserApp {
                         },
                     );
                     self.broadcast_detached_tabs(window_id);
+                    if let Some(detached) = self.detached_windows.get(&window_id) {
+                        send_event_to_webview(&detached.chrome_ui, &self.build_profile_state_event());
+                    }
                     if let Some(active) = detached.tabs.active_tab() {
                         send_event_to_webview(
                             &detached.chrome_ui,
@@ -3250,6 +3395,13 @@ impl BrowserApp {
                 if kind == "chrome" {
                     self.emit_downloads_list();
                     self.emit_workspace_snapshots();
+                    self.emit_profile_state();
+                }
+                if kind == "settings" {
+                    self.emit_profile_state();
+                    if let Some(section) = self.pending_settings_section.take() {
+                        self.send_to_source(source, &HostEvent::OpenSettingsSection { section });
+                    }
                 }
             }
             UiCommand::RespondPermission {
@@ -4168,6 +4320,46 @@ impl BrowserApp {
             }
             UiCommand::DismissPendingScreenshot => {
                 self.dismiss_pending_screenshot_for_window(self.window.id());
+            }
+            UiCommand::GetProfileState => {
+                self.send_to_source(source, &self.build_profile_state_event());
+            }
+            UiCommand::UpdateProfile {
+                display_name,
+                primary_email,
+                ring_mode,
+            } => {
+                self.handle_update_profile(&display_name, &primary_email, &ring_mode);
+            }
+            UiCommand::PickLocalAvatar => {
+                self.handle_pick_local_avatar();
+            }
+            UiCommand::UpsertLinkedAccount { account } => {
+                self.handle_upsert_linked_account(account);
+            }
+            UiCommand::DeleteLinkedAccount { id } => {
+                self.handle_delete_linked_account(&id);
+            }
+            UiCommand::OpenLinkedAccount { id } => {
+                self.handle_open_linked_account(&id);
+            }
+            UiCommand::SaveGoogleOAuthConfig {
+                client_id,
+                client_secret,
+            } => {
+                self.handle_save_google_oauth_config(&client_id, &client_secret);
+            }
+            UiCommand::SignInGoogle => {
+                self.handle_sign_in_google();
+            }
+            UiCommand::SignOutGoogle => {
+                self.handle_sign_out_google();
+            }
+            UiCommand::SyncNowGoogle => {
+                self.handle_sync_now_google();
+            }
+            UiCommand::OpenSettingsSection { section } => {
+                self.handle_open_settings_section(&section);
             }
         }
 
@@ -7997,6 +8189,48 @@ impl BrowserApp {
             UiCommand::DismissPendingScreenshot => {
                 self.dismiss_pending_screenshot_for_window(window_id);
             }
+            UiCommand::GetProfileState => {
+                if let Some(detached) = self.detached_windows.get(&window_id) {
+                    send_event_to_webview(&detached.chrome_ui, &self.build_profile_state_event());
+                }
+            }
+            UiCommand::UpdateProfile {
+                display_name,
+                primary_email,
+                ring_mode,
+            } => {
+                self.handle_update_profile(&display_name, &primary_email, &ring_mode);
+            }
+            UiCommand::PickLocalAvatar => {
+                self.handle_pick_local_avatar();
+            }
+            UiCommand::UpsertLinkedAccount { account } => {
+                self.handle_upsert_linked_account(account);
+            }
+            UiCommand::DeleteLinkedAccount { id } => {
+                self.handle_delete_linked_account(&id);
+            }
+            UiCommand::OpenLinkedAccount { id } => {
+                self.handle_open_linked_account(&id);
+            }
+            UiCommand::SaveGoogleOAuthConfig {
+                client_id,
+                client_secret,
+            } => {
+                self.handle_save_google_oauth_config(&client_id, &client_secret);
+            }
+            UiCommand::SignInGoogle => {
+                self.handle_sign_in_google();
+            }
+            UiCommand::SignOutGoogle => {
+                self.handle_sign_out_google();
+            }
+            UiCommand::SyncNowGoogle => {
+                self.handle_sync_now_google();
+            }
+            UiCommand::OpenSettingsSection { section } => {
+                self.handle_open_settings_section(&section);
+            }
             _ => {}
         }
         FlowAction::Continue
@@ -8022,6 +8256,395 @@ impl BrowserApp {
             }
         }
     }
+
+    // --- Perfil de usuario, Google OAuth/Drive Sync y cuentas vinculadas ---
+
+    fn build_profile_state_event(&self) -> HostEvent {
+        let profile = match self.storage.get_user_profile() {
+            Ok(data) => data,
+            Err(err) => {
+                eprintln!("[profile] failed to load user_profile: {err}");
+                crate::ipc::UserProfileData::default()
+            }
+        };
+        let accounts = match self.storage.list_linked_accounts() {
+            Ok(list) => list,
+            Err(err) => {
+                eprintln!("[profile] failed to load linked_accounts: {err}");
+                Vec::new()
+            }
+        };
+        let cfg_status = crate::google_sync::oauth_config_status();
+        let has_tokens = crate::google_sync::has_stored_tokens();
+        let connected = profile.google_connected && has_tokens;
+        let avatar_exists = !profile.avatar_path.trim().is_empty()
+            && std::path::Path::new(&profile.avatar_path).is_file();
+        let avatar_url = if avatar_exists || resolve_profile_avatar_path().is_some() {
+            Some(format!("app://profile/avatar?v={}", self.profile_avatar_version))
+        } else {
+            None
+        };
+        let google = crate::ipc::GoogleSyncState {
+            configured: cfg_status.configured,
+            config_source: cfg_status.source,
+            connected,
+            syncing: self.google_syncing,
+            is_pro: connected && profile.google_is_pro,
+            storage_used_bytes: profile.storage_used_bytes,
+            storage_limit_bytes: profile.storage_limit_bytes,
+            last_sync_at: profile.last_sync_at,
+            last_error: self.google_last_error.clone(),
+        };
+        HostEvent::ProfileStateUpdated {
+            profile,
+            accounts,
+            google,
+            avatar_url,
+        }
+    }
+
+    fn emit_profile_state(&self) {
+        let event = self.build_profile_state_event();
+        self.send_to_chrome(&event);
+        self.send_to_settings(&event);
+        for detached in self.detached_windows.values() {
+            send_event_to_webview(&detached.chrome_ui, &event);
+        }
+    }
+
+    fn emit_google_sync_result(&self, ok: bool, message: String, is_pro: bool) {
+        let event = HostEvent::GoogleSyncResult {
+            ok,
+            message,
+            is_pro,
+        };
+        self.send_to_chrome(&event);
+        self.send_to_settings(&event);
+        for detached in self.detached_windows.values() {
+            send_event_to_webview(&detached.chrome_ui, &event);
+        }
+    }
+
+    fn handle_update_profile(&mut self, display_name: &str, primary_email: &str, ring_mode: &str) {
+        let clean_name: String = display_name
+            .trim()
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(64)
+            .collect();
+        let name = if clean_name.is_empty() {
+            "NelHsito"
+        } else {
+            clean_name.as_str()
+        };
+        let email = primary_email.trim();
+        if !security::is_valid_email(email) {
+            self.emit_google_sync_result(false, "Invalid email address.".to_string(), false);
+            return;
+        }
+        let ring = if security::is_valid_ring_mode(ring_mode) {
+            ring_mode.trim()
+        } else {
+            "auto"
+        };
+        if let Err(err) = self.storage.update_local_profile(name, email, ring) {
+            eprintln!("[NavIto] Failed to update profile: {err}");
+            self.emit_google_sync_result(false, "Failed to save profile.".to_string(), false);
+            return;
+        }
+        self.emit_profile_state();
+    }
+
+    fn handle_pick_local_avatar(&self) {
+        let proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            let picked = rfd::FileDialog::new()
+                .add_filter("Images", &["png", "jpg", "jpeg", "webp"])
+                .pick_file();
+            let Some(src_path) = picked else {
+                let _ = proxy.send_event(AppEvent::LocalAvatarPicked {
+                    result: Err("cancelled".to_string()),
+                });
+                return;
+            };
+            let result = copy_local_avatar(&src_path);
+            let _ = proxy.send_event(AppEvent::LocalAvatarPicked { result });
+        });
+    }
+
+    fn handle_upsert_linked_account(&mut self, mut account: crate::ipc::LinkedAccount) {
+        account.label = account
+            .label
+            .trim()
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(48)
+            .collect();
+        account.email = account.email.trim().to_string();
+        account.provider = account.provider.trim().to_ascii_lowercase();
+        account.custom_url = account.custom_url.trim().to_string();
+        if !security::is_valid_account_provider(&account.provider) {
+            self.emit_google_sync_result(false, "Unsupported email provider.".to_string(), false);
+            return;
+        }
+        if account.provider == "custom" {
+            if !security::is_valid_https_url(&account.custom_url) {
+                self.emit_google_sync_result(
+                    false,
+                    "Custom URL must use https://.".to_string(),
+                    false,
+                );
+                return;
+            }
+        } else if !security::is_valid_email(&account.email) || account.email.is_empty() {
+            self.emit_google_sync_result(false, "Enter a valid email address.".to_string(), false);
+            return;
+        }
+        if account.label.is_empty() {
+            account.label = if !account.email.is_empty() {
+                account.email.clone()
+            } else {
+                account.provider.clone()
+            };
+        }
+        if account.id.trim().is_empty() {
+            let ts = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis())
+                .unwrap_or(0);
+            account.id = format!("acc-{ts}");
+        }
+        if let Err(err) = self.storage.upsert_linked_account(&account) {
+            eprintln!("[NavIto] Failed to save linked account: {err}");
+            self.emit_google_sync_result(false, "Failed to save account.".to_string(), false);
+            return;
+        }
+        self.emit_profile_state();
+    }
+
+    fn handle_delete_linked_account(&mut self, id: &str) {
+        if let Err(err) = self.storage.delete_linked_account(id) {
+            eprintln!("[NavIto] Failed to delete linked account: {err}");
+            return;
+        }
+        self.emit_profile_state();
+    }
+
+    fn handle_open_linked_account(&mut self, id: &str) {
+        let Ok(accounts) = self.storage.list_linked_accounts() else {
+            return;
+        };
+        let Some(account) = accounts.into_iter().find(|a| a.id == id) else {
+            return;
+        };
+        let Some(url) = security::build_linked_account_url(&account) else {
+            return;
+        };
+        let _ = self.create_tab(&url);
+        self.broadcast_tabs();
+        self.save_session();
+    }
+
+    fn handle_save_google_oauth_config(&mut self, client_id: &str, client_secret: &str) {
+        let cfg = crate::google_sync::GoogleOAuthConfig {
+            client_id: client_id.to_string(),
+            client_secret: client_secret.to_string(),
+        };
+        match crate::google_sync::save_oauth_config(&cfg) {
+            Ok(()) => {
+                self.google_last_error = None;
+                self.emit_profile_state();
+                self.emit_google_sync_result(
+                    true,
+                    "Google OAuth credentials saved locally.".to_string(),
+                    false,
+                );
+            }
+            Err(err) => {
+                self.google_last_error = Some(err.clone());
+                self.emit_profile_state();
+                self.emit_google_sync_result(false, err, false);
+            }
+        }
+    }
+
+    fn handle_sign_in_google(&mut self) {
+        if self.google_syncing {
+            return;
+        }
+        if !crate::google_sync::oauth_config_status().configured {
+            let msg = "Configure Google OAuth Client ID and Secret in Settings → Profile first."
+                .to_string();
+            self.google_last_error = Some(msg.clone());
+            self.emit_profile_state();
+            self.emit_google_sync_result(false, msg, false);
+            return;
+        }
+        self.google_syncing = true;
+        self.google_last_error = None;
+        self.emit_profile_state();
+        crate::google_sync::spawn_sign_in_flow(self.proxy.clone());
+    }
+
+    fn handle_sign_out_google(&mut self) {
+        self.google_syncing = false;
+        if let Err(err) = crate::google_sync::disconnect_google() {
+            eprintln!("[profile] Google disconnect warning: {err}");
+        }
+        if let Err(err) = self
+            .storage
+            .update_google_profile_status(false, None, None, false, 0, 0)
+        {
+            eprintln!("[profile] failed to clear Google profile status on sign-out: {err}");
+        }
+        let next_avatar = resolve_profile_avatar_path()
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_default();
+        if let Err(err) = self.storage.update_profile_avatar(&next_avatar) {
+            eprintln!("[profile] failed to update avatar path on sign-out: {err}");
+        }
+        self.profile_avatar_version = self.profile_avatar_version.wrapping_add(1);
+        self.google_last_error = None;
+        self.emit_profile_state();
+        self.emit_google_sync_result(true, "Google account disconnected.".to_string(), false);
+    }
+
+    fn handle_sync_now_google(&mut self) {
+        if self.google_syncing {
+            return;
+        }
+        if !crate::google_sync::has_stored_tokens() {
+            let msg = "Sign in with Google first to sync.".to_string();
+            self.google_last_error = Some(msg.clone());
+            self.emit_profile_state();
+            self.emit_google_sync_result(false, msg, false);
+            return;
+        }
+        let snapshot = match self.storage.export_sync_snapshot(self.settings.get()) {
+            Ok(snap) => snap,
+            Err(err) => {
+                let msg = format!("Failed to export local snapshot: {err}");
+                self.google_last_error = Some(msg.clone());
+                self.emit_profile_state();
+                self.emit_google_sync_result(false, msg, false);
+                return;
+            }
+        };
+        self.google_syncing = true;
+        self.google_last_error = None;
+        self.emit_profile_state();
+        crate::google_sync::spawn_sync_flow(snapshot, self.proxy.clone());
+    }
+
+    fn handle_open_settings_section(&mut self, section: &str) {
+        if !security::is_valid_settings_section(section) {
+            return;
+        }
+        let existing_id = self
+            .tabs
+            .all_tabs()
+            .find(|t| is_settings_url(&t.url))
+            .map(|t| t.id);
+        if let Some(tab_id) = existing_id {
+            self.ensure_tab_webview_loaded(tab_id);
+            let bounds = self.current_content_rect();
+            if self.tabs.switch_to(tab_id, bounds).is_some() {
+                self.resume_and_cancel_suspend(tab_id);
+                self.tabs.focus_active();
+                self.broadcast_tabs();
+                self.save_session();
+            }
+            self.send_to_settings(&HostEvent::OpenSettingsSection {
+                section: section.to_string(),
+            });
+        } else {
+            self.pending_settings_section = Some(section.to_string());
+            let _ = self.create_tab(APP_SETTINGS_URL);
+            self.broadcast_tabs();
+            self.save_session();
+        }
+    }
+}
+
+fn copy_local_avatar(src_path: &std::path::Path) -> Result<String, String> {
+    let meta = std::fs::metadata(src_path)
+        .map_err(|err| format!("Could not read selected image: {err}"))?;
+    if !meta.is_file() || meta.len() == 0 {
+        return Err("Selected file is empty or invalid.".to_string());
+    }
+    if meta.len() > crate::google_sync::MAX_AVATAR_BYTES as u64 {
+        return Err("Avatar image must be 4 MB or smaller.".to_string());
+    }
+    let bytes = std::fs::read(src_path)
+        .map_err(|err| format!("Could not read selected image: {err}"))?;
+    let (ext, _) = crate::google_sync::sniff_image_extension(&bytes)
+        .ok_or_else(|| "Unsupported image format. Use PNG, JPEG, or WebP.".to_string())?;
+    let dir = crate::google_sync::profile_dir_path()
+        .ok_or_else(|| "Could not resolve profile directory.".to_string())?;
+    std::fs::create_dir_all(&dir)
+        .map_err(|err| format!("Could not create profile directory: {err}"))?;
+    for old_ext in ["jpg", "png", "webp"] {
+        let old = dir.join(format!("local_avatar.{old_ext}"));
+        if old.is_file() {
+            let _ = std::fs::remove_file(old);
+        }
+    }
+    let dest = dir.join(format!("local_avatar.{ext}"));
+    std::fs::write(&dest, &bytes)
+        .map_err(|err| format!("Could not save avatar image: {err}"))?;
+    Ok(dest.to_string_lossy().to_string())
+}
+
+fn resolve_profile_avatar_path() -> Option<PathBuf> {
+    let dir = crate::google_sync::profile_dir_path()?;
+    let canon_dir = std::fs::canonicalize(&dir).ok()?;
+    let mut best: Option<(std::time::SystemTime, PathBuf)> = None;
+    for stem in ["local_avatar", "google_avatar"] {
+        for ext in ["jpg", "png", "webp"] {
+            let candidate = dir.join(format!("{stem}.{ext}"));
+            if !candidate.is_file() {
+                continue;
+            }
+            let Ok(canon) = std::fs::canonicalize(&candidate) else {
+                continue;
+            };
+            if !canon.starts_with(&canon_dir) {
+                continue;
+            }
+            let mtime = std::fs::metadata(&canon)
+                .and_then(|m| m.modified())
+                .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+            match &best {
+                Some((prev_time, _)) if *prev_time >= mtime => {}
+                _ => best = Some((mtime, canon)),
+            }
+        }
+    }
+    best.map(|(_, path)| path)
+}
+
+fn serve_profile_avatar() -> Response<Cow<'static, [u8]>> {
+    let empty_404 = || {
+        Response::builder()
+            .status(StatusCode::NOT_FOUND)
+            .header("Cache-Control", "no-store")
+            .header("X-Content-Type-Options", "nosniff")
+            .body(Cow::Borrowed(b"" as &[u8]))
+            .unwrap_or_else(|_| Response::new(Cow::Borrowed(b"" as &[u8])))
+    };
+    let Some(path) = resolve_profile_avatar_path() else {
+        return empty_404();
+    };
+    let Some((mime, bytes)) = crate::google_sync::is_valid_avatar_file(&path) else {
+        return empty_404();
+    };
+    Response::builder()
+        .status(StatusCode::OK)
+        .header("Content-Type", mime)
+        .header("Cache-Control", "no-store")
+        .header("X-Content-Type-Options", "nosniff")
+        .body(Cow::Owned(bytes))
+        .unwrap_or_else(|_| Response::new(Cow::Borrowed(b"" as &[u8])))
 }
 
 // --- Protocolo personalizado app:// ---
@@ -8035,6 +8658,13 @@ fn handle_app_protocol(
 
     if host == "custom-bg" || path == "/custom-bg" || path == "/custom-bg/" {
         return serve_custom_bg(&request, custom_bg_path);
+    }
+
+    if (host == "profile" && (path == "/avatar" || path == "/avatar/"))
+        || path == "/profile/avatar"
+        || path == "/profile/avatar/"
+    {
+        return serve_profile_avatar();
     }
 
     if host == "blocked" || path == "/blocked" || path == "/blocked/" {

@@ -323,6 +323,9 @@ impl AdblockShields {
     }
 
     pub fn should_block_local_scan(&self, uri: &str, source_url: &str) -> bool {
+        if is_loopback_http_url(uri) {
+            return false;
+        }
         let enabled = self.block_local_scan.load(Ordering::Relaxed);
         crate::security::should_block_local_scan(uri, source_url, enabled)
     }
@@ -735,6 +738,10 @@ pub fn attach_resource_blocker(
                 None => uri.clone(),
             };
 
+            if is_loopback_http_url(&uri) {
+                return Ok(());
+            }
+
             if shields.should_block_local_scan(&uri, &source_url) {
                 let reason = HSTRING::from("Forbidden");
                 let headers = HSTRING::from("");
@@ -938,6 +945,11 @@ pub fn normalize_domain(domain: &str) -> String {
     lower.strip_prefix("www.").unwrap_or(&lower).to_string()
 }
 
+fn is_loopback_http_url(url: &str) -> bool {
+    let lower = url.trim().to_ascii_lowercase();
+    lower.starts_with("http://127.0.0.1:") || lower.starts_with("http://localhost:")
+}
+
 fn is_internal_or_local(url: &str) -> bool {
     let lower = url.trim().to_ascii_lowercase();
     lower.starts_with("app://")
@@ -1092,5 +1104,22 @@ mod tests {
             "xmlhttprequest",
             "GET"
         ));
+    }
+
+    #[test]
+    fn loopback_oauth_callback_and_dev_servers_are_not_blocked() {
+        let (_storage, shields) = test_shields();
+        assert!(!shields.should_block_local_scan(
+            "http://127.0.0.1:61069/callback?state=abc&code=123",
+            "https://accounts.google.com/o/oauth2/v2/auth",
+        ));
+        assert!(!shields.should_block_local_scan(
+            "http://localhost:3000/api/health",
+            "https://example.com/",
+        ));
+        assert!(is_loopback_http_url(
+            "http://127.0.0.1:61069/callback?state=abc&code=123"
+        ));
+        assert!(is_loopback_http_url("HTTP://LOCALHOST:5173/"));
     }
 }

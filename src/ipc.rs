@@ -246,9 +246,91 @@ pub enum AppEvent {
     ScreenshotSaveCancelled {
         window_id: WindowId,
     },
+    GoogleAuthCompleted {
+        result: Result<crate::google_sync::GoogleAuthSuccess, String>,
+    },
+    GoogleAuthOpenUrl {
+        url: String,
+    },
+    GoogleSyncCompleted {
+        result: Result<crate::google_sync::GoogleSyncOutcome, String>,
+    },
+    LocalAvatarPicked {
+        result: Result<String, String>,
+    },
 }
 
 // --- Modelos serializables ---
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UserProfileData {
+    pub display_name: String,
+    pub primary_email: String,
+    pub avatar_path: String,
+    pub ring_mode: String,
+    pub google_connected: bool,
+    pub google_is_pro: bool,
+    pub storage_used_bytes: u64,
+    pub storage_limit_bytes: u64,
+    pub last_sync_at: i64,
+}
+
+impl Default for UserProfileData {
+    fn default() -> Self {
+        Self {
+            display_name: "NelHsito".to_string(),
+            primary_email: String::new(),
+            avatar_path: String::new(),
+            ring_mode: "auto".to_string(),
+            google_connected: false,
+            google_is_pro: false,
+            storage_used_bytes: 0,
+            storage_limit_bytes: 0,
+            last_sync_at: 0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinkedAccount {
+    pub id: String,
+    pub label: String,
+    pub email: String,
+    pub provider: String,
+    #[serde(default)]
+    pub google_slot: Option<u8>,
+    #[serde(default)]
+    pub custom_url: String,
+    #[serde(default)]
+    pub is_primary: bool,
+    #[serde(default)]
+    pub sort_order: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct GoogleSyncState {
+    pub configured: bool,
+    #[serde(default)]
+    pub config_source: String,
+    pub connected: bool,
+    pub syncing: bool,
+    pub is_pro: bool,
+    pub storage_used_bytes: u64,
+    pub storage_limit_bytes: u64,
+    pub last_sync_at: i64,
+    #[serde(default)]
+    pub last_error: Option<String>,
+}
+
+#[allow(dead_code)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct SyncResultSummary {
+    pub bookmarks_added: usize,
+    pub snapshots_added: usize,
+    pub accounts_added: usize,
+    #[serde(default)]
+    pub error: Option<String>,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct OverlayRect {
@@ -957,6 +1039,32 @@ pub enum UiCommand {
     CopyPendingScreenshot,
     SavePendingScreenshot,
     DismissPendingScreenshot,
+    GetProfileState,
+    UpdateProfile {
+        display_name: String,
+        primary_email: String,
+        ring_mode: String,
+    },
+    PickLocalAvatar,
+    UpsertLinkedAccount {
+        account: LinkedAccount,
+    },
+    DeleteLinkedAccount {
+        id: String,
+    },
+    OpenLinkedAccount {
+        id: String,
+    },
+    SaveGoogleOAuthConfig {
+        client_id: String,
+        client_secret: String,
+    },
+    SignInGoogle,
+    SignOutGoogle,
+    SyncNowGoogle,
+    OpenSettingsSection {
+        section: String,
+    },
 }
 
 fn default_true() -> bool {
@@ -1231,6 +1339,21 @@ pub enum HostEvent {
         action: String,
         ok: bool,
         message: String,
+    },
+    ProfileStateUpdated {
+        profile: UserProfileData,
+        accounts: Vec<LinkedAccount>,
+        google: GoogleSyncState,
+        #[serde(default)]
+        avatar_url: Option<String>,
+    },
+    GoogleSyncResult {
+        ok: bool,
+        message: String,
+        is_pro: bool,
+    },
+    OpenSettingsSection {
+        section: String,
     },
 }
 
@@ -1726,6 +1849,59 @@ mod tests {
             (
                 UiCommand::DismissPendingScreenshot,
                 "DismissPendingScreenshot",
+            ),
+            (UiCommand::GetProfileState, "GetProfileState"),
+            (
+                UiCommand::UpdateProfile {
+                    display_name: "NelHsito".to_string(),
+                    primary_email: "nel@example.com".to_string(),
+                    ring_mode: "auto".to_string(),
+                },
+                "UpdateProfile",
+            ),
+            (UiCommand::PickLocalAvatar, "PickLocalAvatar"),
+            (
+                UiCommand::UpsertLinkedAccount {
+                    account: LinkedAccount {
+                        id: "acc-1".to_string(),
+                        label: "Work Gmail".to_string(),
+                        email: "work@example.com".to_string(),
+                        provider: "gmail".to_string(),
+                        google_slot: Some(1),
+                        custom_url: String::new(),
+                        is_primary: false,
+                        sort_order: 1,
+                    },
+                },
+                "UpsertLinkedAccount",
+            ),
+            (
+                UiCommand::DeleteLinkedAccount {
+                    id: "acc-1".to_string(),
+                },
+                "DeleteLinkedAccount",
+            ),
+            (
+                UiCommand::OpenLinkedAccount {
+                    id: "acc-1".to_string(),
+                },
+                "OpenLinkedAccount",
+            ),
+            (
+                UiCommand::SaveGoogleOAuthConfig {
+                    client_id: "id.apps.googleusercontent.com".to_string(),
+                    client_secret: "secret".to_string(),
+                },
+                "SaveGoogleOAuthConfig",
+            ),
+            (UiCommand::SignInGoogle, "SignInGoogle"),
+            (UiCommand::SignOutGoogle, "SignOutGoogle"),
+            (UiCommand::SyncNowGoogle, "SyncNowGoogle"),
+            (
+                UiCommand::OpenSettingsSection {
+                    section: "profile".to_string(),
+                },
+                "OpenSettingsSection",
             ),
         ];
 
@@ -2246,6 +2422,38 @@ mod tests {
                     message: "copied".to_string(),
                 },
                 "ScreenshotActionResult",
+            ),
+            (
+                HostEvent::ProfileStateUpdated {
+                    profile: UserProfileData::default(),
+                    accounts: vec![LinkedAccount {
+                        id: "acc-1".to_string(),
+                        label: "Personal".to_string(),
+                        email: "me@gmail.com".to_string(),
+                        provider: "gmail".to_string(),
+                        google_slot: Some(0),
+                        custom_url: String::new(),
+                        is_primary: true,
+                        sort_order: 0,
+                    }],
+                    google: GoogleSyncState::default(),
+                    avatar_url: Some("app://profile/avatar?v=123".to_string()),
+                },
+                "ProfileStateUpdated",
+            ),
+            (
+                HostEvent::GoogleSyncResult {
+                    ok: true,
+                    message: "Synced".to_string(),
+                    is_pro: true,
+                },
+                "GoogleSyncResult",
+            ),
+            (
+                HostEvent::OpenSettingsSection {
+                    section: "passwords".to_string(),
+                },
+                "OpenSettingsSection",
             ),
         ];
 
