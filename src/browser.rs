@@ -257,6 +257,9 @@ struct PendingScreenshot {
     filename: String,
 }
 
+const AUTO_SYNC_STARTUP_DELAY: std::time::Duration = std::time::Duration::from_secs(4);
+const AUTO_SYNC_DEBOUNCE: std::time::Duration = std::time::Duration::from_secs(8);
+
 enum PendingVaultAction {
     RevealPassword {
         source: WebViewSource,
@@ -270,6 +273,22 @@ enum PendingVaultAction {
         window_id: WindowId,
         origin: String,
         username: String,
+    },
+    ExportPasswordsCsv {
+        source: WebViewSource,
+        window_id: Option<WindowId>,
+    },
+    UpdatePassword {
+        source: WebViewSource,
+        window_id: Option<WindowId>,
+        id: i64,
+        origin: String,
+        username: String,
+        password: String,
+    },
+    CleanPasswordVault {
+        source: WebViewSource,
+        window_id: Option<WindowId>,
     },
     DisableOsAuth,
 }
@@ -331,6 +350,9 @@ pub struct BrowserApp {
     pending_screenshot: Option<PendingScreenshot>,
     google_syncing: bool,
     google_last_error: Option<String>,
+    sync_dirty: bool,
+    sync_generation: u64,
+    auto_sync_startup_scheduled: bool,
     profile_avatar_version: u64,
     pending_settings_section: Option<String>,
     vault_auth: auth::VaultAuthState,
@@ -557,6 +579,9 @@ impl BrowserApp {
             pending_screenshot: None,
             google_syncing: false,
             google_last_error: None,
+            sync_dirty: false,
+            sync_generation: 0,
+            auto_sync_startup_scheduled: false,
             profile_avatar_version: 1,
             pending_settings_section: None,
             vault_auth: auth::VaultAuthState::default(),
@@ -1975,7 +2000,7 @@ impl BrowserApp {
                 }
                 FlowAction::Continue
             }
-            AppEvent::GoogleSyncCompleted { result } => {
+            AppEvent::GoogleSyncCompleted { result, silent } => {
                 self.google_syncing = false;
                 match result {
                     Ok(outcome) => {
@@ -1997,38 +2022,142 @@ impl BrowserApp {
                         ) {
                             eprintln!("[profile] failed to update synced Google status: {err}");
                         }
-                        let stats = match self.storage.merge_sync_snapshot(&outcome.merged_snapshot)
-                        {
-                            Ok(stats) => stats,
+                        match self.storage.merge_sync_snapshot(&outcome.merged_snapshot) {
+                            Ok(stats) => {
+                                if let Err(err) =
+                                    self.storage.set_profile_last_sync(outcome.synced_at)
+                                {
+                                    eprintln!("[profile] failed to update last_sync_at: {err}");
+                                }
+                                self.google_last_error = None;
+                                self.emit_profile_state();
+                                self.emit_bookmarks();
+                                self.emit_workspace_snapshots();
+                                if !silent {
+                                    let msg = format!(
+                                        "Synced (+{} bookmarks, +{} workspaces, +{} accounts).",
+                                        stats.bookmarks_added,
+                                        stats.snapshots_added,
+                                        stats.accounts_added
+                                    );
+                                    self.emit_google_sync_result(true, msg, p.is_pro);
+                                }
+                            }
                             Err(err) => {
                                 let msg = format!("Failed to merge remote sync snapshot: {err}");
-                                eprintln!("[profile] {msg}");
+                                if silent {
+                                    eprintln!("[profile] Auto-sync failed (silent): {msg}");
+                                } else {
+                                    eprintln!("[profile] {msg}");
+                                }
                                 self.google_last_error = Some(msg.clone());
                                 self.emit_profile_state();
-                                self.emit_google_sync_result(false, msg, p.is_pro);
-                                return FlowAction::Continue;
+                                if !silent {
+                                    self.emit_google_sync_result(false, msg, p.is_pro);
+                                }
                             }
-                        };
-                        if let Err(err) = self.storage.set_profile_last_sync(outcome.synced_at) {
-                            eprintln!("[profile] failed to update last_sync_at: {err}");
                         }
-                        self.google_last_error = None;
-                        self.emit_profile_state();
-                        self.emit_bookmarks();
-                        self.emit_workspace_snapshots();
-                        let msg = format!(
-                            "Synced (+{} bookmarks, +{} workspaces, +{} accounts).",
-                            stats.bookmarks_added, stats.snapshots_added, stats.accounts_added
-                        );
-                        self.emit_google_sync_result(true, msg, p.is_pro);
                     }
                     Err(err) => {
-                        eprintln!("[profile] Google sync error: {err}");
+                        if silent {
+                            eprintln!("[profile] Auto-sync failed (silent): {err}");
+                        } else {
+                            eprintln!("[profile] Google sync error: {err}");
+                        }
                         self.google_last_error = Some(err.clone());
                         self.emit_profile_state();
-                        self.emit_google_sync_result(false, err, false);
+                        if !silent {
+                            self.emit_google_sync_result(false, err, false);
+                        }
                     }
                 }
+                if self.sync_dirty {
+                    self.schedule_auto_sync(AUTO_SYNC_DEBOUNCE);
+                }
+                FlowAction::Continue
+            }
+            AppEvent::AutoSyncTick { generation } => {
+                if generation != self.sync_generation || !self.sync_dirty {
+                    return FlowAction::Continue;
+                }
+                if self.google_syncing {
+                    return FlowAction::Continue;
+                }
+                if !self.is_google_auto_sync_eligible() {
+                    self.sync_dirty = false;
+                    return FlowAction::Continue;
+                }
+                match self.storage.export_sync_snapshot(self.settings.get()) {
+                    Ok(snapshot) => {
+                        self.sync_dirty = false;
+                        self.google_syncing = true;
+                        self.emit_profile_state();
+                        crate::google_sync::spawn_sync_flow(snapshot, self.proxy.clone(), true);
+                    }
+                    Err(err) => {
+                        self.sync_dirty = false;
+                        let msg = format!("Failed to export local snapshot: {err}");
+                        eprintln!("[profile] Auto-sync failed (silent): {msg}");
+                        self.google_last_error = Some(msg);
+                        self.emit_profile_state();
+                    }
+                }
+                FlowAction::Continue
+            }
+            AppEvent::PasswordsCsvSaved {
+                source,
+                window_id,
+                result,
+            } => {
+                let event = match result {
+                    Ok((exported, unreadable_skipped)) => HostEvent::PasswordsExported {
+                        exported,
+                        unreadable_skipped,
+                        cancelled: false,
+                        error: None,
+                    },
+                    Err(error) => HostEvent::PasswordsExported {
+                        exported: 0,
+                        unreadable_skipped: 0,
+                        cancelled: false,
+                        error: Some(error),
+                    },
+                };
+                self.send_to_vault_origin(source, window_id, &event);
+                FlowAction::Continue
+            }
+            AppEvent::PasswordsCsvSaveCancelled { source, window_id } => {
+                let event = HostEvent::PasswordsExported {
+                    exported: 0,
+                    unreadable_skipped: 0,
+                    cancelled: true,
+                    error: None,
+                };
+                self.send_to_vault_origin(source, window_id, &event);
+                FlowAction::Continue
+            }
+            AppEvent::BookmarksHtmlSaved { result } => {
+                let event = match result {
+                    Ok(count) => HostEvent::BookmarksExported {
+                        count,
+                        cancelled: false,
+                        error: None,
+                    },
+                    Err(error) => HostEvent::BookmarksExported {
+                        count: 0,
+                        cancelled: false,
+                        error: Some(error),
+                    },
+                };
+                self.send_to_settings(&event);
+                FlowAction::Continue
+            }
+            AppEvent::BookmarksHtmlSaveCancelled => {
+                self.send_to_settings(&HostEvent::BookmarksExported {
+                    count: 0,
+                    cancelled: true,
+                    error: None,
+                });
                 FlowAction::Continue
             }
             AppEvent::LocalAvatarPicked { result } => {
@@ -2336,6 +2465,13 @@ impl BrowserApp {
                     self.send_to_chrome(&HostEvent::SessionRestoreAvailable {
                         tab_count: urls.len(),
                     });
+                }
+                if !self.auto_sync_startup_scheduled {
+                    self.auto_sync_startup_scheduled = true;
+                    if self.is_google_auto_sync_eligible() {
+                        self.sync_dirty = true;
+                        self.schedule_auto_sync(AUTO_SYNC_STARTUP_DELAY);
+                    }
                 }
                 FlowAction::Continue
             }
@@ -2809,6 +2945,7 @@ impl BrowserApp {
                             Ok((imported, skipped)) => {
                                 if imported > 0 {
                                     self.emit_bookmarks();
+                                    self.mark_sync_dirty();
                                 }
                                 HostEvent::ImportResult {
                                     kind: "bookmarks".to_string(),
@@ -3585,6 +3722,7 @@ impl BrowserApp {
                     self.reconcile_window_geometry(win_id);
                 }
                 self.broadcast_settings(&updated);
+                self.mark_sync_dirty();
             }
             UiCommand::SetBackdropMode { mode } => {
                 let updated = self.settings.set_backdrop_mode(&self.storage, mode);
@@ -3596,6 +3734,7 @@ impl BrowserApp {
                     self.reconcile_window_geometry(win_id);
                 }
                 self.broadcast_settings(&updated);
+                self.mark_sync_dirty();
             }
             UiCommand::PickBackgroundFile => {
                 let pick_proxy = self.proxy.clone();
@@ -3739,6 +3878,45 @@ impl BrowserApp {
                         }
                     }
                 }
+            }
+            UiCommand::UpdatePassword {
+                id,
+                origin,
+                username,
+                password,
+            } => {
+                let hwnd = self.window_hwnd_for(self.window.id());
+                self.gate_vault_action(
+                    PendingVaultAction::UpdatePassword {
+                        source,
+                        window_id: None,
+                        id,
+                        origin,
+                        username,
+                        password,
+                    },
+                    hwnd,
+                );
+            }
+            UiCommand::ExportPasswordsCsv => {
+                let hwnd = self.window_hwnd_for(self.window.id());
+                self.gate_vault_action(
+                    PendingVaultAction::ExportPasswordsCsv {
+                        source,
+                        window_id: None,
+                    },
+                    hwnd,
+                );
+            }
+            UiCommand::CleanPasswordVault => {
+                let hwnd = self.window_hwnd_for(self.window.id());
+                self.gate_vault_action(
+                    PendingVaultAction::CleanPasswordVault {
+                        source,
+                        window_id: None,
+                    },
+                    hwnd,
+                );
             }
             UiCommand::AutofillPassword { origin, username } => {
                 let window_id = self.window.id();
@@ -3978,6 +4156,7 @@ impl BrowserApp {
                             let _ = self.storage.add_bookmark(&url, &title, "barra");
                         }
                         self.emit_bookmarks();
+                        self.mark_sync_dirty();
                     }
                 }
             }
@@ -3987,25 +4166,17 @@ impl BrowserApp {
             UiCommand::ImportChromeBookmarks => {
                 let count = bookmarks::import_chrome_bookmarks(&self.storage).unwrap_or(0);
                 self.emit_bookmarks();
+                if count > 0 {
+                    self.mark_sync_dirty();
+                }
                 self.send_to_source(source, &HostEvent::BookmarksImported { count });
                 self.send_to_chrome(&HostEvent::BookmarksImported { count });
             }
             UiCommand::ImportBookmarksHtml => {
-                let pick_proxy = self.proxy.clone();
-                std::thread::spawn(move || {
-                    let Some(path) = rfd::FileDialog::new()
-                        .add_filter("HTML Bookmarks", &["html", "htm"])
-                        .pick_file()
-                    else {
-                        let _ = pick_proxy.send_event(AppEvent::ImportCancelled {
-                            kind: "bookmarks".to_string(),
-                        });
-                        return;
-                    };
-                    let result = importer::read_import_file_utf8(&path, importer::MAX_IMPORT_FILE_BYTES)
-                        .map(|raw| importer::parse_netscape_bookmarks_html(&raw));
-                    let _ = pick_proxy.send_event(AppEvent::BookmarksImportParsed { result });
-                });
+                self.start_import_bookmarks_html();
+            }
+            UiCommand::ExportBookmarksHtml => {
+                self.start_export_bookmarks_html();
             }
             UiCommand::ImportPasswordsCsv => {
                 self.start_import_passwords_csv();
@@ -4346,7 +4517,10 @@ impl BrowserApp {
                     Ok(())
                 })();
                 match result {
-                    Ok(()) => self.emit_workspace_snapshots(),
+                    Ok(()) => {
+                        self.emit_workspace_snapshots();
+                        self.mark_sync_dirty();
+                    }
                     Err(error) => {
                         eprintln!("[NavIto] Save workspace snapshot error: {error}");
                         self.send_to_chrome(&HostEvent::WorkspaceSnapshotError { error });
@@ -4361,7 +4535,10 @@ impl BrowserApp {
             }
             UiCommand::DeleteWorkspaceSnapshot { id } => {
                 match self.storage.delete_workspace_snapshot(&id) {
-                    Ok(_) => self.emit_workspace_snapshots(),
+                    Ok(_) => {
+                        self.emit_workspace_snapshots();
+                        self.mark_sync_dirty();
+                    }
                     Err(err) => {
                         let error = format!("Failed to delete snapshot: {err}");
                         eprintln!("[NavIto] {error}");
@@ -7783,6 +7960,7 @@ impl BrowserApp {
                     self.reconcile_window_geometry(win_id);
                 }
                 self.broadcast_settings(&updated);
+                self.mark_sync_dirty();
             }
             UiCommand::NewTab { url } => {
                 let cleaned_opt = url.as_deref().map(str::trim).filter(|raw| !raw.is_empty());
@@ -8456,6 +8634,51 @@ impl BrowserApp {
                     hwnd,
                 );
             }
+            UiCommand::ImportBookmarksHtml => {
+                self.start_import_bookmarks_html();
+            }
+            UiCommand::ExportBookmarksHtml => {
+                self.start_export_bookmarks_html();
+            }
+            UiCommand::UpdatePassword {
+                id,
+                origin,
+                username,
+                password,
+            } => {
+                let hwnd = self.window_hwnd_for(window_id);
+                self.gate_vault_action(
+                    PendingVaultAction::UpdatePassword {
+                        source,
+                        window_id: Some(window_id),
+                        id,
+                        origin,
+                        username,
+                        password,
+                    },
+                    hwnd,
+                );
+            }
+            UiCommand::ExportPasswordsCsv => {
+                let hwnd = self.window_hwnd_for(window_id);
+                self.gate_vault_action(
+                    PendingVaultAction::ExportPasswordsCsv {
+                        source,
+                        window_id: Some(window_id),
+                    },
+                    hwnd,
+                );
+            }
+            UiCommand::CleanPasswordVault => {
+                let hwnd = self.window_hwnd_for(window_id);
+                self.gate_vault_action(
+                    PendingVaultAction::CleanPasswordVault {
+                        source,
+                        window_id: Some(window_id),
+                    },
+                    hwnd,
+                );
+            }
             UiCommand::ImportPasswordsCsv => {
                 self.start_import_passwords_csv();
             }
@@ -8480,6 +8703,87 @@ impl BrowserApp {
             _ => {}
         }
         FlowAction::Continue
+    }
+
+    fn start_import_bookmarks_html(&self) {
+        let pick_proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            let Some(path) = rfd::FileDialog::new()
+                .add_filter("HTML Bookmarks", &["html", "htm"])
+                .pick_file()
+            else {
+                let _ = pick_proxy.send_event(AppEvent::ImportCancelled {
+                    kind: "bookmarks".to_string(),
+                });
+                return;
+            };
+            let result =
+                importer::read_import_file_utf8(&path, importer::MAX_BOOKMARKS_HTML_BYTES)
+                    .map(|raw| importer::parse_netscape_bookmarks_html(&raw));
+            let _ = pick_proxy.send_event(AppEvent::BookmarksImportParsed { result });
+        });
+    }
+
+    fn start_export_bookmarks_html(&self) {
+        let items = match self.storage.list_bookmarks(50_000) {
+            Ok(list) => list
+                .into_iter()
+                .map(|b| (b.url, b.title, b.folder))
+                .collect::<Vec<_>>(),
+            Err(err) => {
+                self.send_to_settings(&HostEvent::BookmarksExported {
+                    count: 0,
+                    cancelled: false,
+                    error: Some(err.to_string()),
+                });
+                return;
+            }
+        };
+        let count = items
+            .iter()
+            .filter(|(url, _, _)| importer::normalize_bookmark_url(url).is_some())
+            .count();
+        let html = importer::export_netscape_bookmarks_html(&items);
+        let save_proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            let Some(path) = rfd::FileDialog::new()
+                .set_file_name("navito-bookmarks.html")
+                .add_filter("HTML", &["html", "htm"])
+                .save_file()
+            else {
+                let _ = save_proxy.send_event(AppEvent::BookmarksHtmlSaveCancelled);
+                return;
+            };
+            let result = std::fs::write(&path, html.as_bytes())
+                .map(|()| count)
+                .map_err(|err| format!("Failed to write bookmarks HTML file: {err}"));
+            let _ = save_proxy.send_event(AppEvent::BookmarksHtmlSaved { result });
+        });
+    }
+
+    fn send_to_vault_origin(
+        &self,
+        source: WebViewSource,
+        window_id: Option<WindowId>,
+        event: &HostEvent,
+    ) {
+        if let Some(wid) = window_id
+            && wid != self.window.id()
+        {
+            if let Some(detached) = self.detached_windows.get(&wid)
+                && let Ok(script) = event.to_script()
+            {
+                for tab in detached.tabs.all_tabs() {
+                    if is_settings_url(&tab.url)
+                        && let Some(wv) = tab.webview.as_ref()
+                    {
+                        let _ = wv.evaluate_script(&script);
+                    }
+                }
+            }
+            return;
+        }
+        self.send_to_source(source, event);
     }
 
     fn start_import_passwords_csv(&self) {
@@ -8609,6 +8913,126 @@ impl BrowserApp {
                         .and_then(|t| t.webview.as_ref())
                     {
                         let _ = wv.evaluate_script(&script);
+                    }
+                }
+            }
+            PendingVaultAction::ExportPasswordsCsv { source, window_id } => {
+                let (csv, exported, unreadable_skipped) =
+                    match self.passwords.export_passwords_csv(&self.storage) {
+                        Ok(data) => data,
+                        Err(error) => {
+                            self.send_to_vault_origin(
+                                source,
+                                window_id,
+                                &HostEvent::PasswordsExported {
+                                    exported: 0,
+                                    unreadable_skipped: 0,
+                                    cancelled: false,
+                                    error: Some(error),
+                                },
+                            );
+                            return;
+                        }
+                    };
+                let save_proxy = self.proxy.clone();
+                std::thread::spawn(move || {
+                    let Some(path) = rfd::FileDialog::new()
+                        .set_file_name("navito-passwords.csv")
+                        .add_filter("CSV", &["csv"])
+                        .save_file()
+                    else {
+                        let _ = save_proxy.send_event(AppEvent::PasswordsCsvSaveCancelled {
+                            source,
+                            window_id,
+                        });
+                        return;
+                    };
+                    let result = std::fs::write(&path, csv.as_bytes())
+                        .map(|()| (exported, unreadable_skipped))
+                        .map_err(|err| format!("Failed to write CSV export file: {err}"));
+                    let _ = save_proxy.send_event(AppEvent::PasswordsCsvSaved {
+                        source,
+                        window_id,
+                        result,
+                    });
+                });
+            }
+            PendingVaultAction::UpdatePassword {
+                source,
+                window_id,
+                id,
+                origin,
+                username,
+                password,
+            } => {
+                match self
+                    .passwords
+                    .update_password(&mut self.storage, id, &origin, &username, &password)
+                {
+                    Ok(()) => match self.passwords.list_summaries(&self.storage) {
+                        Ok(items) => {
+                            let event = HostEvent::PasswordsList { items };
+                            self.send_to_vault_origin(source, window_id, &event);
+                            self.send_to_settings(&event);
+                        }
+                        Err(error) => {
+                            eprintln!(
+                                "[passwords] failed to list credentials after update: {error}"
+                            );
+                            self.send_to_vault_origin(
+                                source,
+                                window_id,
+                                &HostEvent::PasswordError { error },
+                            );
+                        }
+                    },
+                    Err(error) => {
+                        eprintln!("[passwords] failed to update credential id={id}: {error}");
+                        self.send_to_vault_origin(
+                            source,
+                            window_id,
+                            &HostEvent::PasswordError { error },
+                        );
+                    }
+                }
+            }
+            PendingVaultAction::CleanPasswordVault { source, window_id } => {
+                match self.passwords.clean_vault(&mut self.storage) {
+                    Ok((unreadable_removed, duplicates_removed)) => {
+                        let cleaned = HostEvent::PasswordVaultCleaned {
+                            unreadable_removed,
+                            duplicates_removed,
+                            error: None,
+                        };
+                        self.send_to_vault_origin(source, window_id, &cleaned);
+                        self.send_to_settings(&cleaned);
+                        match self.passwords.list_summaries(&self.storage) {
+                            Ok(items) => {
+                                let event = HostEvent::PasswordsList { items };
+                                self.send_to_vault_origin(source, window_id, &event);
+                                self.send_to_settings(&event);
+                            }
+                            Err(error) => {
+                                eprintln!(
+                                    "[passwords] failed to list credentials after clean: {error}"
+                                );
+                                self.send_to_vault_origin(
+                                    source,
+                                    window_id,
+                                    &HostEvent::PasswordError { error },
+                                );
+                            }
+                        }
+                    }
+                    Err(error) => {
+                        eprintln!("[passwords] failed to clean vault: {error}");
+                        let cleaned = HostEvent::PasswordVaultCleaned {
+                            unreadable_removed: 0,
+                            duplicates_removed: 0,
+                            error: Some(error),
+                        };
+                        self.send_to_vault_origin(source, window_id, &cleaned);
+                        self.send_to_settings(&cleaned);
                     }
                 }
             }
@@ -8805,6 +9229,7 @@ impl BrowserApp {
             return;
         }
         self.emit_profile_state();
+        self.mark_sync_dirty();
     }
 
     fn handle_delete_linked_account(&mut self, id: &str) {
@@ -8813,6 +9238,7 @@ impl BrowserApp {
             return;
         }
         self.emit_profile_state();
+        self.mark_sync_dirty();
     }
 
     fn handle_open_linked_account(&mut self, id: &str) {
@@ -8894,6 +9320,35 @@ impl BrowserApp {
         self.emit_google_sync_result(true, "Google account disconnected.".to_string(), false);
     }
 
+    fn is_google_auto_sync_eligible(&self) -> bool {
+        self.storage
+            .get_user_profile()
+            .map(|p| p.google_connected)
+            .unwrap_or(false)
+            && crate::google_sync::has_stored_tokens()
+    }
+
+    fn schedule_auto_sync(&mut self, delay: std::time::Duration) {
+        if !self.is_google_auto_sync_eligible() {
+            return;
+        }
+        self.sync_generation = self.sync_generation.wrapping_add(1).max(1);
+        let generation = self.sync_generation;
+        let proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(delay);
+            let _ = proxy.send_event(AppEvent::AutoSyncTick { generation });
+        });
+    }
+
+    fn mark_sync_dirty(&mut self) {
+        if !self.is_google_auto_sync_eligible() {
+            return;
+        }
+        self.sync_dirty = true;
+        self.schedule_auto_sync(AUTO_SYNC_DEBOUNCE);
+    }
+
     fn handle_sync_now_google(&mut self) {
         if self.google_syncing {
             return;
@@ -8915,10 +9370,11 @@ impl BrowserApp {
                 return;
             }
         };
+        self.sync_dirty = false;
         self.google_syncing = true;
         self.google_last_error = None;
         self.emit_profile_state();
-        crate::google_sync::spawn_sync_flow(snapshot, self.proxy.clone());
+        crate::google_sync::spawn_sync_flow(snapshot, self.proxy.clone(), false);
     }
 
     fn handle_open_settings_section(&mut self, section: &str) {

@@ -219,6 +219,8 @@ const DEFAULT_SHORTCUTS: [(&str, &str, &str, &str, i64); 4] = [
     ),
 ];
 
+pub type EncryptedPasswordRow = (i64, String, String, Vec<u8>, Vec<u8>, i64);
+
 pub struct Storage {
     conn: Connection,
 }
@@ -1274,6 +1276,42 @@ impl Storage {
         self.conn
             .execute("DELETE FROM passwords WHERE id = ?1", params![id])?;
         Ok(())
+    }
+
+    pub fn update_encrypted_password(
+        &self,
+        id: i64,
+        origin: &str,
+        username: &str,
+        nonce: &[u8],
+        ciphertext: &[u8],
+    ) -> rusqlite::Result<usize> {
+        let now = unix_timestamp();
+        self.conn.execute(
+            "UPDATE passwords
+             SET origin = ?1, username = ?2, password_nonce = ?3, password_ciphertext = ?4, updated_at = ?5
+             WHERE id = ?6",
+            params![origin, username, nonce, ciphertext, now, id],
+        )
+    }
+
+    pub fn list_encrypted_passwords(&self) -> rusqlite::Result<Vec<EncryptedPasswordRow>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, origin, username, password_nonce, password_ciphertext, updated_at
+             FROM passwords
+             ORDER BY updated_at DESC, id DESC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+                row.get(5)?,
+            ))
+        })?;
+        rows.collect()
     }
 
     // --- Historial persistente de descargas ---

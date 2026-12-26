@@ -864,10 +864,14 @@ pub fn merge_sync_snapshots_pure(local: &SyncSnapshotV1, remote: &SyncSnapshotV1
     }
 }
 
-pub fn spawn_sync_flow(local_snapshot: SyncSnapshotV1, proxy: EventLoopProxy<AppEvent>) {
+pub fn spawn_sync_flow(
+    local_snapshot: SyncSnapshotV1,
+    proxy: EventLoopProxy<AppEvent>,
+    silent: bool,
+) {
     std::thread::spawn(move || {
         let result = run_sync_flow(local_snapshot);
-        let _ = proxy.send_event(AppEvent::GoogleSyncCompleted { result });
+        let _ = proxy.send_event(AppEvent::GoogleSyncCompleted { result, silent });
     });
 }
 

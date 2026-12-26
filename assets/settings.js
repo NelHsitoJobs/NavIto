@@ -26,9 +26,12 @@ const btnSaveGoogleCfg = document.getElementById("btn-save-google-cfg");
 let googleOauthDetailsTouched = false;
 const googleConnStatus = document.getElementById("google-conn-status");
 const googleSyncDetail = document.getElementById("google-sync-detail");
+const googleAutosyncHint = document.getElementById("google-autosync-hint");
 const btnGoogleSignin = document.getElementById("btn-google-signin");
 const btnGoogleSync = document.getElementById("btn-google-sync");
 const btnGoogleSignout = document.getElementById("btn-google-signout");
+const btnImportBookmarksHtmlProfile = document.getElementById("btn-import-bookmarks-html-profile");
+const btnExportBookmarksHtml = document.getElementById("btn-export-bookmarks-html");
 const addAccountForm = document.getElementById("add-account-form");
 const accLabel = document.getElementById("acc-label");
 const accEmail = document.getElementById("acc-email");
@@ -98,6 +101,8 @@ const historyGroups = document.getElementById("history-groups");
 const btnImportBookmarksHtml = document.getElementById("btn-import-bookmarks-html");
 const btnImportPasswordsCsv = document.getElementById("btn-import-passwords-csv");
 const btnImportPasswordsCsvVault = document.getElementById("btn-import-passwords-csv-vault");
+const btnExportPasswordsCsv = document.getElementById("btn-export-passwords-csv");
+const btnCleanPasswordVault = document.getElementById("btn-clean-password-vault");
 const importResultStatus = document.getElementById("import-result-status");
 const passwordSearch = document.getElementById("password-search");
 const passwordsList = document.getElementById("passwords-list");
@@ -166,6 +171,10 @@ let exceptionsState = [];
 let passwordsState = [];
 let revealedSecrets = {};
 let copyPendingId = null;
+let editPendingId = null;
+let editingId = null;
+let editingDraft = null;
+let updatePendingId = null;
 let savePendingPassword = false;
 let vaultUnlocked = false;
 let vaultRelockTimer = null;
@@ -467,6 +476,105 @@ function renderPasswords() {
 
   for (const item of filtered) {
     const li = document.createElement("li");
+    if (editingId === item.id && editingDraft) {
+      li.className = "data-row editing";
+      const form = document.createElement("form");
+      form.className = "pass-edit-form";
+
+      const grid = document.createElement("div");
+      grid.className = "pass-edit-grid";
+
+      const originInput = document.createElement("input");
+      originInput.type = "text";
+      originInput.required = true;
+      originInput.value = editingDraft.origin;
+      originInput.placeholder = "https://example.com";
+      originInput.setAttribute("aria-label", tr("set.pass_origin_label"));
+      originInput.addEventListener("input", () => {
+        if (editingDraft) editingDraft.origin = originInput.value;
+      });
+
+      const userInput = document.createElement("input");
+      userInput.type = "text";
+      userInput.value = editingDraft.username;
+      userInput.placeholder = tr("set.pass_user_ph");
+      userInput.setAttribute("aria-label", tr("set.pass_user_ph"));
+      userInput.addEventListener("input", () => {
+        if (editingDraft) editingDraft.username = userInput.value;
+      });
+
+      const passInput = document.createElement("input");
+      passInput.type = "password";
+      passInput.required = true;
+      passInput.value = editingDraft.password;
+      passInput.placeholder = tr("set.pass_val_ph");
+      passInput.setAttribute("aria-label", tr("set.pass_val_ph"));
+      passInput.addEventListener("input", () => {
+        if (editingDraft) editingDraft.password = passInput.value;
+      });
+
+      grid.appendChild(originInput);
+      grid.appendChild(userInput);
+      grid.appendChild(passInput);
+
+      const editActions = document.createElement("div");
+      editActions.className = "row-actions end";
+
+      const toggleVisBtn = document.createElement("button");
+      toggleVisBtn.type = "button";
+      toggleVisBtn.className = "btn small secondary";
+      toggleVisBtn.textContent = tr("set.show");
+      toggleVisBtn.addEventListener("click", () => {
+        const isHidden = passInput.type === "password";
+        passInput.type = isHidden ? "text" : "password";
+        toggleVisBtn.textContent = isHidden ? tr("set.hide") : tr("set.show");
+      });
+
+      const cancelBtn = document.createElement("button");
+      cancelBtn.type = "button";
+      cancelBtn.className = "btn small secondary";
+      cancelBtn.textContent = tr("set.cancel");
+      cancelBtn.addEventListener("click", () => {
+        editingId = null;
+        editingDraft = null;
+        renderPasswords();
+      });
+
+      const saveBtn = document.createElement("button");
+      saveBtn.type = "submit";
+      saveBtn.className = "btn small primary";
+      saveBtn.textContent = tr("set.save");
+
+      editActions.appendChild(toggleVisBtn);
+      editActions.appendChild(cancelBtn);
+      editActions.appendChild(saveBtn);
+
+      form.appendChild(grid);
+      form.appendChild(editActions);
+      form.addEventListener("submit", (event) => {
+        event.preventDefault();
+        const origin = originInput.value.trim();
+        const username = userInput.value.trim();
+        const password = passInput.value;
+        if (!origin || !password) {
+          showToast(tr("set.pass_error"));
+          return;
+        }
+        updatePendingId = item.id;
+        sendIpc({
+          type: "UpdatePassword",
+          id: item.id,
+          origin,
+          username,
+          password
+        });
+      });
+
+      li.appendChild(form);
+      passwordsList.appendChild(li);
+      continue;
+    }
+
     li.className = "data-row";
 
     const main = document.createElement("div");
@@ -490,10 +598,32 @@ function renderPasswords() {
     revealBtn.textContent = secret ? tr("set.hide") : tr("set.show");
     revealBtn.addEventListener("click", () => {
       copyPendingId = null;
+      editPendingId = null;
       if (revealedSecrets[item.id]) {
         delete revealedSecrets[item.id];
         renderPasswords();
       } else {
+        sendIpc({ type: "RevealPassword", id: item.id });
+      }
+    });
+
+    const editBtn = document.createElement("button");
+    editBtn.type = "button";
+    editBtn.className = "btn small secondary";
+    editBtn.textContent = tr("set.edit");
+    editBtn.addEventListener("click", () => {
+      copyPendingId = null;
+      if (revealedSecrets[item.id]) {
+        editPendingId = null;
+        editingId = item.id;
+        editingDraft = {
+          origin: item.origin,
+          username: item.username,
+          password: revealedSecrets[item.id]
+        };
+        renderPasswords();
+      } else {
+        editPendingId = item.id;
         sendIpc({ type: "RevealPassword", id: item.id });
       }
     });
@@ -503,6 +633,7 @@ function renderPasswords() {
     copyBtn.className = "btn small secondary";
     copyBtn.textContent = tr("set.copy");
     copyBtn.addEventListener("click", () => {
+      editPendingId = null;
       if (revealedSecrets[item.id]) {
         navigator.clipboard && navigator.clipboard.writeText(revealedSecrets[item.id]).catch(() => {});
         showToast(tr("set.pass_copied"));
@@ -520,11 +651,19 @@ function renderPasswords() {
       if (copyPendingId === item.id) {
         copyPendingId = null;
       }
+      if (editPendingId === item.id) {
+        editPendingId = null;
+      }
+      if (editingId === item.id) {
+        editingId = null;
+        editingDraft = null;
+      }
       delete revealedSecrets[item.id];
       sendIpc({ type: "DeletePassword", id: item.id });
     });
 
     actions.appendChild(revealBtn);
+    actions.appendChild(editBtn);
     actions.appendChild(copyBtn);
     actions.appendChild(delBtn);
 
@@ -599,6 +738,10 @@ function updateVaultStatusUi(unlocked) {
 function maskAllPasswords() {
   revealedSecrets = {};
   copyPendingId = null;
+  editPendingId = null;
+  editingId = null;
+  editingDraft = null;
+  updatePendingId = null;
   renderPasswords();
 }
 
@@ -650,6 +793,15 @@ window.__rustyNavReceive = (event) => {
       break;
     case "PasswordsList":
       passwordsState = Array.isArray(event.items) ? event.items : [];
+      if (updatePendingId !== null) {
+        delete revealedSecrets[updatePendingId];
+        if (editingId === updatePendingId) {
+          editingId = null;
+          editingDraft = null;
+        }
+        updatePendingId = null;
+        showToast(tr("set.pass_updated"));
+      }
       renderPasswords();
       if (savePendingPassword) {
         savePendingPassword = false;
@@ -665,6 +817,19 @@ window.__rustyNavReceive = (event) => {
         copyPendingId = null;
         navigator.clipboard && navigator.clipboard.writeText(event.password).catch(() => {});
         showToast(tr("set.pass_copied_clip"));
+      } else if (editPendingId === event.id) {
+        editPendingId = null;
+        const target = passwordsState.find((item) => item.id === event.id);
+        if (target) {
+          revealedSecrets[event.id] = event.password;
+          editingId = target.id;
+          editingDraft = {
+            origin: target.origin,
+            username: target.username,
+            password: event.password
+          };
+          renderPasswords();
+        }
       } else {
         revealedSecrets[event.id] = event.password;
         renderPasswords();
@@ -672,14 +837,56 @@ window.__rustyNavReceive = (event) => {
       break;
     case "PasswordError":
       copyPendingId = null;
+      editPendingId = null;
+      updatePendingId = null;
       savePendingPassword = false;
       showToast(event.error || tr("set.pass_error"));
+      break;
+    case "PasswordsExported":
+      if (event.cancelled) {
+        break;
+      }
+      if (event.error) {
+        showToast(tr("set.export_pw_err", { err: event.error }));
+      } else if (Number(event.unreadable_skipped || 0) > 0) {
+        showToast(tr("set.export_pw_done_skipped", {
+          count: Number(event.exported || 0),
+          skipped: Number(event.unreadable_skipped || 0)
+        }));
+      } else {
+        showToast(tr("set.export_pw_done", { count: Number(event.exported || 0) }));
+      }
+      break;
+    case "PasswordVaultCleaned":
+      if (event.error) {
+        showToast(tr("set.clean_vault_err", { err: event.error }));
+      } else {
+        const unreadable = Number(event.unreadable_removed || 0);
+        const duplicates = Number(event.duplicates_removed || 0);
+        if (unreadable + duplicates === 0) {
+          showToast(tr("set.clean_vault_none"));
+        } else {
+          showToast(tr("set.clean_vault_done", { unreadable, duplicates }));
+        }
+      }
+      break;
+    case "BookmarksExported":
+      if (event.cancelled) {
+        break;
+      }
+      if (event.error) {
+        showToast(tr("set.bm_export_err", { err: event.error }));
+      } else {
+        showToast(tr("set.bm_export_done", { count: Number(event.count || 0) }));
+      }
       break;
     case "VaultAuthStateChanged":
       handleVaultAuthStateChanged(event.unlocked, event.expires_in_secs);
       break;
     case "VaultAuthCancelled":
       copyPendingId = null;
+      editPendingId = null;
+      updatePendingId = null;
       showToast(tr("set.vault_auth_cancelled"));
       break;
     case "AdblockStateChanged":
@@ -816,6 +1023,9 @@ function renderProfileSettings(payload) {
     } else {
       googleSyncDetail.textContent = "";
     }
+  }
+  if (googleAutosyncHint) {
+    googleAutosyncHint.classList.toggle("hidden", !connected);
   }
   if (btnGoogleSignin) {
     btnGoogleSignin.classList.toggle("hidden", connected);
@@ -1177,8 +1387,19 @@ document.getElementById("btn-import-chrome").addEventListener("click", () => {
 
 function setImportButtonsDisabled(disabled) {
   if (btnImportBookmarksHtml) btnImportBookmarksHtml.disabled = disabled;
+  if (btnImportBookmarksHtmlProfile) btnImportBookmarksHtmlProfile.disabled = disabled;
   if (btnImportPasswordsCsv) btnImportPasswordsCsv.disabled = disabled;
   if (btnImportPasswordsCsvVault) btnImportPasswordsCsvVault.disabled = disabled;
+}
+
+function startBookmarksHtmlImport() {
+  setImportButtonsDisabled(true);
+  if (importResultStatus) {
+    importResultStatus.classList.remove("hidden");
+    importResultStatus.style.color = "var(--text-secondary)";
+    importResultStatus.textContent = tr("set.import_running");
+  }
+  sendIpc({ type: "ImportBookmarksHtml" });
 }
 
 function startPasswordsCsvImport() {
@@ -1230,14 +1451,16 @@ function handleImportResult(event) {
 }
 
 if (btnImportBookmarksHtml) {
-  btnImportBookmarksHtml.addEventListener("click", () => {
-    setImportButtonsDisabled(true);
-    if (importResultStatus) {
-      importResultStatus.classList.remove("hidden");
-      importResultStatus.style.color = "var(--text-secondary)";
-      importResultStatus.textContent = tr("set.import_running");
-    }
-    sendIpc({ type: "ImportBookmarksHtml" });
+  btnImportBookmarksHtml.addEventListener("click", startBookmarksHtmlImport);
+}
+
+if (btnImportBookmarksHtmlProfile) {
+  btnImportBookmarksHtmlProfile.addEventListener("click", startBookmarksHtmlImport);
+}
+
+if (btnExportBookmarksHtml) {
+  btnExportBookmarksHtml.addEventListener("click", () => {
+    sendIpc({ type: "ExportBookmarksHtml" });
   });
 }
 
@@ -1247,6 +1470,24 @@ if (btnImportPasswordsCsv) {
 
 if (btnImportPasswordsCsvVault) {
   btnImportPasswordsCsvVault.addEventListener("click", startPasswordsCsvImport);
+}
+
+if (btnExportPasswordsCsv) {
+  btnExportPasswordsCsv.addEventListener("click", () => {
+    if (!window.confirm(tr("set.export_pw_confirm"))) {
+      return;
+    }
+    sendIpc({ type: "ExportPasswordsCsv" });
+  });
+}
+
+if (btnCleanPasswordVault) {
+  btnCleanPasswordVault.addEventListener("click", () => {
+    if (!window.confirm(tr("set.clean_vault_confirm"))) {
+      return;
+    }
+    sendIpc({ type: "CleanPasswordVault" });
+  });
 }
 
 document.getElementById("btn-clear-data").addEventListener("click", () => {

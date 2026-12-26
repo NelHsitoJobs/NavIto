@@ -3,7 +3,7 @@
 use std::fs;
 use std::path::Path;
 
-pub const MAX_IMPORT_FILE_BYTES: u64 = 32 * 1024 * 1024;
+pub const MAX_BOOKMARKS_HTML_BYTES: u64 = 10 * 1024 * 1024;
 pub const MAX_PASSWORDS_CSV_BYTES: u64 = 10 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -362,6 +362,83 @@ pub fn parse_netscape_bookmarks_html(raw: &str) -> BookmarkParseResult {
     }
 
     BookmarkParseResult { items, invalid }
+}
+
+// --- Exportador de marcadores Netscape HTML ---
+
+fn escape_html_attr(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+pub fn export_netscape_bookmarks_html(items: &[(String, String, String)]) -> String {
+    let mut folder_order: Vec<String> = Vec::new();
+    let mut grouped: std::collections::HashMap<String, Vec<(String, String)>> =
+        std::collections::HashMap::new();
+
+    for (raw_url, raw_title, raw_folder) in items {
+        let Some(url) = normalize_bookmark_url(raw_url) else {
+            continue;
+        };
+        let title = {
+            let trimmed = raw_title.trim();
+            if trimmed.is_empty() {
+                url.clone()
+            } else {
+                trimmed.to_string()
+            }
+        };
+        let folder = {
+            let trimmed = raw_folder.trim();
+            if trimmed.is_empty() {
+                "Bookmarks".to_string()
+            } else {
+                trimmed.to_string()
+            }
+        };
+        if !grouped.contains_key(&folder) {
+            folder_order.push(folder.clone());
+        }
+        grouped.entry(folder).or_default().push((url, title));
+    }
+
+    let mut out = String::from(
+        "<!DOCTYPE NETSCAPE-Bookmark-file-1>\n\
+<!-- This is an automatically generated file. -->\n\
+<META HTTP-EQUIV=\"Content-Type\" CONTENT=\"text/html; charset=UTF-8\">\n\
+<TITLE>Bookmarks</TITLE>\n\
+<H1>Bookmarks</H1>\n\
+<DL><p>\n",
+    );
+
+    for folder in folder_order {
+        if let Some(entries) = grouped.remove(&folder) {
+            out.push_str(&format!(
+                "    <DT><H3>{}</H3>\n    <DL><p>\n",
+                escape_html_attr(&folder)
+            ));
+            for (url, title) in entries {
+                out.push_str(&format!(
+                    "        <DT><A HREF=\"{}\">{}</A>\n",
+                    escape_html_attr(&url),
+                    escape_html_attr(&title)
+                ));
+            }
+            out.push_str("    </DL><p>\n");
+        }
+    }
+
+    out.push_str("</DL><p>\n");
+    out
 }
 
 fn finalize_anchor(
@@ -759,7 +836,7 @@ GitHub,https://github.com/session,alice,ghp_token\n";
         let path = std::env::temp_dir().join(format!("navito_imp_test_{}.csv", std::process::id()));
         fs::write(&path, "url,password\nhttps://example.com,abc").unwrap();
         assert!(read_import_file_utf8(&path, 10).is_err());
-        let text = read_import_file_utf8(&path, MAX_IMPORT_FILE_BYTES).unwrap();
+        let text = read_import_file_utf8(&path, MAX_BOOKMARKS_HTML_BYTES).unwrap();
         assert!(text.contains("https://example.com"));
         let _ = fs::remove_file(&path);
     }
@@ -817,5 +894,55 @@ GitHub,https://github.com/session,alice,ghp_token\n";
             normalize_bookmark_url("https://example.com/café"),
             Some("https://example.com/café".to_string())
         );
+    }
+
+    #[test]
+    fn exports_netscape_bookmarks_html_roundtrip_escapes_xss_and_drops_unsafe_schemes() {
+        let input = vec![
+            (
+                "https://rust-lang.org/".to_string(),
+                "Rust <Lang> & \"Friends\"".to_string(),
+                "Dev & Docs".to_string(),
+            ),
+            (
+                "https://example.com/".to_string(),
+                "Root".to_string(),
+                "   ".to_string(),
+            ),
+            (
+                "javascript:alert(1)".to_string(),
+                "XSS".to_string(),
+                "Evil".to_string(),
+            ),
+            (
+                "file:///C:/Windows/win.ini".to_string(),
+                "Local".to_string(),
+                "Evil".to_string(),
+            ),
+            (
+                "http://localhost:8080/dashboard".to_string(),
+                "Localhost".to_string(),
+                "Dev & Docs".to_string(),
+            ),
+        ];
+
+        let html = export_netscape_bookmarks_html(&input);
+        assert!(html.starts_with("<!DOCTYPE NETSCAPE-Bookmark-file-1>\n"));
+        assert!(!html.contains("javascript:"));
+        assert!(!html.contains("file://"));
+        assert!(html.contains("&lt;Lang&gt; &amp; &quot;Friends&quot;"));
+        assert!(html.contains("<H3>Bookmarks</H3>"));
+        assert_eq!(MAX_BOOKMARKS_HTML_BYTES, 10 * 1024 * 1024);
+
+        let parsed = parse_netscape_bookmarks_html(&html);
+        assert_eq!(parsed.invalid, 0);
+        assert_eq!(parsed.items.len(), 3);
+        assert_eq!(parsed.items[0].url, "https://rust-lang.org");
+        assert_eq!(parsed.items[0].title, "Rust <Lang> & \"Friends\"");
+        assert_eq!(parsed.items[0].folder, "Dev & Docs");
+        assert_eq!(parsed.items[1].url, "http://localhost:8080/dashboard");
+        assert_eq!(parsed.items[1].folder, "Dev & Docs");
+        assert_eq!(parsed.items[2].url, "https://example.com");
+        assert_eq!(parsed.items[2].folder, "Bookmarks");
     }
 }

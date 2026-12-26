@@ -253,7 +253,10 @@ pub fn is_privileged_command(command: &UiCommand) -> bool {
             | UiCommand::SetRequireOsAuth { .. }
             | UiCommand::ListPasswords
             | UiCommand::SavePassword { .. }
+            | UiCommand::UpdatePassword { .. }
             | UiCommand::DeletePassword { .. }
+            | UiCommand::ExportPasswordsCsv
+            | UiCommand::CleanPasswordVault
             | UiCommand::OpenDownloadedFile { .. }
             | UiCommand::ConfirmOpenDownloadedFile { .. }
             | UiCommand::ShowDownloadInFolder { .. }
@@ -277,6 +280,7 @@ pub fn is_privileged_command(command: &UiCommand) -> bool {
             | UiCommand::UpdateAdblockLists
             | UiCommand::ImportChromeBookmarks
             | UiCommand::ImportBookmarksHtml
+            | UiCommand::ExportBookmarksHtml
             | UiCommand::ImportPasswordsCsv
             | UiCommand::StartDownloadDrag { .. }
             | UiCommand::HibernateTab { .. }
@@ -1404,6 +1408,15 @@ mod tests {
             UiCommand::GetVaultAuthState,
             UiCommand::LockVaultNow,
             UiCommand::SetRequireOsAuth { enabled: false },
+            UiCommand::ExportPasswordsCsv,
+            UiCommand::UpdatePassword {
+                id: 1,
+                origin: "https://example.com".to_string(),
+                username: "nel".to_string(),
+                password: "secret".to_string(),
+            },
+            UiCommand::CleanPasswordVault,
+            UiCommand::ExportBookmarksHtml,
         ];
         for cmd in &cases {
             assert!(is_privileged_command(cmd));

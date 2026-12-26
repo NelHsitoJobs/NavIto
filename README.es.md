@@ -11,7 +11,7 @@
   </p>
 
   <p>
-    <img src="https://img.shields.io/badge/Estado-Alfa%20%28v0.2.6%29-yellow" alt="Estado: Alfa" />
+    <img src="https://img.shields.io/badge/Estado-Alfa%20%28v0.2.7%29-yellow" alt="Estado: Alfa" />
     <img src="https://img.shields.io/badge/Rust-2024%20Edition-orange?logo=rust" alt="Rust" />
     <img src="https://img.shields.io/badge/Plataforma-Windows%2011%20%7C%20Linux-blue" alt="Plataforma" />
     <img src="https://img.shields.io/badge/Licencia-MIT-green" alt="Licencia" />
@@ -29,7 +29,7 @@
 
 ## Estado del Proyecto
 
-> **Alfa Temprana (`v0.2.6`) — En Desarrollo y Pruebas Activas**
+> **Alfa Temprana (`v0.2.7`) — En Desarrollo y Pruebas Activas**
 >
 > NavIto es un navegador experimental en etapa temprana que todavía se encuentra en fase de pruebas. Las funciones principales compilan y pasan las pruebas unitarias automatizadas, con pruebas principales realizadas en **Windows 11**. Varios flujos —como casos borde del mosaico multimonitor, aceleración por hardware, carga de extensiones `.crx` y el soporte en **Linux (WebKitGTK)**— aún no han sido probados de forma exhaustiva. Es esperable encontrar fallos menores o cambios importantes mientras continúa el desarrollo.
 
@@ -49,8 +49,9 @@
   - Descarga silenciosa y **verificación criptográfica SHA-256** (`SHA256SUMS.txt`) antes de aplicar cualquier binario.
   - Actualización **in-place** sin desinstalar, conservando intactos el perfil, contraseñas y marcadores en `~/.navito/`.
   - Notificación integrada (banner y píldora discreta en la barra superior) y control manual desde `app://settings`.
-- **Bóveda de Contraseñas Cifrada e Importación CSV:** Almacenamiento local cifrado con **AES-GCM** apoyado en el llavero nativo del sistema operativo (`keyring`), verificación opcional con **Windows Hello** e importación directa de archivos `.csv` (Chrome, Edge o Firefox, hasta 10 MB) desde **Ajustes → Contraseñas**.
-- **Perfil Local y Google Sync Opcional:** Perfil offline personalizable con cuentas de correo vinculadas y sincronización opcional con Google Drive `appDataFolder` (con soporte OAuth vía variables de entorno, `~/.navito/google_oauth.json` o `option_env!` en compilación, manteniendo contraseñas 100% locales bajo DPAPI).
+- **Bóveda de Contraseñas Cifrada y Portabilidad CSV:** Almacenamiento local cifrado con **AES-256-GCM** apoyado en el llavero nativo del sistema operativo (`keyring`), verificación opcional con **Windows Hello**, importación y **exportación CSV RFC 4180** (Chrome, Edge o Firefox, hasta 10 MB), **edición inline cifrada** y **limpieza rápida** de entradas ilegibles o duplicadas desde **Ajustes → Contraseñas**.
+- **Portabilidad de Marcadores HTML:** Importación y exportación estándar Netscape `bookmarks.html` (límite de 10 MB, solo `http://` y `https://` con escape HTML y deduplicación) desde **Ajustes → Perfil y Sync**.
+- **Perfil Local y Auto-Sync Silencioso con Google Drive:** Perfil offline personalizable con cuentas de correo vinculadas y sincronización automática silenciosa con debounce (4 s al arrancar y 8 s tras cambios) en Google Drive `appDataFolder`, manteniendo las contraseñas 100% locales bajo DPAPI.
 - **Instalador Per-User sin UAC:** El MSI se instala en `%LOCALAPPDATA%\NavIto` sin requerir elevación de administrador y el auto-updater evita `runas` cuando la carpeta de instalación es escribible por el usuario.
 - **Integración Nativa con el Sistema:**
   - Instancia única mediante Named Pipes (Windows) / sockets Unix (Linux).

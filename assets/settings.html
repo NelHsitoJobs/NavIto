@@ -403,6 +403,7 @@
             <div class="google-sync-meta">
               <span id="google-conn-status" class="row-label" data-i18n="prof.not_connected">Not connected to Google</span>
               <span id="google-sync-detail" class="row-hint"></span>
+              <span id="google-autosync-hint" class="row-hint hidden" data-i18n="set.google_autosync_hint">Auto-sync runs silently in the background after changes.</span>
             </div>
             <div class="row-actions">
               <button id="btn-google-signin" class="btn primary" type="button" data-i18n="prof.sign_in">Sign in with Google</button>
@@ -429,6 +430,18 @@
               </div>
             </div>
           </details>
+        </div>
+
+        <div class="card">
+          <div class="card-block">
+            <h2 data-i18n="set.bm_port_title">Bookmarks Portability</h2>
+            <p class="card-sub" data-i18n="set.bm_port_sub">Import or export standard Netscape bookmarks (.html) compatible with Chrome, Edge, and Firefox.</p>
+          </div>
+          <div class="card-divider"></div>
+          <div class="row-actions">
+            <button id="btn-import-bookmarks-html-profile" class="btn secondary" type="button" data-i18n="set.bm_import_html_btn">Import HTML</button>
+            <button id="btn-export-bookmarks-html" class="btn secondary" type="button" data-i18n="set.bm_export_html_btn">Export HTML</button>
+          </div>
         </div>
 
         <div class="card">
@@ -715,14 +728,24 @@
               <h2 data-i18n="set.add_pass_title">Add password manually</h2>
               <p class="card-sub" data-i18n="set.add_pass_sub">Credentials are never stored in plain text in SQLite.</p>
             </div>
-            <button id="btn-import-passwords-csv-vault" class="btn secondary small" type="button">
-              <svg viewBox="0 0 18 18" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M9 12V3.5" />
-                <path d="M5.5 7L9 3.5L12.5 7" />
-                <path d="M3 13v1.2A1.3 1.3 0 0 0 4.3 15.5h9.4A1.3 1.3 0 0 0 15 14.2V13" />
-              </svg>
-              <span data-i18n="set.import_pw_csv">Import Passwords (.csv)</span>
-            </button>
+            <div class="row-actions">
+              <button id="btn-import-passwords-csv-vault" class="btn secondary small" type="button">
+                <svg viewBox="0 0 18 18" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M9 12V3.5" />
+                  <path d="M5.5 7L9 3.5L12.5 7" />
+                  <path d="M3 13v1.2A1.3 1.3 0 0 0 4.3 15.5h9.4A1.3 1.3 0 0 0 15 14.2V13" />
+                </svg>
+                <span data-i18n="set.import_pw_csv">Import Passwords (.csv)</span>
+              </button>
+              <button id="btn-export-passwords-csv" class="btn secondary small" type="button">
+                <svg viewBox="0 0 18 18" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M9 3.5V12" />
+                  <path d="M5.5 8.5L9 12L12.5 8.5" />
+                  <path d="M3 13v1.2A1.3 1.3 0 0 0 4.3 15.5h9.4A1.3 1.3 0 0 0 15 14.2V13" />
+                </svg>
+                <span data-i18n="set.export_pw_csv">Export CSV</span>
+              </button>
+            </div>
           </div>
           <p class="card-sub" data-i18n="set.import_pw_hint">Supports .csv files exported from Chrome, Edge, or Firefox (up to 10 MB).</p>
           <form id="add-password-form" class="add-pass-grid">
@@ -736,12 +759,15 @@
         <div class="card">
           <div class="card-head">
             <h2 data-i18n="set.saved_pass">Saved credentials</h2>
-            <div class="search-box">
-              <svg viewBox="0 0 18 18" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
-                <circle cx="8" cy="8" r="5" />
-                <path d="M12 12l3.5 3.5" />
-              </svg>
-              <input id="password-search" class="search-input" type="text" placeholder="Filter by site..." data-i18n-placeholder="set.filter_pass_ph" />
+            <div class="row-actions">
+              <button id="btn-clean-password-vault" class="btn secondary small" type="button" data-i18n="set.clean_vault_btn">Clean invalid / duplicates</button>
+              <div class="search-box">
+                <svg viewBox="0 0 18 18" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
+                  <circle cx="8" cy="8" r="5" />
+                  <path d="M12 12l3.5 3.5" />
+                </svg>
+                <input id="password-search" class="search-input" type="text" placeholder="Filter by site..." data-i18n-placeholder="set.filter_pass_ph" />
+              </div>
             </div>
           </div>
           <div class="card-divider"></div>

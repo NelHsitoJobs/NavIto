@@ -174,6 +174,127 @@ impl PasswordVault {
     pub fn delete_password(&self, storage: &Storage, id: i64) -> Result<(), String> {
         storage.delete_password(id).map_err(|err| err.to_string())
     }
+
+    pub fn update_password(
+        &self,
+        storage: &mut Storage,
+        id: i64,
+        origin: &str,
+        username: &str,
+        plaintext: &str,
+    ) -> Result<(), String> {
+        let normalized_origin = normalize_credential_origin(origin)?;
+        let normalized_user = username.trim();
+        if normalized_user.chars().any(char::is_control) {
+            return Err("Username contains invalid control characters.".to_string());
+        }
+        if plaintext.is_empty() {
+            return Err("Password cannot be empty.".to_string());
+        }
+        let cipher = self
+            .cipher
+            .as_ref()
+            .ok_or_else(|| "Password vault unavailable".to_string())?;
+        let (nonce, ciphertext) = protect_for_storage(cipher, plaintext)?;
+        let rows = storage
+            .update_encrypted_password(id, &normalized_origin, normalized_user, &nonce, &ciphertext)
+            .map_err(|err| {
+                let msg = err.to_string();
+                if msg.contains("UNIQUE constraint") {
+                    "A credential for this site and username already exists.".to_string()
+                } else {
+                    msg
+                }
+            })?;
+        if rows == 0 {
+            return Err("Credential not found".to_string());
+        }
+        Ok(())
+    }
+
+    pub fn export_passwords_csv(&self, storage: &Storage) -> Result<(String, usize, usize), String> {
+        let cipher = self
+            .cipher
+            .as_ref()
+            .ok_or_else(|| "Password vault unavailable".to_string())?;
+        let rows = storage
+            .list_encrypted_passwords()
+            .map_err(|err| err.to_string())?;
+        let mut csv = String::from("name,url,username,password\n");
+        let mut exported = 0_usize;
+        let mut unreadable_skipped = 0_usize;
+        for (_id, origin, username, nonce, ciphertext, _updated_at) in rows {
+            match unprotect_from_storage(cipher, &nonce, &ciphertext) {
+                Ok(password) => {
+                    let name = origin_host_label(&origin);
+                    csv.push_str(&csv_escape(&name));
+                    csv.push(',');
+                    csv.push_str(&csv_escape(&origin));
+                    csv.push(',');
+                    csv.push_str(&csv_escape(&username));
+                    csv.push(',');
+                    csv.push_str(&csv_escape(&password));
+                    csv.push('\n');
+                    exported += 1;
+                }
+                Err(_) => {
+                    unreadable_skipped += 1;
+                }
+            }
+        }
+        Ok((csv, exported, unreadable_skipped))
+    }
+
+    pub fn clean_vault(&self, storage: &mut Storage) -> Result<(usize, usize), String> {
+        let cipher = self
+            .cipher
+            .as_ref()
+            .ok_or_else(|| "Password vault unavailable".to_string())?;
+        let rows = storage
+            .list_encrypted_passwords()
+            .map_err(|err| err.to_string())?;
+        let mut seen = std::collections::HashSet::new();
+        let mut unreadable_ids = Vec::new();
+        let mut duplicate_ids = Vec::new();
+        for (id, origin, username, nonce, ciphertext, _updated_at) in rows {
+            if unprotect_from_storage(cipher, &nonce, &ciphertext).is_err() {
+                unreadable_ids.push(id);
+                continue;
+            }
+            let key = (origin.trim().to_ascii_lowercase(), username.trim().to_string());
+            if !seen.insert(key) {
+                duplicate_ids.push(id);
+            }
+        }
+        for id in &unreadable_ids {
+            storage.delete_password(*id).map_err(|err| err.to_string())?;
+        }
+        for id in &duplicate_ids {
+            storage.delete_password(*id).map_err(|err| err.to_string())?;
+        }
+        Ok((unreadable_ids.len(), duplicate_ids.len()))
+    }
+}
+
+fn origin_host_label(origin: &str) -> String {
+    let trimmed = origin.trim();
+    let without_scheme = trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("http://"))
+        .unwrap_or(trimmed);
+    let end = without_scheme
+        .find(['/', '?', '#'])
+        .unwrap_or(without_scheme.len());
+    without_scheme[..end].to_string()
+}
+
+pub fn csv_escape(field: &str) -> String {
+    if field.contains([',', '"', '\r', '\n']) {
+        let escaped = field.replace('"', "\"\"");
+        format!("\"{escaped}\"")
+    } else {
+        field.to_string()
+    }
 }
 
 impl Default for PasswordVault {
@@ -818,5 +939,122 @@ mod tests {
             }
         }
         assert!(dpapi_unprotect(b"").is_err());
+    }
+
+    #[test]
+    fn csv_export_escapes_special_chars_and_skips_corrupted_rows() {
+        let storage = Storage::open_in_memory().unwrap();
+        let vault = PasswordVault::with_key([0x55u8; 32]);
+        let other_vault = PasswordVault::with_key([0x99u8; 32]);
+
+        let tricky_pass = "p,a\"ss\nline2\rline3";
+        vault
+            .save_password(&storage, "https://example.com", "user,\"one\"", tricky_pass)
+            .unwrap();
+        other_vault
+            .save_password(&storage, "https://corrupt.example", "bad", "cannot-decrypt")
+            .unwrap();
+
+        let (csv, exported, unreadable_skipped) = vault.export_passwords_csv(&storage).unwrap();
+        assert_eq!(exported, 1);
+        assert_eq!(unreadable_skipped, 1);
+        assert!(csv.starts_with("name,url,username,password\n"));
+        assert_eq!(csv_escape("simple"), "simple");
+        assert_eq!(csv_escape("a,b"), "\"a,b\"");
+        assert_eq!(csv_escape("a\"b"), "\"a\"\"b\"");
+        assert_eq!(csv_escape("a\nb"), "\"a\nb\"");
+
+        let parsed = crate::importer::parse_chrome_passwords_csv(&csv).unwrap();
+        assert_eq!(parsed.invalid, 0);
+        assert_eq!(parsed.items.len(), 1);
+        assert_eq!(parsed.items[0].origin, "https://example.com");
+        assert_eq!(parsed.items[0].username, "user,\"one\"");
+        assert_eq!(parsed.items[0].password, tricky_pass);
+    }
+
+    #[test]
+    fn update_password_modifies_credential_in_place() {
+        let mut storage = Storage::open_in_memory().unwrap();
+        let vault = PasswordVault::with_key([0x33u8; 32]);
+
+        vault
+            .save_password(&storage, "https://example.com", "alice", "old-pass")
+            .unwrap();
+        vault
+            .save_password(&storage, "https://other.example", "bob", "bob-pass")
+            .unwrap();
+        let before = vault.list_summaries(&storage).unwrap();
+        let alice_id = before
+            .iter()
+            .find(|item| item.origin == "https://example.com")
+            .unwrap()
+            .id;
+
+        vault
+            .update_password(
+                &mut storage,
+                alice_id,
+                "https://NEW.example.com:443/login",
+                "alice2",
+                "new-secret!",
+            )
+            .unwrap();
+
+        let after = vault.list_summaries(&storage).unwrap();
+        assert_eq!(after.len(), 2);
+        let updated = after.iter().find(|item| item.id == alice_id).unwrap();
+        assert_eq!(updated.origin, "https://new.example.com");
+        assert_eq!(updated.username, "alice2");
+        assert_eq!(
+            vault.reveal_password(&storage, alice_id).unwrap(),
+            "new-secret!"
+        );
+
+        let dup_err = vault
+            .update_password(&mut storage, alice_id, "https://other.example", "bob", "x")
+            .unwrap_err();
+        assert!(dup_err.contains("already exists"));
+
+        let missing_err = vault
+            .update_password(&mut storage, 99999, "https://example.com", "ghost", "x")
+            .unwrap_err();
+        assert_eq!(missing_err, "Credential not found");
+    }
+
+    #[test]
+    fn clean_vault_removes_unreadable_and_duplicate_entries() {
+        let mut storage = Storage::open_in_memory().unwrap();
+        let vault = PasswordVault::with_key([0x77u8; 32]);
+        let wrong_vault = PasswordVault::with_key([0x11u8; 32]);
+
+        vault
+            .save_password(&storage, "https://dup.example", "alice", "older-pass")
+            .unwrap();
+        let (nonce, ct) = protect_for_storage(vault.cipher.as_ref().unwrap(), "newer-pass").unwrap();
+        storage
+            .save_encrypted_password("https://DUP.example", "alice", &nonce, &ct)
+            .unwrap();
+        wrong_vault
+            .save_password(&storage, "https://bad.example", "ghost", "unreadable")
+            .unwrap();
+        vault
+            .save_password(&storage, "https://good.example", "bob", "keep-me")
+            .unwrap();
+
+        let (unreadable_removed, duplicates_removed) = vault.clean_vault(&mut storage).unwrap();
+        assert_eq!(unreadable_removed, 1);
+        assert_eq!(duplicates_removed, 1);
+
+        let remaining = vault.list_summaries(&storage).unwrap();
+        assert_eq!(remaining.len(), 2);
+        assert!(remaining.iter().any(|i| i.origin == "https://good.example"));
+        let kept_dup = remaining
+            .iter()
+            .find(|i| i.origin.eq_ignore_ascii_case("https://dup.example"))
+            .unwrap();
+        assert_eq!(
+            vault.reveal_password(&storage, kept_dup.id).unwrap(),
+            "newer-pass"
+        );
     }
 }

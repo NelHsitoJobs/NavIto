@@ -58,8 +58,8 @@ https://github.com/user-attachments/assets/8564cc55-ba59-4eec-a609-d47adbc1e826
 - [ ] **v0.2.4** — Migration & chrome polish: Chrome/Edge importers (Windows DPAPI-encrypted `.csv` passwords & `.html` bookmarks), vertical main menu, dedicated Extensions & **Reader Mode** toolbar buttons, native drag-and-drop from Downloads (`CF_HDROP`), and compact top-left floating permission/notification cards.
 - [x] **v0.2.5** — Power-user & tiling workflow: Command Palette (`Ctrl + K`), *Peek / Glance* (`Shift + Click` floating link preview), built-in screenshot tool (`Ctrl + Shift + S`), and 1-click BSP Workspace Snapshots.
 - [x] **v0.2.6** — Local profile & Google Drive sync (optional `option_env!` build-time OAuth + collapsible custom credentials), Windows Hello vault verification, direct CSV password import in **Settings → Passwords**, and per-user MSI installer (`%LOCALAPPDATA%\NavIto`, zero UAC).
-- [ ] **v0.2.7** — Local knowledge & site control: private full-text history search (SQLite `FTS5`), per-domain sticky notes scratchpad, and lightweight per-site visual scriptlets (e.g., hide Shorts, force dark mode).
-- [ ] **v0.2.8** — Selective AI & layout expansion: local MCP server with per-pane privacy toggles (expose only chosen BSP panes to AI agents) and vertical tabs polish.
+- [x] **v0.2.7** — Full portability, vault editing & silent auto-sync: Windows Hello-gated RFC 4180 CSV password export, in-place encrypted credential editing & vault cleanup (invalid/duplicates), Netscape `bookmarks.html` import/export (10 MB limit, `http/https` only), and silent debounced Google Drive auto-sync.
+- [ ] **v0.2.8** — Local knowledge & site control: private full-text history search (SQLite `FTS5`), per-domain sticky notes scratchpad, lightweight per-site visual scriptlets (e.g., hide Shorts, force dark mode), selective local MCP per-pane privacy toggles, and vertical tabs polish.
 - [ ] **v0.2.9** — Stabilization & performance tuning ahead of `v0.3.0`.
 
 ### `v0.3.0` — Modular Bento Dashboard

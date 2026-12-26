@@ -255,7 +255,24 @@ pub enum AppEvent {
     },
     GoogleSyncCompleted {
         result: Result<crate::google_sync::GoogleSyncOutcome, String>,
+        silent: bool,
     },
+    AutoSyncTick {
+        generation: u64,
+    },
+    PasswordsCsvSaved {
+        source: WebViewSource,
+        window_id: Option<WindowId>,
+        result: Result<(usize, usize), String>,
+    },
+    PasswordsCsvSaveCancelled {
+        source: WebViewSource,
+        window_id: Option<WindowId>,
+    },
+    BookmarksHtmlSaved {
+        result: Result<usize, String>,
+    },
+    BookmarksHtmlSaveCancelled,
     LocalAvatarPicked {
         result: Result<String, String>,
     },
@@ -889,9 +906,17 @@ pub enum UiCommand {
         username: String,
         password: String,
     },
+    UpdatePassword {
+        id: i64,
+        origin: String,
+        username: String,
+        password: String,
+    },
     DeletePassword {
         id: i64,
     },
+    ExportPasswordsCsv,
+    CleanPasswordVault,
     AutofillPassword {
         origin: String,
         username: String,
@@ -971,6 +996,7 @@ pub enum UiCommand {
     GetBookmarks,
     ImportChromeBookmarks,
     ImportBookmarksHtml,
+    ExportBookmarksHtml,
     ImportPasswordsCsv,
     StartDownloadDrag {
         download_id: DownloadId,
@@ -1213,6 +1239,27 @@ pub enum HostEvent {
     },
     PasswordError {
         error: String,
+    },
+    PasswordsExported {
+        exported: usize,
+        unreadable_skipped: usize,
+        #[serde(default)]
+        cancelled: bool,
+        #[serde(default)]
+        error: Option<String>,
+    },
+    PasswordVaultCleaned {
+        unreadable_removed: usize,
+        duplicates_removed: usize,
+        #[serde(default)]
+        error: Option<String>,
+    },
+    BookmarksExported {
+        count: usize,
+        #[serde(default)]
+        cancelled: bool,
+        #[serde(default)]
+        error: Option<String>,
     },
     TileLayoutUpdated {
         root: Option<serde_json::Value>,
@@ -1643,7 +1690,18 @@ mod tests {
                 },
                 "SavePassword",
             ),
+            (
+                UiCommand::UpdatePassword {
+                    id: 4,
+                    origin: "https://github.com".to_string(),
+                    username: "nel".to_string(),
+                    password: "updated".to_string(),
+                },
+                "UpdatePassword",
+            ),
             (UiCommand::DeletePassword { id: 4 }, "DeletePassword"),
+            (UiCommand::ExportPasswordsCsv, "ExportPasswordsCsv"),
+            (UiCommand::CleanPasswordVault, "CleanPasswordVault"),
             (
                 UiCommand::AutofillPassword {
                     origin: "https://github.com".to_string(),
@@ -1751,6 +1809,7 @@ mod tests {
             (UiCommand::GetBookmarks, "GetBookmarks"),
             (UiCommand::ImportChromeBookmarks, "ImportChromeBookmarks"),
             (UiCommand::ImportBookmarksHtml, "ImportBookmarksHtml"),
+            (UiCommand::ExportBookmarksHtml, "ExportBookmarksHtml"),
             (UiCommand::ImportPasswordsCsv, "ImportPasswordsCsv"),
             (
                 UiCommand::StartDownloadDrag { download_id: 9 },
@@ -2201,6 +2260,31 @@ mod tests {
                     error: "vault locked".to_string(),
                 },
                 "PasswordError",
+            ),
+            (
+                HostEvent::PasswordsExported {
+                    exported: 12,
+                    unreadable_skipped: 1,
+                    cancelled: false,
+                    error: None,
+                },
+                "PasswordsExported",
+            ),
+            (
+                HostEvent::PasswordVaultCleaned {
+                    unreadable_removed: 2,
+                    duplicates_removed: 1,
+                    error: None,
+                },
+                "PasswordVaultCleaned",
+            ),
+            (
+                HostEvent::BookmarksExported {
+                    count: 15,
+                    cancelled: false,
+                    error: None,
+                },
+                "BookmarksExported",
             ),
             (
                 HostEvent::TileLayoutUpdated {
