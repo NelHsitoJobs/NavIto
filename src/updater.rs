@@ -27,6 +27,8 @@ const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(120);
 const OLD_BINARY_NAME_WIN: &str = "navito.exe.old";
 const OLD_BINARY_NAME_UNIX: &str = "navito.old";
 const APPLY_SCRIPT_NAME_WIN: &str = "apply_update.ps1";
+const APPLY_MSI_SCRIPT_NAME_WIN: &str = "apply_msi_update.ps1";
+const MSI_LOG_FILE: &str = "msi_last.log";
 const UPDATER_LOG_FILE: &str = "updater.log";
 const MAX_LOG_BYTES: u64 = 256 * 1024;
 const PROGRESS_EMIT_INTERVAL: Duration = Duration::from_millis(120);
@@ -1439,6 +1441,113 @@ fn launch_windows_installer_exe(path: &Path) -> Result<bool, String> {
     Ok(true)
 }
 
+#[cfg(any(target_os = "windows", test))]
+pub fn build_apply_msi_update_ps1() -> String {
+    r#"param(
+    [int]$TargetPid,
+    [string]$MsiPath,
+    [string]$ExePath,
+    [string]$LogPath,
+    [string]$MsiLogPath
+)
+
+$ErrorActionPreference = 'Stop'
+
+function Write-UpdaterLog([string]$message) {
+    try {
+        $parentDir = Split-Path -Parent $LogPath
+        if ($parentDir -and -not (Test-Path -LiteralPath $parentDir)) {
+            New-Item -ItemType Directory -Path $parentDir -Force | Out-Null
+        }
+        $ts = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+        Add-Content -LiteralPath $LogPath -Value "[$ts] [msi-ps1] $message" -Encoding UTF8
+    } catch {
+    }
+}
+
+try {
+    Write-UpdaterLog "apply_msi_update.ps1 started (pid=$TargetPid, msi=$MsiPath, exe=$ExePath, msiLog=$MsiLogPath)"
+
+    $pollMs = 250
+    $timeoutSeconds = 15
+    $timeoutMs = $timeoutSeconds * 1000
+    $elapsedMs = 0
+    while ($TargetPid -gt 0 -and $elapsedMs -lt $timeoutMs) {
+        if (-not (Get-Process -Id $TargetPid -ErrorAction SilentlyContinue)) {
+            break
+        }
+        Start-Sleep -Milliseconds $pollMs
+        $elapsedMs += $pollMs
+    }
+    Write-UpdaterLog "PID wait finished (pid=$TargetPid, elapsedMs=$elapsedMs)"
+
+    $msiArgs = @('/i', ('"' + $MsiPath + '"'), '/passive', '/norestart', '/l*v', ('"' + $MsiLogPath + '"'))
+    $proc = Start-Process -FilePath 'msiexec.exe' -ArgumentList $msiArgs -Wait -PassThru
+    $exitCode = if ($null -ne $proc) { $proc.ExitCode } else { -1 }
+
+    if ($exitCode -eq 0) {
+        Write-UpdaterLog "MSI installation succeeded (ExitCode=0)"
+    } elseif ($exitCode -eq 3010) {
+        Write-UpdaterLog "MSI installation succeeded; restart required (ExitCode=3010)"
+    } else {
+        Write-UpdaterLog "MSI installation failed or canceled (ExitCode=$exitCode)"
+    }
+} catch {
+    Write-UpdaterLog "ERROR running msiexec.exe: $($_.Exception.Message)"
+} finally {
+    try {
+        if ($ExePath -and (Test-Path -LiteralPath $ExePath)) {
+            Write-UpdaterLog "Relaunching unelevated via explorer.exe `"$ExePath`""
+            Start-Process -FilePath 'explorer.exe' -ArgumentList ('"' + $ExePath + '"')
+        } else {
+            Write-UpdaterLog "WARN executable not found for relaunch: $ExePath"
+        }
+    } catch {
+        Write-UpdaterLog "ERROR relaunching executable: $($_.Exception.Message)"
+    }
+    if ($MyInvocation.MyCommand.Path) {
+        Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue
+    }
+}
+"#
+    .to_string()
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn quote_win_cmdline_arg(label: &str, value: &str) -> Result<String, String> {
+    if value.is_empty() {
+        return Err(format!("{label} cannot be empty"));
+    }
+    if value.contains('"') || value.chars().any(char::is_control) {
+        return Err(format!(
+            "{label} contains forbidden characters (quote or control character)"
+        ));
+    }
+    if value.ends_with('\\') {
+        return Err(format!("{label} must not end with a trailing backslash"));
+    }
+    Ok(format!("\"{value}\""))
+}
+
+#[cfg(any(target_os = "windows", test))]
+pub fn build_apply_msi_ps_params(
+    script_path: &Path,
+    target_pid: u32,
+    msi_path: &Path,
+    exe_path: &Path,
+    log_path: &Path,
+    msi_log_path: &Path,
+) -> Result<String, String> {
+    let script_arg = quote_win_cmdline_arg("script_path", &script_path.to_string_lossy())?;
+    let msi_arg = quote_win_cmdline_arg("msi_path", &msi_path.to_string_lossy())?;
+    let exe_arg = quote_win_cmdline_arg("exe_path", &exe_path.to_string_lossy())?;
+    let log_arg = quote_win_cmdline_arg("log_path", &log_path.to_string_lossy())?;
+    let msi_log_arg = quote_win_cmdline_arg("msi_log_path", &msi_log_path.to_string_lossy())?;
+    Ok(format!(
+        "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File {script_arg} -TargetPid {target_pid} -MsiPath {msi_arg} -ExePath {exe_arg} -LogPath {log_arg} -MsiLogPath {msi_log_arg}"
+    ))
+}
+
 #[cfg(target_os = "windows")]
 fn launch_windows_installer_msi(path: &Path) -> Result<bool, String> {
     let abs_path = match normalize_windows_absolute_path(path) {
@@ -1448,12 +1557,75 @@ fn launch_windows_installer_msi(path: &Path) -> Result<bool, String> {
             return Err(err);
         }
     };
-    let arg = format!("/i \"{}\" /passive /norestart", abs_path.display());
-    log_line(&format!("Launching MSI installer: msiexec.exe {arg}"));
-    let res = shell_execute_runas("msiexec.exe", &arg);
+    let current_exe = std::env::current_exe()
+        .map_err(|err| format!("Could not resolve current executable path: {err}"))?;
+    let exe_path = match normalize_windows_absolute_path(&current_exe) {
+        Ok(p) => p,
+        Err(err) => {
+            log_line(&format!("ERROR normalizing current executable path: {err}"));
+            return Err(err);
+        }
+    };
+    let script_dir = navito_root()
+        .map(|root| root.join("updates"))
+        .or_else(|| abs_path.parent().map(Path::to_path_buf))
+        .unwrap_or_else(std::env::temp_dir);
+    if let Err(err) = fs::create_dir_all(&script_dir) {
+        let msg = format!("Failed to create MSI helper directory: {err}");
+        log_line(&format!("ERROR {msg}"));
+        return Err(msg);
+    }
+
+    let script_path = normalize_windows_absolute_path(&script_dir.join(APPLY_MSI_SCRIPT_NAME_WIN))?;
+    let msi_log_path = normalize_windows_absolute_path(&script_dir.join(MSI_LOG_FILE))?;
+    let raw_log_path = updater_log_path().unwrap_or_else(|| script_dir.join(UPDATER_LOG_FILE));
+    let log_path = normalize_windows_absolute_path(&raw_log_path)?;
+
+    let script_bytes = encode_utf8_with_bom(&build_apply_msi_update_ps1());
+    if let Err(err) = fs::write(&script_path, script_bytes) {
+        let msg = format!("Failed to write MSI helper script: {err}");
+        log_line(&format!("ERROR {msg}"));
+        return Err(msg);
+    }
+
+    let params = match build_apply_msi_ps_params(
+        &script_path,
+        std::process::id(),
+        &abs_path,
+        &exe_path,
+        &log_path,
+        &msi_log_path,
+    ) {
+        Ok(p) => p,
+        Err(err) => {
+            if let Err(rm_err) = fs::remove_file(&script_path) {
+                log_line(&format!(
+                    "WARN failed to remove MSI helper script {}: {rm_err}",
+                    script_path.display()
+                ));
+            }
+            log_line(&format!("ERROR building MSI helper arguments: {err}"));
+            return Err(err);
+        }
+    };
+
+    log_line(&format!(
+        "Launching MSI update wrapper: powershell.exe {params}"
+    ));
+    let res = shell_execute_runas("powershell.exe", &params);
     match &res {
-        Ok(()) => log_line("msiexec.exe launched successfully; exiting NavIto cleanly"),
-        Err(err) => log_line(&format!("ERROR launching msiexec.exe: {err}")),
+        Ok(()) => log_line(
+            "Elevated MSI update wrapper launched successfully; exiting NavIto cleanly",
+        ),
+        Err(err) => {
+            log_line(&format!("ERROR launching MSI update wrapper: {err}"));
+            if let Err(rm_err) = fs::remove_file(&script_path) {
+                log_line(&format!(
+                    "WARN failed to remove MSI helper script {}: {rm_err}",
+                    script_path.display()
+                ));
+            }
+        }
     }
     res?;
     Ok(true)
@@ -1724,5 +1896,71 @@ bad_line_ignored
         assert!(log_file.exists());
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn generates_msi_wrapper_script_with_bom_and_expected_controls() {
+        let script = build_apply_msi_update_ps1();
+        assert!(script.contains("param("));
+        assert!(script.contains("250"));
+        assert!(script.contains("15"));
+        assert!(script.contains("/passive"));
+        assert!(script.contains("/norestart"));
+        assert!(script.contains("/l*v"));
+        assert!(script.contains("ExitCode"));
+        assert!(script.contains("explorer.exe"));
+        assert!(script.contains("3010"));
+
+        let encoded = encode_utf8_with_bom(&script);
+        assert!(encoded.starts_with(&[0xEF, 0xBB, 0xBF]));
+        assert_eq!(std::str::from_utf8(&encoded[3..]).unwrap(), script);
+    }
+
+    #[test]
+    fn builds_safe_msi_ps_params_and_rejects_injection_chars() {
+        let params = build_apply_msi_ps_params(
+            Path::new(r"C:\Users\O'Brien\.navito\updates\apply_msi_update.ps1"),
+            9876,
+            Path::new(r"C:\Users\O'Brien\My Downloads\navito.msi"),
+            Path::new(r"C:\Program Files\NavIto\navito.exe"),
+            Path::new(r"C:\Users\O'Brien\.navito\updater.log"),
+            Path::new(r"C:\Users\O'Brien\.navito\updates\msi_last.log"),
+        )
+        .unwrap();
+
+        assert!(params.contains("-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "));
+        assert!(params.contains(r#""C:\Users\O'Brien\My Downloads\navito.msi""#));
+        assert!(params.contains(r#""C:\Program Files\NavIto\navito.exe""#));
+        assert!(params.contains("-TargetPid 9876"));
+
+        let with_quote = build_apply_msi_ps_params(
+            Path::new(r"C:\Users\alice\apply_msi_update.ps1"),
+            1,
+            Path::new("C:\\Users\\alice\\\"evil.msi"),
+            Path::new(r"C:\Program Files\NavIto\navito.exe"),
+            Path::new(r"C:\Users\alice\updater.log"),
+            Path::new(r"C:\Users\alice\msi_last.log"),
+        );
+        assert!(with_quote.is_err());
+
+        let with_newline = build_apply_msi_ps_params(
+            Path::new(r"C:\Users\alice\apply_msi_update.ps1"),
+            1,
+            Path::new("C:\\Users\\alice\\navito.msi\nWrite-Host evil"),
+            Path::new(r"C:\Program Files\NavIto\navito.exe"),
+            Path::new(r"C:\Users\alice\updater.log"),
+            Path::new(r"C:\Users\alice\msi_last.log"),
+        );
+        assert!(with_newline.is_err());
+
+        let with_trailing_backslash = build_apply_msi_ps_params(
+            Path::new(r"C:\Users\alice\apply_msi_update.ps1"),
+            1,
+            Path::new(r"C:\Users\alice\dir\"),
+            Path::new(r"C:\Program Files\NavIto\navito.exe"),
+            Path::new(r"C:\Users\alice\updater.log"),
+            Path::new(r"C:\Users\alice\msi_last.log"),
+        );
+        assert!(with_trailing_backslash.is_err());
     }
 }

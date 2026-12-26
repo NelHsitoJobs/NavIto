@@ -341,7 +341,7 @@ impl BrowserApp {
         let custom_bg_path = Arc::new(RwLock::new(initial_bg_path));
 
         #[cfg(target_os = "windows")]
-        apply_window_background(&window, initial_backdrop_mode);
+        apply_window_background_forced(&window, initial_backdrop_mode);
 
         #[cfg(target_os = "linux")]
         let fixed_container = {
@@ -698,7 +698,7 @@ impl BrowserApp {
                 use tao::platform::windows::WindowExtWindows;
                 let hwnd = self.window.hwnd();
                 let (label, _hr, _wca_ok, _bb_disabled) =
-                    apply_window_backdrop(hwnd, curr_backdrop);
+                    apply_window_backdrop(hwnd, curr_backdrop, false);
                 label
             } else {
                 backdrop_label(curr_backdrop)
@@ -874,7 +874,8 @@ impl BrowserApp {
         let backdrop_mode = if monitor_changed || force_dpi_log {
             use tao::platform::windows::WindowExtWindows;
             let hwnd = detached.window.hwnd();
-            let (label, _hr, _wca_ok, _bb_disabled) = apply_window_backdrop(hwnd, curr_backdrop);
+            let (label, _hr, _wca_ok, _bb_disabled) =
+                apply_window_backdrop(hwnd, curr_backdrop, false);
             label
         } else {
             backdrop_label(curr_backdrop)
@@ -5798,7 +5799,7 @@ impl BrowserApp {
         let backdrop_mode = self.settings.get().backdrop_mode;
         let chrome_transparent = backdrop_mode != BackdropMode::Solid;
         #[cfg(target_os = "windows")]
-        apply_window_background(&new_window, backdrop_mode);
+        apply_window_background_forced(&new_window, backdrop_mode);
 
         #[cfg(target_os = "linux")]
         let fixed_container = {
@@ -9313,6 +9314,7 @@ unsafe extern "system" fn exit_sizemove_subclass_proc(
                 dpi_event: true,
             });
         } else if msg == WM_NCDESTROY {
+            forget_window_backdrop(hwnd);
             let _ = unsafe {
                 RemoveWindowSubclass(hwnd, Some(exit_sizemove_subclass_proc), uid_subclass)
             };
@@ -10508,21 +10510,35 @@ thread_local! {
 }
 
 #[cfg(target_os = "windows")]
+fn forget_window_backdrop(hwnd: isize) {
+    LAST_APPLIED_BACKDROP.with(|cache| {
+        cache.borrow_mut().remove(&hwnd);
+    });
+}
+
+#[cfg(target_os = "windows")]
 fn apply_window_backdrop(
     hwnd: isize,
     mode: BackdropMode,
+    force: bool,
 ) -> (&'static str, Option<i32>, Option<bool>, Option<bool>) {
-    let unchanged = LAST_APPLIED_BACKDROP.with(|cache| {
-        let mut map = cache.borrow_mut();
-        if map.get(&hwnd) == Some(&mode) {
-            true
-        } else {
-            map.insert(hwnd, mode);
-            false
+    if !force {
+        let unchanged = LAST_APPLIED_BACKDROP.with(|cache| {
+            let mut map = cache.borrow_mut();
+            if map.get(&hwnd) == Some(&mode) {
+                true
+            } else {
+                map.insert(hwnd, mode);
+                false
+            }
+        });
+        if unchanged {
+            return ("cached", None, None, None);
         }
-    });
-    if unchanged {
-        return ("cached", None, None, None);
+    } else {
+        LAST_APPLIED_BACKDROP.with(|cache| {
+            cache.borrow_mut().insert(hwnd, mode);
+        });
     }
 
     const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
@@ -10648,18 +10664,69 @@ fn apply_window_backdrop(
                             hwnd,
                             ACCENT_ENABLE_ACRYLICBLURBEHIND,
                             2,
-                            0x44141418,
+                            0xCC121216,
                         );
-                        ("accent_acrylic", Some(hr), Some(wca_ok), Some(bb_disabled))
+                        if wca_ok {
+                            ("accent_acrylic", Some(hr), Some(true), Some(bb_disabled))
+                        } else {
+                            let _ = set_win32_accent_policy(hwnd, ACCENT_DISABLED, 0, 0);
+                            let none_backdrop = DWMSBT_NONE;
+                            let hr_reset = DwmSetWindowAttribute(
+                                hwnd,
+                                DWMWA_SYSTEMBACKDROP_TYPE,
+                                &none_backdrop,
+                                i32_size,
+                            );
+                            if hr_reset != 0 {
+                                eprintln!(
+                                    "[NavIto] DWM reset DWMWA_SYSTEMBACKDROP_TYPE failed: 0x{hr_reset:08x}"
+                                );
+                            }
+                            let solid_margins = Margins {
+                                cx_left_width: 0,
+                                cx_right_width: 0,
+                                cy_top_height: 0,
+                                cy_bottom_height: 0,
+                            };
+                            let hr_solid = DwmExtendFrameIntoClientArea(hwnd, &solid_margins);
+                            if hr_solid != 0 {
+                                eprintln!(
+                                    "[NavIto] DWM ExtendFrameIntoClientArea(solid_dark_fallback) failed: 0x{hr_solid:08x}"
+                                );
+                            }
+                            (
+                                "solid_dark_fallback",
+                                Some(hr),
+                                Some(false),
+                                Some(bb_disabled),
+                            )
+                        }
                     }
                 } else {
                     let wca_ok = set_win32_accent_policy(
                         hwnd,
                         ACCENT_ENABLE_ACRYLICBLURBEHIND,
                         2,
-                        0x44141418,
+                        0xCC121216,
                     );
-                    ("accent_acrylic", None, Some(wca_ok), Some(bb_disabled))
+                    if wca_ok {
+                        ("accent_acrylic", None, Some(true), Some(bb_disabled))
+                    } else {
+                        let _ = set_win32_accent_policy(hwnd, ACCENT_DISABLED, 0, 0);
+                        let solid_margins = Margins {
+                            cx_left_width: 0,
+                            cx_right_width: 0,
+                            cy_top_height: 0,
+                            cy_bottom_height: 0,
+                        };
+                        let hr_solid = DwmExtendFrameIntoClientArea(hwnd, &solid_margins);
+                        if hr_solid != 0 {
+                            eprintln!(
+                                "[NavIto] DWM ExtendFrameIntoClientArea(solid_dark_fallback) failed: 0x{hr_solid:08x}"
+                            );
+                        }
+                        ("solid_dark_fallback", None, Some(false), Some(bb_disabled))
+                    }
                 }
             }
             BackdropMode::PureTransparent => {
@@ -10785,10 +10852,19 @@ fn apply_window_background(window: &Window, mode: BackdropMode) {
     use tao::platform::windows::WindowExtWindows;
 
     let hwnd = window.hwnd();
-    let (label, _hr_attr38, _wca_ok, _bb_disabled) = apply_window_backdrop(hwnd, mode);
+    let (label, _hr_attr38, _wca_ok, _bb_disabled) = apply_window_backdrop(hwnd, mode, false);
     if label != "cached" {
         win32_redraw_window(hwnd);
     }
+}
+
+#[cfg(target_os = "windows")]
+fn apply_window_background_forced(window: &Window, mode: BackdropMode) {
+    use tao::platform::windows::WindowExtWindows;
+
+    let hwnd = window.hwnd();
+    let (_label, _hr_attr38, _wca_ok, _bb_disabled) = apply_window_backdrop(hwnd, mode, true);
+    win32_redraw_window(hwnd);
 }
 
 fn clamp_window_width_to_monitor(window: &Window) -> bool {

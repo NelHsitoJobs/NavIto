@@ -946,6 +946,14 @@ body[data-backdrop="transparent"] .section-header h1 {
 
 body.solid-mode .toast {
   background: var(--bg-surface-solid);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+body[data-backdrop="acrylic"] .toast {
+  background: color-mix(in srgb, var(--bg-surface-solid) 86%, transparent);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 
 body[data-backdrop="transparent"] .toast {

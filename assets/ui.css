@@ -793,12 +793,15 @@ body[data-backdrop="solid"] .peek-header {
 body[data-backdrop="acrylic"] .more-menu,
 body[data-backdrop="acrylic"] .palette-overlay,
 body[data-backdrop="acrylic"] .tiling-overlay,
+body[data-backdrop="acrylic"] .resource-overlay,
 body[data-backdrop="acrylic"] .chrome-toast,
 body[data-backdrop="acrylic"] .permission-overlay,
 body[data-backdrop="acrylic"] .screenshot-card,
 body[data-backdrop="acrylic"] .peek-header,
 body[data-backdrop="acrylic"] .update-notes-panel {
-  background: var(--popover-bg);
+  background: color-mix(in srgb, var(--bg-surface-solid) 86%, transparent);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 
 body.on-newtab.layout-compact .bookmarks-bar {
@@ -2479,6 +2482,11 @@ body.layout-sidebar .window-controls {
   justify-content: flex-end;
   padding: 0 6px;
   margin-left: 0;
+  background: transparent;
+}
+
+body.layout-sidebar.solid-mode .window-controls,
+body.layout-sidebar[data-backdrop="solid"] .window-controls {
   background: var(--bg-header);
 }
 
