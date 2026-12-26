@@ -1152,6 +1152,14 @@ body[data-backdrop="transparent"] .toast {
   color: var(--status-success-text);
 }
 
+.vault-status-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 10px;
+  flex-wrap: wrap;
+}
+
 .google-sync-bar {
   display: flex;
   align-items: center;

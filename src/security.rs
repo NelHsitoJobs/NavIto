@@ -247,6 +247,10 @@ pub fn is_privileged_command(command: &UiCommand) -> bool {
     matches!(
         command,
         UiCommand::RevealPassword { .. }
+            | UiCommand::AutofillPassword { .. }
+            | UiCommand::GetVaultAuthState
+            | UiCommand::LockVaultNow
+            | UiCommand::SetRequireOsAuth { .. }
             | UiCommand::ListPasswords
             | UiCommand::SavePassword { .. }
             | UiCommand::DeletePassword { .. }
@@ -1388,5 +1392,36 @@ mod tests {
             build_linked_account_url(&custom_ok).unwrap(),
             "https://webmail.example.com/"
         );
+    }
+
+    #[test]
+    fn restricts_vault_auth_and_autofill_commands_to_privileged_origins() {
+        let cases = [
+            UiCommand::AutofillPassword {
+                origin: "https://example.com".to_string(),
+                username: "nel".to_string(),
+            },
+            UiCommand::GetVaultAuthState,
+            UiCommand::LockVaultNow,
+            UiCommand::SetRequireOsAuth { enabled: false },
+        ];
+        for cmd in &cases {
+            assert!(is_privileged_command(cmd));
+            assert!(is_command_allowed_from_origin(
+                WebViewSource::ChromeUi,
+                None,
+                cmd
+            ));
+            assert!(is_command_allowed_from_origin(
+                WebViewSource::Tab(1),
+                Some("app://settings"),
+                cmd
+            ));
+            assert!(!is_command_allowed_from_origin(
+                WebViewSource::Tab(2),
+                Some("https://evil.example"),
+                cmd
+            ));
+        }
     }
 }

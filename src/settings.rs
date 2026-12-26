@@ -645,4 +645,22 @@ mod tests {
             assert_eq!(updated.accent_color, accent);
         }
     }
+
+    #[test]
+    fn preserves_require_os_auth_default_and_explicit_value() {
+        let legacy = parse_settings_json_tolerant(r#"{"layout_mode":"top_bar"}"#);
+        assert!(legacy.require_os_auth_for_passwords);
+        assert!(sanitize_settings(legacy).require_os_auth_for_passwords);
+
+        let null_field = parse_settings_json_tolerant(
+            r#"{"layout_mode":"top_bar","require_os_auth_for_passwords":null}"#,
+        );
+        assert!(null_field.require_os_auth_for_passwords);
+
+        let disabled = parse_settings_json_tolerant(
+            r#"{"layout_mode":"top_bar","require_os_auth_for_passwords":false}"#,
+        );
+        assert!(!disabled.require_os_auth_for_passwords);
+        assert!(!sanitize_settings(disabled).require_os_auth_for_passwords);
+    }
 }

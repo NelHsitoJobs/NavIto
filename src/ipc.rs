@@ -139,6 +139,7 @@ pub enum AppEvent {
     },
     DetachedIpc {
         window_id: WindowId,
+        source: WebViewSource,
         message: String,
     },
     DetachedReady {
@@ -257,6 +258,10 @@ pub enum AppEvent {
     },
     LocalAvatarPicked {
         result: Result<String, String>,
+    },
+    OsAuthResult {
+        request_id: u64,
+        outcome: crate::auth::OsAuthOutcome,
     },
 }
 
@@ -625,6 +630,8 @@ pub struct BrowserSettings {
     pub eco_mode: bool,
     #[serde(default = "default_auto_hibernate_minutes")]
     pub auto_hibernate_minutes: u32,
+    #[serde(default = "default_true")]
+    pub require_os_auth_for_passwords: bool,
 }
 
 fn default_auto_hibernate_minutes() -> u32 {
@@ -682,6 +689,7 @@ impl Default for BrowserSettings {
             startup_mode: default_startup_mode(),
             eco_mode: false,
             auto_hibernate_minutes: default_auto_hibernate_minutes(),
+            require_os_auth_for_passwords: true,
         }
     }
 }
@@ -1065,6 +1073,11 @@ pub enum UiCommand {
     OpenSettingsSection {
         section: String,
     },
+    GetVaultAuthState,
+    LockVaultNow,
+    SetRequireOsAuth {
+        enabled: bool,
+    },
 }
 
 fn default_true() -> bool {
@@ -1355,6 +1368,11 @@ pub enum HostEvent {
     OpenSettingsSection {
         section: String,
     },
+    VaultAuthStateChanged {
+        unlocked: bool,
+        expires_in_secs: u64,
+    },
+    VaultAuthCancelled,
 }
 
 // --- Serialización de helpers IPC ---
@@ -1902,6 +1920,12 @@ mod tests {
                     section: "profile".to_string(),
                 },
                 "OpenSettingsSection",
+            ),
+            (UiCommand::GetVaultAuthState, "GetVaultAuthState"),
+            (UiCommand::LockVaultNow, "LockVaultNow"),
+            (
+                UiCommand::SetRequireOsAuth { enabled: false },
+                "SetRequireOsAuth",
             ),
         ];
 
@@ -2455,6 +2479,14 @@ mod tests {
                 },
                 "OpenSettingsSection",
             ),
+            (
+                HostEvent::VaultAuthStateChanged {
+                    unlocked: true,
+                    expires_in_secs: 60,
+                },
+                "VaultAuthStateChanged",
+            ),
+            (HostEvent::VaultAuthCancelled, "VaultAuthCancelled"),
         ];
 
         for (event, tag) in events {
@@ -2477,6 +2509,7 @@ mod tests {
         assert!(!parsed.eco_mode);
         assert_eq!(parsed.auto_hibernate_minutes, 15);
         assert_eq!(parsed.backdrop_mode, BackdropMode::FrostedAcrylic);
+        assert!(parsed.require_os_auth_for_passwords);
 
         let legacy_event = r#"{
             "type": "ResourceStatsUpdated",

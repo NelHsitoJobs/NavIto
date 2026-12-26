@@ -4,6 +4,7 @@
 
 mod adblock_engine;
 mod addons;
+mod auth;
 mod bookmarks;
 mod browser;
 mod display_audit;

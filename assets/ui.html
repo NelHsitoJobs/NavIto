@@ -176,22 +176,6 @@
       </div>
     </div>
 
-    <div id="session-restore-overlay" class="session-restore-overlay hidden" role="dialog" aria-label="Restore previous session">
-      <div class="update-info">
-        <span class="restore-icon" aria-hidden="true">
-          <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M3 8a5 5 0 1 1 1.46 3.54L3 10" />
-            <path d="M3 13.5V10h3.5" />
-          </svg>
-        </span>
-        <span id="session-restore-text" class="update-text"></span>
-      </div>
-      <div class="update-actions">
-        <button id="btn-dismiss-restore" class="perm-btn deny" type="button" data-i18n="ui.dismiss">Dismiss</button>
-        <button id="btn-restore-session" class="perm-btn allow" type="button" data-i18n="ui.restore_tabs">Restore tabs</button>
-      </div>
-    </div>
-
     <div id="update-overlay" class="update-overlay hidden" role="dialog" aria-label="Update available">
       <div class="update-info">
         <span class="update-icon" aria-hidden="true">
@@ -231,6 +215,25 @@
       </button>
     </div>
   </header>
+
+  <div id="session-restore-overlay" class="session-restore-overlay hidden" role="dialog" aria-label="Restore pages?" data-i18n-aria="ui.restore_title">
+    <div class="restore-head">
+      <div class="restore-head-main">
+        <span class="restore-icon" aria-hidden="true">
+          <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M3 8a5 5 0 1 1 1.46 3.54L3 10" />
+            <path d="M3 13.5V10h3.5" />
+          </svg>
+        </span>
+        <span id="session-restore-title" class="restore-title" data-i18n="ui.restore_title">Restore pages?</span>
+      </div>
+      <button id="btn-dismiss-restore" class="restore-close-btn" type="button" aria-label="Dismiss" data-i18n-title="ui.dismiss">×</button>
+    </div>
+    <span id="session-restore-text" class="restore-subtitle"></span>
+    <div class="restore-actions">
+      <button id="btn-restore-session" class="perm-btn allow" type="button" data-i18n="ui.restore_btn">Restore</button>
+    </div>
+  </div>
 
   <div id="floating-stack" class="floating-stack">
     <div id="permission-overlay" class="permission-overlay hidden" role="dialog" aria-label="Permission request">

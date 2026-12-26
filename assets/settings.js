@@ -80,6 +80,9 @@ const blockLocalScanCheckbox = document.getElementById("block-local-scan");
 const httpsOnlyCheckbox = document.getElementById("https-only-mode");
 const webrtcProtectionCheckbox = document.getElementById("webrtc-ip-protection");
 const adblockEnabledCheckbox = document.getElementById("adblock-enabled");
+const requireOsAuthCheckbox = document.getElementById("require-os-auth");
+const vaultLockPill = document.getElementById("vault-lock-pill");
+const btnLockVault = document.getElementById("btn-lock-vault");
 const mcpEnabledCheckbox = document.getElementById("mcp-enabled");
 const mcpAllowInteractionsCheckbox = document.getElementById("mcp-allow-interactions");
 const mcpPortInput = document.getElementById("mcp-port");
@@ -129,7 +132,8 @@ let currentSettings = {
   transparent_mode: true,
   backdrop_mode: "frosted_acrylic",
   theme_accent: "#6c5ce7",
-  startup_mode: "newtab"
+  startup_mode: "newtab",
+  require_os_auth_for_passwords: true
 };
 let windowsTransparencyEnabled = true;
 
@@ -159,6 +163,9 @@ let exceptionsState = [];
 let passwordsState = [];
 let revealedSecrets = {};
 let copyPendingId = null;
+let savePendingPassword = false;
+let vaultUnlocked = false;
+let vaultRelockTimer = null;
 let toastTimer = null;
 
 function tr(key, vars) {
@@ -188,6 +195,7 @@ function switchSection(name) {
     sendIpc({ type: "GetHistory", query: historySearch.value || null, limit: 120 });
   } else if (name === "passwords") {
     sendIpc({ type: "ListPasswords" });
+    sendIpc({ type: "GetVaultAuthState" });
   } else if (name === "profile") {
     sendIpc({ type: "GetProfileState" });
   } else if (name === "security") {
@@ -330,6 +338,10 @@ function applySettingsToUi(settings) {
   blockLocalScanCheckbox.checked = currentSettings.block_local_network_scan !== false;
   httpsOnlyCheckbox.checked = currentSettings.https_only_mode !== false;
   webrtcProtectionCheckbox.checked = currentSettings.webrtc_ip_protection !== false;
+  if (requireOsAuthCheckbox) {
+    requireOsAuthCheckbox.checked = currentSettings.require_os_auth_for_passwords !== false;
+  }
+  updateVaultStatusUi(vaultUnlocked);
   mcpEnabledCheckbox.checked = Boolean(currentSettings.mcp_enabled);
   mcpAllowInteractionsCheckbox.checked = Boolean(currentSettings.mcp_allow_interactions);
   mcpPortInput.value = String(currentSettings.mcp_port || 47891);
@@ -474,6 +486,7 @@ function renderPasswords() {
     revealBtn.className = "btn small secondary";
     revealBtn.textContent = secret ? tr("set.hide") : tr("set.show");
     revealBtn.addEventListener("click", () => {
+      copyPendingId = null;
       if (revealedSecrets[item.id]) {
         delete revealedSecrets[item.id];
         renderPasswords();
@@ -501,6 +514,9 @@ function renderPasswords() {
     delBtn.className = "btn small danger";
     delBtn.textContent = tr("set.delete");
     delBtn.addEventListener("click", () => {
+      if (copyPendingId === item.id) {
+        copyPendingId = null;
+      }
       delete revealedSecrets[item.id];
       sendIpc({ type: "DeletePassword", id: item.id });
     });
@@ -566,6 +582,45 @@ function renderSecurityExceptions(items) {
   }
 }
 
+function updateVaultStatusUi(unlocked) {
+  vaultUnlocked = Boolean(unlocked);
+  if (vaultLockPill) {
+    vaultLockPill.classList.toggle("ok", vaultUnlocked);
+    vaultLockPill.textContent = vaultUnlocked ? tr("set.vault_unlocked") : tr("set.vault_locked");
+  }
+  if (btnLockVault) {
+    btnLockVault.classList.toggle("hidden", !vaultUnlocked);
+  }
+}
+
+function maskAllPasswords() {
+  revealedSecrets = {};
+  copyPendingId = null;
+  renderPasswords();
+}
+
+function handleVaultAuthStateChanged(unlocked, expiresInSecs) {
+  if (vaultRelockTimer) {
+    clearTimeout(vaultRelockTimer);
+    vaultRelockTimer = null;
+  }
+  const isUnlocked = Boolean(unlocked);
+  updateVaultStatusUi(isUnlocked);
+  if (!isUnlocked) {
+    maskAllPasswords();
+    return;
+  }
+  const secs = Number(expiresInSecs);
+  if (Number.isFinite(secs) && secs > 0) {
+    vaultRelockTimer = setTimeout(() => {
+      vaultRelockTimer = null;
+      updateVaultStatusUi(false);
+      maskAllPasswords();
+      sendIpc({ type: "GetVaultAuthState" });
+    }, secs * 1000);
+  }
+}
+
 window.__rustyNavReceive = (event) => {
   switch (event.type) {
     case "SettingsUpdated":
@@ -593,6 +648,14 @@ window.__rustyNavReceive = (event) => {
     case "PasswordsList":
       passwordsState = Array.isArray(event.items) ? event.items : [];
       renderPasswords();
+      if (savePendingPassword) {
+        savePendingPassword = false;
+        const addPassForm = document.getElementById("add-password-form");
+        if (addPassForm) {
+          addPassForm.reset();
+        }
+        showToast(tr("set.pass_saved"));
+      }
       break;
     case "PasswordRevealed":
       if (copyPendingId === event.id) {
@@ -605,7 +668,16 @@ window.__rustyNavReceive = (event) => {
       }
       break;
     case "PasswordError":
+      copyPendingId = null;
+      savePendingPassword = false;
       showToast(event.error || tr("set.pass_error"));
+      break;
+    case "VaultAuthStateChanged":
+      handleVaultAuthStateChanged(event.unlocked, event.expires_in_secs);
+      break;
+    case "VaultAuthCancelled":
+      copyPendingId = null;
+      showToast(tr("set.vault_auth_cancelled"));
       break;
     case "AdblockStateChanged":
       adblockEnabledCheckbox.checked = Boolean(event.enabled);
@@ -935,6 +1007,23 @@ adblockEnabledCheckbox.addEventListener("change", () => {
   showToast(enabled ? tr("set.toast_adblock_on") : tr("set.toast_adblock_off"));
 });
 
+if (requireOsAuthCheckbox) {
+  requireOsAuthCheckbox.addEventListener("change", () => {
+    if (!requireOsAuthCheckbox.checked) {
+      requireOsAuthCheckbox.checked = true;
+      sendIpc({ type: "SetRequireOsAuth", enabled: false });
+    } else {
+      sendIpc({ type: "SetRequireOsAuth", enabled: true });
+    }
+  });
+}
+
+if (btnLockVault) {
+  btnLockVault.addEventListener("click", () => {
+    sendIpc({ type: "LockVaultNow" });
+  });
+}
+
 document.querySelectorAll(".preset-chip").forEach((chip) => {
   chip.addEventListener("click", () => {
     const preset = PRESETS[chip.dataset.preset];
@@ -1158,10 +1247,12 @@ document.getElementById("add-password-form").addEventListener("submit", (event) 
   const origin = document.getElementById("pass-origin").value.trim();
   const username = document.getElementById("pass-user").value.trim();
   const password = document.getElementById("pass-value").value;
-  if (!origin || !username || !password) return;
+  if (!origin || !password) {
+    showToast(tr("set.pass_error"));
+    return;
+  }
+  savePendingPassword = true;
   sendIpc({ type: "SavePassword", origin, username, password });
-  event.target.reset();
-  showToast(tr("set.pass_saved"));
 });
 
 function renderDisplayAudit(event) {
@@ -1411,3 +1502,4 @@ sendIpc({ type: "GetSettings" });
 sendIpc({ type: "UiReady", surface: "settings" });
 sendIpc({ type: "ListSecurityExceptions" });
 sendIpc({ type: "GetMcpStatus" });
+sendIpc({ type: "GetVaultAuthState" });

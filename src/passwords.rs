@@ -1,8 +1,12 @@
 // --- Bóveda local cifrada con AES-256-GCM y keyring del SO ---
 
+use std::fs;
+use std::path::{Path, PathBuf};
+
 use aes_gcm::aead::{Aead, KeyInit, OsRng};
 use aes_gcm::{AeadCore, Aes256Gcm, Key, Nonce};
 
+use crate::addons::navito_root;
 use crate::importer::ImportedPassword;
 use crate::ipc::PasswordSummary;
 use crate::storage::Storage;
@@ -10,6 +14,9 @@ use crate::storage::Storage;
 const KEYRING_SERVICE: &str = "navito-browser";
 const KEYRING_USER: &str = "vault_master_key_v1";
 const DPAPI_PREFIX: &[u8; 3] = b"DP1";
+const VAULT_KEY_FILENAME: &str = "vault_key.dpapi";
+const KEY_MISMATCH_ERROR: &str =
+    "This password was encrypted with a different or unavailable vault key. Delete it and save it again.";
 
 pub const LOGIN_DETECTOR_SCRIPT: &str = r#"
 (() => {
@@ -42,10 +49,21 @@ impl PasswordVault {
     // --- Inicialización de clave maestra ---
 
     pub fn new() -> Self {
-        let cipher = load_or_create_master_key()
-            .ok()
-            .map(|key_bytes| Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(&key_bytes)));
+        let cipher = match load_or_create_master_key() {
+            Ok(key_bytes) => Some(Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(&key_bytes))),
+            Err(err) => {
+                eprintln!("[passwords] failed to initialize master key: {err}");
+                None
+            }
+        };
         Self { cipher }
+    }
+
+    #[cfg(test)]
+    fn with_key(key_bytes: [u8; 32]) -> Self {
+        Self {
+            cipher: Some(Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(&key_bytes))),
+        }
     }
 
     pub fn save_password(
@@ -55,13 +73,21 @@ impl PasswordVault {
         username: &str,
         plaintext: &str,
     ) -> Result<(), String> {
+        let normalized_origin = normalize_credential_origin(origin)?;
+        let normalized_user = username.trim();
+        if normalized_user.chars().any(char::is_control) {
+            return Err("Username contains invalid control characters.".to_string());
+        }
+        if plaintext.is_empty() {
+            return Err("Password cannot be empty.".to_string());
+        }
         let cipher = self
             .cipher
             .as_ref()
             .ok_or_else(|| "Password vault unavailable".to_string())?;
         let (nonce, ciphertext) = protect_for_storage(cipher, plaintext)?;
         storage
-            .save_encrypted_password(origin, username, &nonce, &ciphertext)
+            .save_encrypted_password(&normalized_origin, normalized_user, &nonce, &ciphertext)
             .map_err(|err| err.to_string())
     }
 
@@ -104,7 +130,23 @@ impl PasswordVault {
             .get_encrypted_password(id)
             .map_err(|err| err.to_string())?
             .ok_or_else(|| "Credential not found".to_string())?;
-        unprotect_from_storage(cipher, &nonce, &ciphertext)
+        match unprotect_from_storage(cipher, &nonce, &ciphertext) {
+            Ok(password) => Ok(password),
+            Err(err) => {
+                if err == KEY_MISMATCH_ERROR {
+                    eprintln!(
+                        "[passwords] AES-256-GCM decrypt failed for credential id={id} (nonce_len={}): encryption key mismatch or corrupted ciphertext",
+                        nonce.len()
+                    );
+                } else {
+                    eprintln!(
+                        "[passwords] failed to decrypt credential id={id} (nonce_len={}): {err}",
+                        nonce.len()
+                    );
+                }
+                Err(err)
+            }
+        }
     }
 
     pub fn autofill_script(
@@ -140,23 +182,234 @@ impl Default for PasswordVault {
     }
 }
 
+// --- Validación de origen de credenciales ---
+
+pub fn normalize_credential_origin(raw: &str) -> Result<String, String> {
+    if raw.chars().any(char::is_control) {
+        return Err("Origin contains invalid control characters.".to_string());
+    }
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("Origin cannot be empty.".to_string());
+    }
+
+    let (scheme, rest) = if let Some(after) = trimmed.strip_prefix("https://") {
+        ("https", after)
+    } else if let Some(after) = trimmed.strip_prefix("http://") {
+        ("http", after)
+    } else if let Some(idx) = trimmed.find("://") {
+        let s = &trimmed[..idx];
+        if s.eq_ignore_ascii_case("https") {
+            ("https", &trimmed[idx + 3..])
+        } else if s.eq_ignore_ascii_case("http") {
+            ("http", &trimmed[idx + 3..])
+        } else {
+            return Err("Only http:// and https:// origins are supported.".to_string());
+        }
+    } else {
+        return Err("Origin must start with http:// or https://.".to_string());
+    };
+
+    let authority_end = rest
+        .find(['/', '?', '#'])
+        .unwrap_or(rest.len());
+    let authority = &rest[..authority_end];
+    if authority.is_empty() {
+        return Err("Origin host cannot be empty.".to_string());
+    }
+    if authority.contains('@') || authority.chars().any(char::is_whitespace) {
+        return Err("Origin host is invalid.".to_string());
+    }
+
+    let (host_raw, port_opt) = if let Some(stripped) = authority.strip_prefix('[') {
+        let close = stripped
+            .find(']')
+            .ok_or_else(|| "Invalid IPv6 host in origin.".to_string())?;
+        let ipv6 = &stripped[..close];
+        if ipv6.is_empty() {
+            return Err("Origin host cannot be empty.".to_string());
+        }
+        let remainder = &stripped[close + 1..];
+        let port = if remainder.is_empty() {
+            None
+        } else if let Some(port_str) = remainder.strip_prefix(':') {
+            Some(parse_origin_port(port_str)?)
+        } else {
+            return Err("Invalid origin authority.".to_string());
+        };
+        (format!("[{ipv6}]"), port)
+    } else if let Some((h, p)) = authority.rsplit_once(':') {
+        if h.contains(':') {
+            return Err("Invalid host format in origin.".to_string());
+        }
+        (h.to_string(), Some(parse_origin_port(p)?))
+    } else {
+        (authority.to_string(), None)
+    };
+
+    let host_lower = host_raw.to_ascii_lowercase();
+    if host_lower.is_empty() {
+        return Err("Origin host cannot be empty.".to_string());
+    }
+
+    let default_port = if scheme == "https" { 443 } else { 80 };
+    match port_opt {
+        Some(port) if port != default_port => Ok(format!("{scheme}://{host_lower}:{port}")),
+        _ => Ok(format!("{scheme}://{host_lower}")),
+    }
+}
+
+fn parse_origin_port(port_str: &str) -> Result<u16, String> {
+    if port_str.is_empty() || !port_str.bytes().all(|b| b.is_ascii_digit()) {
+        return Err("Invalid port in origin.".to_string());
+    }
+    let port: u16 = port_str
+        .parse()
+        .map_err(|_| "Invalid port in origin.".to_string())?;
+    if port == 0 {
+        return Err("Invalid port in origin.".to_string());
+    }
+    Ok(port)
+}
+
 // --- Cifrado AES-256-GCM y envoltorio Windows DPAPI ---
 
-fn load_or_create_master_key() -> Result<[u8; 32], String> {
-    let entry =
-        keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER).map_err(|err| err.to_string())?;
-    if let Ok(secret) = entry.get_secret()
-        && secret.len() == 32
+pub fn vault_key_path() -> Option<PathBuf> {
+    navito_root().map(|root| root.join(VAULT_KEY_FILENAME))
+}
+
+fn write_key_file_dpapi(path: &Path, key: &[u8; 32]) -> Result<(), String> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
     {
-        let mut key = [0u8; 32];
-        key.copy_from_slice(&secret);
-        return Ok(key);
+        fs::create_dir_all(parent).map_err(|err| format!("create vault key dir failed: {err}"))?;
+    }
+    let protected = dpapi_protect(key)?;
+    let tmp_path = path.with_extension("dpapi.tmp");
+    fs::write(&tmp_path, &protected).map_err(|err| format!("write temp vault key failed: {err}"))?;
+    if let Err(rename_err) = fs::rename(&tmp_path, path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!("commit vault key file failed: {rename_err}"));
+    }
+    Ok(())
+}
+
+fn read_key_file_dpapi(path: &Path) -> Result<[u8; 32], String> {
+    let protected = fs::read(path).map_err(|err| format!("read vault key file failed: {err}"))?;
+    let decrypted = dpapi_unprotect(&protected)?;
+    if decrypted.len() != 32 {
+        return Err(format!(
+            "unexpected vault key length ({})",
+            decrypted.len()
+        ));
+    }
+    let mut key = [0u8; 32];
+    key.copy_from_slice(&decrypted);
+    Ok(key)
+}
+
+fn load_or_create_master_key() -> Result<[u8; 32], String> {
+    let key_file = vault_key_path();
+    let entry_res = keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER);
+    let keyring_get = || match &entry_res {
+        Ok(entry) => entry.get_secret().map_err(|err| err.to_string()),
+        Err(err) => Err(err.to_string()),
+    };
+    let keyring_set = |key: &[u8; 32]| match &entry_res {
+        Ok(entry) => entry.set_secret(key).map_err(|err| err.to_string()),
+        Err(err) => Err(err.to_string()),
+    };
+    load_or_create_master_key_with(keyring_get, keyring_set, key_file.as_deref())
+}
+
+fn load_or_create_master_key_with<G, S>(
+    keyring_get: G,
+    keyring_set: S,
+    key_file_path: Option<&Path>,
+) -> Result<[u8; 32], String>
+where
+    G: FnOnce() -> Result<Vec<u8>, String>,
+    S: Fn(&[u8; 32]) -> Result<(), String>,
+{
+    match keyring_get() {
+        Ok(secret) if secret.len() == 32 => {
+            let mut key = [0u8; 32];
+            key.copy_from_slice(&secret);
+            #[cfg(target_os = "windows")]
+            if let Some(path) = key_file_path
+                && !path.exists()
+                && let Err(err) = write_key_file_dpapi(path, &key)
+            {
+                eprintln!("[passwords] failed to mirror keyring key to DPAPI file: {err}");
+            }
+            return Ok(key);
+        }
+        Ok(secret) => {
+            eprintln!(
+                "[passwords] keyring entry has invalid length ({})",
+                secret.len()
+            );
+        }
+        Err(err) => {
+            eprintln!("[passwords] keyring read failed: {err}");
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    if let Some(path) = key_file_path
+        && path.exists()
+    {
+        match read_key_file_dpapi(path) {
+            Ok(key) => {
+                if let Err(err) = keyring_set(&key) {
+                    eprintln!("[passwords] keyring mirror write failed: {err}");
+                }
+                return Ok(key);
+            }
+            Err(err) => {
+                eprintln!("[passwords] failed to read DPAPI vault key file: {err}");
+            }
+        }
     }
 
     let generated = Aes256Gcm::generate_key(OsRng);
     let mut key = [0u8; 32];
     key.copy_from_slice(generated.as_slice());
-    entry.set_secret(&key).map_err(|err| err.to_string())?;
+
+    #[cfg(target_os = "windows")]
+    let file_result = match key_file_path {
+        Some(path) => write_key_file_dpapi(path, &key),
+        None => Err("vault key path unavailable".to_string()),
+    };
+    #[cfg(target_os = "windows")]
+    if let Err(ref err) = file_result {
+        eprintln!("[passwords] failed to persist DPAPI vault key file: {err}");
+    }
+
+    let keyring_result = keyring_set(&key);
+    if let Err(ref err) = keyring_result {
+        eprintln!("[passwords] failed to persist key to OS keyring: {err}");
+    }
+
+    #[cfg(target_os = "windows")]
+    if file_result.is_err() && keyring_result.is_err() {
+        return Err(format!(
+            "Failed to persist vault master key to DPAPI file ({}) and OS keyring ({})",
+            file_result.err().unwrap_or_default(),
+            keyring_result.err().unwrap_or_default()
+        ));
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = key_file_path;
+        if let Err(err) = keyring_result {
+            return Err(format!(
+                "Failed to persist vault master key to OS keyring ({err})"
+            ));
+        }
+    }
+
     Ok(key)
 }
 
@@ -174,7 +427,7 @@ fn decrypt_secret(cipher: &Aes256Gcm, nonce: &[u8], ciphertext: &[u8]) -> Result
     }
     let plaintext = cipher
         .decrypt(Nonce::from_slice(nonce), ciphertext)
-        .map_err(|_| "Error decrypting password".to_string())?;
+        .map_err(|_| KEY_MISMATCH_ERROR.to_string())?;
     String::from_utf8(plaintext).map_err(|err| err.to_string())
 }
 
@@ -412,6 +665,137 @@ mod tests {
         );
 
         assert!(unprotect_from_storage(&cipher, &[0u8; 8], &wrapped_ct).is_err());
+    }
+
+    #[test]
+    fn decrypt_secret_reports_clear_error_on_tampered_or_wrong_key() {
+        let key_a = Aes256Gcm::generate_key(OsRng);
+        let key_b = Aes256Gcm::generate_key(OsRng);
+        let cipher_a = Aes256Gcm::new(&key_a);
+        let cipher_b = Aes256Gcm::new(&key_b);
+        let (nonce, mut ciphertext) = encrypt_secret(&cipher_a, "hunter2").unwrap();
+
+        let wrong_key_err = decrypt_secret(&cipher_b, &nonce, &ciphertext).unwrap_err();
+        assert_eq!(wrong_key_err, KEY_MISMATCH_ERROR);
+
+        ciphertext[0] ^= 0xFF;
+        let tampered_err = decrypt_secret(&cipher_a, &nonce, &ciphertext).unwrap_err();
+        assert_eq!(tampered_err, KEY_MISMATCH_ERROR);
+    }
+
+    #[test]
+    fn normalize_credential_origin_accepts_http_lan_and_https() {
+        assert_eq!(
+            normalize_credential_origin("http://127.0.0.1:7000").unwrap(),
+            "http://127.0.0.1:7000"
+        );
+        assert_eq!(
+            normalize_credential_origin("http://192.168.1.50:8080/login").unwrap(),
+            "http://192.168.1.50:8080"
+        );
+        assert_eq!(
+            normalize_credential_origin("https://example.com").unwrap(),
+            "https://example.com"
+        );
+        assert_eq!(
+            normalize_credential_origin("https://Example.COM:443/path?a=1").unwrap(),
+            "https://example.com"
+        );
+        assert_eq!(
+            normalize_credential_origin("http://localhost:3000/signin").unwrap(),
+            "http://localhost:3000"
+        );
+        assert!(normalize_credential_origin("javascript:alert(1)").is_err());
+        assert!(normalize_credential_origin("file:///a").is_err());
+        assert!(normalize_credential_origin("data:text/html,hi").is_err());
+        assert!(normalize_credential_origin("app://settings").is_err());
+        assert!(normalize_credential_origin("").is_err());
+        assert!(normalize_credential_origin("   ").is_err());
+        assert!(normalize_credential_origin("http:///no-host").is_err());
+        assert!(normalize_credential_origin("https://example.com\r\n").is_err());
+    }
+
+    #[test]
+    fn sqlite_password_lifecycle_roundtrip() {
+        let storage = Storage::open_in_memory().unwrap();
+        let key = [0x42u8; 32];
+        let vault = PasswordVault::with_key(key);
+
+        vault
+            .save_password(&storage, "http://127.0.0.1:7000/login", "admin", "lan-secret")
+            .unwrap();
+        vault
+            .save_password(&storage, "https://example.com", "alice@example.com", "web-secret")
+            .unwrap();
+        assert!(
+            vault
+                .save_password(&storage, "https://example.com", "bob", "")
+                .is_err()
+        );
+
+        let items = vault.list_summaries(&storage).unwrap();
+        assert_eq!(items.len(), 2);
+
+        let lan = items
+            .iter()
+            .find(|item| item.origin == "http://127.0.0.1:7000")
+            .unwrap();
+        let web = items
+            .iter()
+            .find(|item| item.origin == "https://example.com")
+            .unwrap();
+
+        assert_eq!(vault.reveal_password(&storage, lan.id).unwrap(), "lan-secret");
+        assert_eq!(vault.reveal_password(&storage, web.id).unwrap(), "web-secret");
+
+        vault.delete_password(&storage, lan.id).unwrap();
+        let remaining = vault.list_summaries(&storage).unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].id, web.id);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn master_key_persists_with_dpapi_and_falls_back_when_keyring_fails() {
+        let temp_dir = std::env::temp_dir().join(format!(
+            "navito_vault_test_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let key_path = temp_dir.join("vault_key.dpapi");
+
+        let created = load_or_create_master_key_with(
+            || Err("keyring unavailable".to_string()),
+            |_| Err("keyring write failed".to_string()),
+            Some(&key_path),
+        )
+        .unwrap();
+        assert!(key_path.exists());
+
+        let mirrored_to_keyring = std::cell::RefCell::new(None::<[u8; 32]>);
+        let recovered = load_or_create_master_key_with(
+            || Err("keyring unavailable".to_string()),
+            |key| {
+                *mirrored_to_keyring.borrow_mut() = Some(*key);
+                Ok(())
+            },
+            Some(&key_path),
+        )
+        .unwrap();
+        assert_eq!(recovered, created);
+        assert_eq!(*mirrored_to_keyring.borrow(), Some(created));
+
+        let both_failed = load_or_create_master_key_with(
+            || Err("keyring unavailable".to_string()),
+            |_| Err("keyring write failed".to_string()),
+            None,
+        );
+        assert!(both_failed.is_err());
+
+        let _ = fs::remove_dir_all(&temp_dir);
     }
 
     #[cfg(target_os = "windows")]

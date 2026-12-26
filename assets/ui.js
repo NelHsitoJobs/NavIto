@@ -174,6 +174,7 @@ let lastShieldEvent = null;
 let lastResourceEvent = null;
 let lastDangerousDownloadName = "";
 let lastUpdateEvent = null;
+let lastRestoreCount = 0;
 let lastSplitRoot = null;
 let updateNotesPanel = null;
 
@@ -406,8 +407,15 @@ function syncOverlayTopOffset() {
   document.documentElement.style.setProperty("--overlay-top", topPx + "px");
 }
 
+function renderSessionRestoreText(count) {
+  const safeCount = Number(count || 0);
+  sessionRestoreText.textContent = safeCount === 1
+    ? tr("ui.restore_one")
+    : tr("ui.restore_many", { count: safeCount });
+}
+
 function syncChromeOverlayRects() {
-  const candidates = [moreMenu, profileOverlay, paletteOverlay, tilingOverlay, permissionOverlay, screenshotCard, chromeToast, updateNotesPanel, peekHeader];
+  const candidates = [moreMenu, profileOverlay, paletteOverlay, tilingOverlay, permissionOverlay, sessionRestoreOverlay, screenshotCard, chromeToast, updateNotesPanel, peekHeader];
   const anyVisible = candidates.some((el) => el && !el.classList.contains("hidden")) || peekOpen;
   document.documentElement.classList.toggle("overlay-open", anyVisible);
   document.body.classList.toggle("overlay-open", anyVisible);
@@ -694,6 +702,9 @@ function applyBrowserSettings(settings) {
   }
   if (lastUpdateEvent) {
     renderUpdateOverlay(lastUpdateEvent);
+  }
+  if (sessionRestoreOverlay && !sessionRestoreOverlay.classList.contains("hidden") && lastRestoreCount > 0) {
+    renderSessionRestoreText(lastRestoreCount);
   }
 }
 
@@ -2540,11 +2551,11 @@ window.__rustyNavReceive = (event) => {
   } else if (event.type === "AdblockStateChanged") {
     btnShield.classList.toggle("active", Boolean(event.enabled));
   } else if (event.type === "SessionRestoreAvailable") {
-    const count = Number(event.tab_count || 0);
-    sessionRestoreText.textContent = count === 1
-      ? tr("ui.restore_one")
-      : tr("ui.restore_many", { count });
+    lastRestoreCount = Number(event.tab_count || 0);
+    syncOverlayTopOffset();
+    renderSessionRestoreText(lastRestoreCount);
     sessionRestoreOverlay.classList.remove("hidden");
+    syncChromeOverlayRects();
   } else if (event.type === "UpdateStatus") {
     lastUpdateEvent = event;
     renderUpdateOverlay(event);
@@ -3039,11 +3050,15 @@ if (btnUpdateReleases) {
   });
 }
 document.getElementById("btn-dismiss-restore").addEventListener("click", () => {
+  lastRestoreCount = 0;
   sessionRestoreOverlay.classList.add("hidden");
+  syncChromeOverlayRects();
   sendIpc({ type: "DismissSessionRestore" });
 });
 document.getElementById("btn-restore-session").addEventListener("click", () => {
+  lastRestoreCount = 0;
   sessionRestoreOverlay.classList.add("hidden");
+  syncChromeOverlayRects();
   sendIpc({ type: "RestorePreviousSession" });
 });
 btnUpdateLater.addEventListener("click", () => {

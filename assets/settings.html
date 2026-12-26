@@ -550,6 +550,17 @@
         </div>
 
         <div class="card">
+          <label class="switch-row">
+            <div class="switch-info">
+              <span class="row-label" data-i18n="set.require_os_auth_label">Require Windows Hello / PC password for passwords</span>
+              <span class="row-hint" data-i18n="set.require_os_auth_hint">Prompts for your PIN, fingerprint, face, or Windows password before revealing, copying, or autofilling credentials</span>
+            </div>
+            <input id="require-os-auth" type="checkbox" checked />
+            <span class="switch-track"><span class="switch-thumb"></span></span>
+          </label>
+        </div>
+
+        <div class="card">
           <div class="card-block">
             <h2 data-i18n="set.exc_title">Trusted Servers &amp; Exceptions</h2>
             <p class="card-sub" data-i18n="set.exc_sub">Hosts permanently allowed without HTTPS or with self-signed certificates.</p>
@@ -687,6 +698,10 @@
         <header class="section-header">
           <h1 data-i18n="set.h_passwords">Password Manager</h1>
           <p data-i18n="set.p_passwords">Local vault encrypted with AES-256-GCM and OS keyring master key.</p>
+          <div class="vault-status-bar">
+            <span id="vault-lock-pill" class="status-chip" data-i18n="set.vault_locked">Vault locked</span>
+            <button id="btn-lock-vault" class="btn secondary small hidden" type="button" data-i18n="set.vault_lock_now">Lock now</button>
+          </div>
         </header>
 
         <div class="card">

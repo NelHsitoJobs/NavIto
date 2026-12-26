@@ -27,6 +27,7 @@ use wry::WebViewBuilderExtWindows;
 
 use crate::adblock_engine::{self, AdblockShields};
 use crate::addons::{self, AddonManager};
+use crate::auth;
 use crate::bookmarks;
 use crate::display_audit::{self, AuditTarget};
 use crate::downloads::{self, DownloadManager};
@@ -256,6 +257,23 @@ struct PendingScreenshot {
     filename: String,
 }
 
+enum PendingVaultAction {
+    RevealPassword {
+        source: WebViewSource,
+        id: i64,
+    },
+    RevealDetachedPassword {
+        window_id: WindowId,
+        id: i64,
+    },
+    AutofillPassword {
+        window_id: WindowId,
+        origin: String,
+        username: String,
+    },
+    DisableOsAuth,
+}
+
 pub struct BrowserApp {
     window: Window,
     detached_windows: HashMap<WindowId, DetachedWindow>,
@@ -315,6 +333,9 @@ pub struct BrowserApp {
     google_last_error: Option<String>,
     profile_avatar_version: u64,
     pending_settings_section: Option<String>,
+    vault_auth: auth::VaultAuthState,
+    pending_vault_action: Option<(u64, PendingVaultAction)>,
+    next_auth_request_id: u64,
     reconcile_gen: Arc<AtomicU64>,
     proxy: EventLoopProxy<AppEvent>,
     #[cfg(target_os = "linux")]
@@ -538,6 +559,9 @@ impl BrowserApp {
             google_last_error: None,
             profile_avatar_version: 1,
             pending_settings_section: None,
+            vault_auth: auth::VaultAuthState::default(),
+            pending_vault_action: None,
+            next_auth_request_id: 1,
             reconcile_gen: Arc::new(AtomicU64::new(0)),
             proxy,
             #[cfg(target_os = "linux")]
@@ -2032,10 +2056,38 @@ impl BrowserApp {
                 }
                 FlowAction::Continue
             }
-            AppEvent::Ipc { source, message } => self.handle_ipc(source, &message, target),
-            AppEvent::DetachedIpc { window_id, message } => {
-                self.handle_detached_ipc(window_id, &message, target)
+            AppEvent::OsAuthResult {
+                request_id,
+                outcome,
+            } => {
+                let pending = match self.pending_vault_action.as_ref() {
+                    Some((id, _)) if *id == request_id => {
+                        self.pending_vault_action.take().map(|(_, action)| action)
+                    }
+                    _ => None,
+                };
+                match outcome {
+                    auth::OsAuthOutcome::Verified => {
+                        self.vault_auth.mark_unlocked();
+                        self.emit_vault_auth_state();
+                        if let Some(action) = pending {
+                            self.execute_vault_action(action);
+                        }
+                    }
+                    auth::OsAuthOutcome::Cancelled
+                    | auth::OsAuthOutcome::Unavailable
+                    | auth::OsAuthOutcome::Failed => {
+                        self.emit_vault_auth_cancelled();
+                    }
+                }
+                FlowAction::Continue
             }
+            AppEvent::Ipc { source, message } => self.handle_ipc(source, &message, target),
+            AppEvent::DetachedIpc {
+                window_id,
+                source,
+                message,
+            } => self.handle_detached_ipc(window_id, source, &message, target),
             AppEvent::DetachedReady { window_id } => {
                 let settings_event = build_settings_updated_event(self.settings.get());
                 if let Some(detached) = self.detached_windows.get(&window_id) {
@@ -3399,6 +3451,7 @@ impl BrowserApp {
                 }
                 if kind == "settings" {
                     self.emit_profile_state();
+                    self.emit_vault_auth_state();
                     if let Some(section) = self.pending_settings_section.take() {
                         self.send_to_source(source, &HostEvent::OpenSettingsSection { section });
                     }
@@ -3491,7 +3544,10 @@ impl BrowserApp {
                 self.send_to_source(source, &self.last_update_status);
             }
             UiCommand::UpdateSettings { settings } => {
-                let updated = self.settings.update(&self.storage, settings);
+                let mut next = settings;
+                next.require_os_auth_for_passwords =
+                    self.settings.get().require_os_auth_for_passwords;
+                let updated = self.settings.update(&self.storage, next);
                 if let Ok(mut bg_lock) = self.custom_bg_path.write() {
                     let raw = updated.newtab_bg_value.trim();
                     *bg_lock = if raw.is_empty() {
@@ -3621,14 +3677,8 @@ impl BrowserApp {
                 }
             },
             UiCommand::RevealPassword { id } => {
-                match self.passwords.reveal_password(&self.storage, id) {
-                    Ok(password) => {
-                        self.send_to_source(source, &HostEvent::PasswordRevealed { id, password });
-                    }
-                    Err(error) => {
-                        self.send_to_source(source, &HostEvent::PasswordError { error });
-                    }
-                }
+                let hwnd = self.window_hwnd_for(self.window.id());
+                self.gate_vault_action(PendingVaultAction::RevealPassword { source, id }, hwnd);
             }
             UiCommand::SavePassword {
                 origin,
@@ -3640,28 +3690,70 @@ impl BrowserApp {
                     .save_password(&self.storage, &origin, &username, &password)
                 {
                     Ok(()) => {
-                        if let Ok(items) = self.passwords.list_summaries(&self.storage) {
-                            self.send_to_chrome(&HostEvent::PasswordsList { items });
+                        match self.passwords.list_summaries(&self.storage) {
+                            Ok(items) => {
+                                let event = HostEvent::PasswordsList { items };
+                                self.send_to_source(source, &event);
+                                self.send_to_settings(&event);
+                            }
+                            Err(error) => {
+                                eprintln!("[passwords] failed to list credentials after save: {error}");
+                                self.send_to_source(source, &HostEvent::PasswordError { error });
+                            }
                         }
                     }
                     Err(error) => {
+                        eprintln!("[passwords] failed to save credential: {error}");
                         self.send_to_source(source, &HostEvent::PasswordError { error });
                     }
                 }
             }
             UiCommand::DeletePassword { id } => {
-                let _ = self.passwords.delete_password(&self.storage, id);
-                if let Ok(items) = self.passwords.list_summaries(&self.storage) {
-                    self.send_to_source(source, &HostEvent::PasswordsList { items });
+                if let Err(error) = self.passwords.delete_password(&self.storage, id) {
+                    eprintln!("[passwords] failed to delete credential id={id}: {error}");
+                    self.send_to_source(source, &HostEvent::PasswordError { error });
+                } else {
+                    match self.passwords.list_summaries(&self.storage) {
+                        Ok(items) => {
+                            let event = HostEvent::PasswordsList { items };
+                            self.send_to_source(source, &event);
+                            self.send_to_settings(&event);
+                        }
+                        Err(error) => {
+                            eprintln!("[passwords] failed to list credentials after delete: {error}");
+                            self.send_to_source(source, &HostEvent::PasswordError { error });
+                        }
+                    }
                 }
             }
             UiCommand::AutofillPassword { origin, username } => {
-                if let Ok(script) =
-                    self.passwords
-                        .autofill_script(&self.storage, &origin, &username)
-                    && let Some(wv) = self.tabs.active_tab().and_then(|t| t.webview.as_ref())
-                {
-                    let _ = wv.evaluate_script(&script);
+                let window_id = self.window.id();
+                let hwnd = self.window_hwnd_for(window_id);
+                self.gate_vault_action(
+                    PendingVaultAction::AutofillPassword {
+                        window_id,
+                        origin,
+                        username,
+                    },
+                    hwnd,
+                );
+            }
+            UiCommand::GetVaultAuthState => {
+                self.emit_vault_auth_state();
+            }
+            UiCommand::LockVaultNow => {
+                self.vault_auth.lock_now();
+                self.emit_vault_auth_state();
+            }
+            UiCommand::SetRequireOsAuth { enabled } => {
+                if enabled {
+                    let mut next = self.settings.get().clone();
+                    next.require_os_auth_for_passwords = true;
+                    let updated = self.settings.update(&self.storage, next);
+                    self.broadcast_settings(&updated);
+                } else {
+                    let hwnd = self.window_hwnd_for(self.window.id());
+                    self.gate_vault_action(PendingVaultAction::DisableOsAuth, hwnd);
                 }
             }
             UiCommand::SetGmValue {
@@ -6025,6 +6117,7 @@ impl BrowserApp {
             .with_ipc_handler(move |request| {
                 let _ = chrome_proxy.send_event(AppEvent::DetachedIpc {
                     window_id,
+                    source: WebViewSource::ChromeUi,
                     message: request.body().clone(),
                 });
             })
@@ -6067,6 +6160,7 @@ impl BrowserApp {
             .with_ipc_handler(move |request| {
                 let _ = overlay_ipc_proxy.send_event(AppEvent::DetachedIpc {
                     window_id,
+                    source: WebViewSource::ChromeUi,
                     message: request.body().clone(),
                 });
             })
@@ -6190,6 +6284,7 @@ impl BrowserApp {
             .with_ipc_handler(move |request| {
                 let _ = ipc_proxy.send_event(AppEvent::DetachedIpc {
                     window_id,
+                    source: WebViewSource::Tab(tab_id),
                     message: request.body().clone(),
                 });
             })
@@ -7424,19 +7519,44 @@ impl BrowserApp {
                 }
             }
             shortcuts::ShortcutAction::Reload => {
-                return self.handle_detached_ipc(window_id, r#"{"type":"Reload"}"#, target);
+                return self.handle_detached_ipc(
+                    window_id,
+                    WebViewSource::ChromeUi,
+                    r#"{"type":"Reload"}"#,
+                    target,
+                );
             }
             shortcuts::ShortcutAction::HardReload => {
-                return self.handle_detached_ipc(window_id, r#"{"type":"HardReload"}"#, target);
+                return self.handle_detached_ipc(
+                    window_id,
+                    WebViewSource::ChromeUi,
+                    r#"{"type":"HardReload"}"#,
+                    target,
+                );
             }
             shortcuts::ShortcutAction::StopLoading => {
-                return self.handle_detached_ipc(window_id, r#"{"type":"StopLoading"}"#, target);
+                return self.handle_detached_ipc(
+                    window_id,
+                    WebViewSource::ChromeUi,
+                    r#"{"type":"StopLoading"}"#,
+                    target,
+                );
             }
             shortcuts::ShortcutAction::Back => {
-                return self.handle_detached_ipc(window_id, r#"{"type":"Back"}"#, target);
+                return self.handle_detached_ipc(
+                    window_id,
+                    WebViewSource::ChromeUi,
+                    r#"{"type":"Back"}"#,
+                    target,
+                );
             }
             shortcuts::ShortcutAction::Forward => {
-                return self.handle_detached_ipc(window_id, r#"{"type":"Forward"}"#, target);
+                return self.handle_detached_ipc(
+                    window_id,
+                    WebViewSource::ChromeUi,
+                    r#"{"type":"Forward"}"#,
+                    target,
+                );
             }
             shortcuts::ShortcutAction::FocusOmnibox => {
                 if let Some(detached) = self.detached_windows.get(&window_id) {
@@ -7463,11 +7583,17 @@ impl BrowserApp {
                 }
             }
             shortcuts::ShortcutAction::ToggleDevTools => {
-                return self.handle_detached_ipc(window_id, r#"{"type":"ToggleDevTools"}"#, target);
+                return self.handle_detached_ipc(
+                    window_id,
+                    WebViewSource::ChromeUi,
+                    r#"{"type":"ToggleDevTools"}"#,
+                    target,
+                );
             }
             shortcuts::ShortcutAction::ToggleAlwaysOnTop => {
                 return self.handle_detached_ipc(
                     window_id,
+                    WebViewSource::ChromeUi,
                     r#"{"type":"ToggleAlwaysOnTop"}"#,
                     target,
                 );
@@ -7513,6 +7639,7 @@ impl BrowserApp {
             shortcuts::ShortcutAction::ZoomIn => {
                 return self.handle_detached_ipc(
                     window_id,
+                    WebViewSource::ChromeUi,
                     r#"{"type":"SetZoom","delta":0.1}"#,
                     target,
                 );
@@ -7520,15 +7647,26 @@ impl BrowserApp {
             shortcuts::ShortcutAction::ZoomOut => {
                 return self.handle_detached_ipc(
                     window_id,
+                    WebViewSource::ChromeUi,
                     r#"{"type":"SetZoom","delta":-0.1}"#,
                     target,
                 );
             }
             shortcuts::ShortcutAction::ResetZoom => {
-                return self.handle_detached_ipc(window_id, r#"{"type":"ResetZoom"}"#, target);
+                return self.handle_detached_ipc(
+                    window_id,
+                    WebViewSource::ChromeUi,
+                    r#"{"type":"ResetZoom"}"#,
+                    target,
+                );
             }
             shortcuts::ShortcutAction::CopyCleanUrl => {
-                return self.handle_detached_ipc(window_id, r#"{"type":"CopyCleanUrl"}"#, target);
+                return self.handle_detached_ipc(
+                    window_id,
+                    WebViewSource::ChromeUi,
+                    r#"{"type":"CopyCleanUrl"}"#,
+                    target,
+                );
             }
             shortcuts::ShortcutAction::CaptureScreenshot => {
                 self.trigger_screenshot_for_window(window_id);
@@ -7605,12 +7743,26 @@ impl BrowserApp {
     fn handle_detached_ipc(
         &mut self,
         window_id: WindowId,
+        source: WebViewSource,
         raw: &str,
         target: &EventLoopWindowTarget<AppEvent>,
     ) -> FlowAction {
         let Ok(command) = UiCommand::parse(raw) else {
             return FlowAction::Continue;
         };
+
+        let source_tab_url = match source {
+            WebViewSource::Tab(tab_id) => self
+                .detached_windows
+                .get(&window_id)
+                .and_then(|d| d.tabs.get(tab_id))
+                .map(|t| t.url.as_str()),
+            _ => None,
+        };
+        if !security::is_command_allowed_from_origin(source, source_tab_url, &command) {
+            eprintln!("[security] Blocked unauthorized detached IPC command from {source:?}");
+            return FlowAction::Continue;
+        }
 
         match command {
             UiCommand::GetSettings => {
@@ -8231,9 +8383,221 @@ impl BrowserApp {
             UiCommand::OpenSettingsSection { section } => {
                 self.handle_open_settings_section(&section);
             }
+            UiCommand::ListPasswords => {
+                let event = match self.passwords.list_summaries(&self.storage) {
+                    Ok(items) => HostEvent::PasswordsList { items },
+                    Err(error) => {
+                        eprintln!("[passwords] failed to list credentials (detached): {error}");
+                        HostEvent::PasswordError { error }
+                    }
+                };
+                self.send_to_settings(&event);
+            }
+            UiCommand::SavePassword {
+                origin,
+                username,
+                password,
+            } => {
+                let event = match self
+                    .passwords
+                    .save_password(&self.storage, &origin, &username, &password)
+                {
+                    Ok(()) => match self.passwords.list_summaries(&self.storage) {
+                        Ok(items) => HostEvent::PasswordsList { items },
+                        Err(error) => {
+                            eprintln!(
+                                "[passwords] failed to list credentials after save (detached): {error}"
+                            );
+                            HostEvent::PasswordError { error }
+                        }
+                    },
+                    Err(error) => {
+                        eprintln!("[passwords] failed to save credential (detached): {error}");
+                        HostEvent::PasswordError { error }
+                    }
+                };
+                self.send_to_settings(&event);
+            }
+            UiCommand::DeletePassword { id } => {
+                let event = match self.passwords.delete_password(&self.storage, id) {
+                    Ok(()) => match self.passwords.list_summaries(&self.storage) {
+                        Ok(items) => HostEvent::PasswordsList { items },
+                        Err(error) => {
+                            eprintln!(
+                                "[passwords] failed to list credentials after delete (detached): {error}"
+                            );
+                            HostEvent::PasswordError { error }
+                        }
+                    },
+                    Err(error) => {
+                        eprintln!(
+                            "[passwords] failed to delete credential id={id} (detached): {error}"
+                        );
+                        HostEvent::PasswordError { error }
+                    }
+                };
+                self.send_to_settings(&event);
+            }
+            UiCommand::RevealPassword { id } => {
+                let hwnd = self.window_hwnd_for(window_id);
+                self.gate_vault_action(
+                    PendingVaultAction::RevealDetachedPassword { window_id, id },
+                    hwnd,
+                );
+            }
+            UiCommand::AutofillPassword { origin, username } => {
+                let hwnd = self.window_hwnd_for(window_id);
+                self.gate_vault_action(
+                    PendingVaultAction::AutofillPassword {
+                        window_id,
+                        origin,
+                        username,
+                    },
+                    hwnd,
+                );
+            }
+            UiCommand::GetVaultAuthState => {
+                self.emit_vault_auth_state();
+            }
+            UiCommand::LockVaultNow => {
+                self.vault_auth.lock_now();
+                self.emit_vault_auth_state();
+            }
+            UiCommand::SetRequireOsAuth { enabled } => {
+                if enabled {
+                    let mut next = self.settings.get().clone();
+                    next.require_os_auth_for_passwords = true;
+                    let updated = self.settings.update(&self.storage, next);
+                    self.broadcast_settings(&updated);
+                } else {
+                    let hwnd = self.window_hwnd_for(window_id);
+                    self.gate_vault_action(PendingVaultAction::DisableOsAuth, hwnd);
+                }
+            }
             _ => {}
         }
         FlowAction::Continue
+    }
+
+    // --- Verificación OS para la bóveda de contraseñas ---
+
+    fn window_hwnd_for(&self, window_id: WindowId) -> isize {
+        #[cfg(target_os = "windows")]
+        {
+            use tao::platform::windows::WindowExtWindows;
+            if let Some(detached) = self.detached_windows.get(&window_id) {
+                return detached.window.hwnd();
+            }
+            self.window.hwnd()
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = window_id;
+            0
+        }
+    }
+
+    fn vault_auth_prompt_message(&self) -> String {
+        "NavIto needs to verify your identity to access your passwords.".to_string()
+    }
+
+    fn emit_vault_auth_state(&self) {
+        let event = HostEvent::VaultAuthStateChanged {
+            unlocked: self.vault_auth.is_unlocked(),
+            expires_in_secs: self.vault_auth.remaining_secs(),
+        };
+        self.send_to_chrome(&event);
+        self.send_to_settings(&event);
+        for detached in self.detached_windows.values() {
+            send_event_to_webview(&detached.chrome_ui, &event);
+        }
+    }
+
+    fn emit_vault_auth_cancelled(&self) {
+        let event = HostEvent::VaultAuthCancelled;
+        self.send_to_chrome(&event);
+        self.send_to_settings(&event);
+        for detached in self.detached_windows.values() {
+            send_event_to_webview(&detached.chrome_ui, &event);
+        }
+    }
+
+    fn gate_vault_action(&mut self, action: PendingVaultAction, hwnd: isize) {
+        let require_auth = self.settings.get().require_os_auth_for_passwords;
+        if !self
+            .vault_auth
+            .requires_verification(require_auth, std::time::Instant::now())
+        {
+            self.execute_vault_action(action);
+            return;
+        }
+        let request_id = self.next_auth_request_id;
+        self.next_auth_request_id = self.next_auth_request_id.wrapping_add(1).max(1);
+        let message = self.vault_auth_prompt_message();
+        if auth::request_os_verification(hwnd, message, request_id, self.proxy.clone()) {
+            self.pending_vault_action = Some((request_id, action));
+        }
+    }
+
+    fn execute_vault_action(&mut self, action: PendingVaultAction) {
+        match action {
+            PendingVaultAction::RevealPassword { source, id } => {
+                match self.passwords.reveal_password(&self.storage, id) {
+                    Ok(password) => {
+                        self.send_to_source(source, &HostEvent::PasswordRevealed { id, password });
+                    }
+                    Err(error) => {
+                        self.send_to_source(source, &HostEvent::PasswordError { error });
+                    }
+                }
+            }
+            PendingVaultAction::RevealDetachedPassword { window_id, id } => {
+                let event = match self.passwords.reveal_password(&self.storage, id) {
+                    Ok(password) => HostEvent::PasswordRevealed { id, password },
+                    Err(error) => HostEvent::PasswordError { error },
+                };
+                if let Some(detached) = self.detached_windows.get(&window_id)
+                    && let Ok(script) = event.to_script()
+                {
+                    for tab in detached.tabs.all_tabs() {
+                        if is_settings_url(&tab.url)
+                            && let Some(wv) = tab.webview.as_ref()
+                        {
+                            let _ = wv.evaluate_script(&script);
+                        }
+                    }
+                }
+            }
+            PendingVaultAction::AutofillPassword {
+                window_id,
+                origin,
+                username,
+            } => {
+                if let Ok(script) =
+                    self.passwords
+                        .autofill_script(&self.storage, &origin, &username)
+                {
+                    if window_id == self.window.id() {
+                        if let Some(wv) = self.tabs.active_tab().and_then(|t| t.webview.as_ref()) {
+                            let _ = wv.evaluate_script(&script);
+                        }
+                    } else if let Some(wv) = self
+                        .detached_windows
+                        .get(&window_id)
+                        .and_then(|d| d.tabs.active_tab())
+                        .and_then(|t| t.webview.as_ref())
+                    {
+                        let _ = wv.evaluate_script(&script);
+                    }
+                }
+            }
+            PendingVaultAction::DisableOsAuth => {
+                let mut next = self.settings.get().clone();
+                next.require_os_auth_for_passwords = false;
+                let updated = self.settings.update(&self.storage, next);
+                self.broadcast_settings(&updated);
+            }
+        }
     }
 
     fn send_to_source(&self, source: WebViewSource, event: &HostEvent) {
