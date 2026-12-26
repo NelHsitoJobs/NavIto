@@ -97,6 +97,50 @@ const OPAQUE_EXTERNAL_BG_JS: &str = r#"(() => {
   }
   window.addEventListener('load', ensureOpaqueBg, { once: true });
 })();"#;
+const PEEK_LINK_CLICK_JS: &str = r#"(() => {
+  if (window.__navitoPeekLinkHooked) return;
+  window.__navitoPeekLinkHooked = true;
+  document.addEventListener('click', (e) => {
+    if (!e.shiftKey || e.ctrlKey || e.altKey || e.metaKey || e.button !== 0) return;
+    if (location.protocol === 'app:') return;
+    const targetEl = e.target && e.target.closest ? e.target.closest('a[href]') : null;
+    if (!targetEl) return;
+    const rawHref = targetEl.getAttribute('href') || targetEl.href;
+    if (!rawHref) return;
+    let resolved;
+    try {
+      resolved = new URL(rawHref, location.href);
+    } catch (_) {
+      return;
+    }
+    if (resolved.protocol !== 'http:' && resolved.protocol !== 'https:') return;
+    if (
+      resolved.origin === location.origin &&
+      resolved.pathname === location.pathname &&
+      resolved.search === location.search &&
+      resolved.hash
+    ) {
+      return;
+    }
+    e.preventDefault();
+    e.stopPropagation();
+    if (window.ipc && window.ipc.postMessage) {
+      window.ipc.postMessage(JSON.stringify({ type: 'OpenPeek', url: resolved.href }));
+    }
+  }, { capture: true });
+})();"#;
+const PEEK_ESCAPE_JS: &str = r#"(() => {
+  if (window.__navitoPeekEscHooked) return;
+  window.__navitoPeekEscHooked = true;
+  window.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape' || e.shiftKey || e.ctrlKey || e.altKey || e.metaKey) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (window.ipc && window.ipc.postMessage) {
+      window.ipc.postMessage(JSON.stringify({ type: 'ClosePeek' }));
+    }
+  }, { capture: true });
+})();"#;
 const SEARCH_RESULT_LIMIT: usize = 8;
 const SETTING_CLEAN_EXIT: &str = "session_clean_exit";
 
@@ -198,6 +242,20 @@ struct ReconcileSnapshot {
     fullscreen: bool,
 }
 
+struct PeekState {
+    webview: WebView,
+    url: String,
+    domain: String,
+    title: String,
+    last_logical_rects: Option<(OverlayRect, OverlayRect)>,
+}
+
+struct PendingScreenshot {
+    window_id: WindowId,
+    captured: crate::screenshot::CapturedScreenshot,
+    filename: String,
+}
+
 pub struct BrowserApp {
     window: Window,
     detached_windows: HashMap<WindowId, DetachedWindow>,
@@ -251,6 +309,8 @@ pub struct BrowserApp {
     reader_mode_tabs: HashSet<TabId>,
     reader_mode_tokens: HashMap<TabId, String>,
     auto_hibernate_ticker_started: bool,
+    peek: Option<PeekState>,
+    pending_screenshot: Option<PendingScreenshot>,
     reconcile_gen: Arc<AtomicU64>,
     proxy: EventLoopProxy<AppEvent>,
     #[cfg(target_os = "linux")]
@@ -468,6 +528,8 @@ impl BrowserApp {
             reader_mode_tabs: HashSet::new(),
             reader_mode_tokens: HashMap::new(),
             auto_hibernate_ticker_started: false,
+            peek: None,
+            pending_screenshot: None,
             reconcile_gen: Arc::new(AtomicU64::new(0)),
             proxy,
             #[cfg(target_os = "linux")]
@@ -576,6 +638,7 @@ impl BrowserApp {
         self.last_reconciled.remove(&window_id);
         self.pending_omnibox_focus.remove(&window_id);
         self.close_popups_for_detached_window(window_id);
+        self.clear_pending_screenshot_for_window(window_id);
         self.detached_windows.remove(&window_id);
         if self.main_window_hidden && self.detached_windows.is_empty() {
             self.close_all_popups();
@@ -655,8 +718,9 @@ impl BrowserApp {
                 self.tabs.resize_active(full_rect.to_wry_rect());
             } else {
                 self.tabs.set_dpi_scale(scale);
-                let has_overlay =
-                    self.resource_monitor_open || !self.chrome_overlay_rects.is_empty();
+                let has_overlay = self.resource_monitor_open
+                    || self.peek.is_some()
+                    || !self.chrome_overlay_rects.is_empty();
                 if has_overlay {
                     let full_rect = PhysRect {
                         x: 0,
@@ -665,7 +729,14 @@ impl BrowserApp {
                         height: size.height.max(1),
                     };
                     apply_webview_bounds_with_scale(&self.chrome_ui, full_rect, scale);
-                    let mut extra_rects = Vec::with_capacity(self.chrome_overlay_rects.len() + 1);
+                    let mut base_rects = Vec::with_capacity(2);
+                    let mut floating_rects = Vec::with_capacity(self.chrome_overlay_rects.len());
+                    let mut peek_cutout = None;
+                    if self.peek.is_some() {
+                        let peek_layout = compute_peek_layout(snap.content, scale);
+                        base_rects.push(snap.content);
+                        peek_cutout = Some(peek_layout.webview);
+                    }
                     if self.resource_monitor_open {
                         let win_w = i64::from(size.width.max(1)).min(i64::from(i32::MAX));
                         let win_h = i64::from(size.height.max(1)).min(i64::from(i32::MAX));
@@ -679,7 +750,7 @@ impl BrowserApp {
                             0
                         };
                         let sidebar_h = (win_h - sidebar_top).max(0) as u32;
-                        extra_rects.push(PhysRect {
+                        base_rects.push(PhysRect {
                             x: 0,
                             y: sidebar_top as i32,
                             width: sidebar_w as u32,
@@ -688,14 +759,21 @@ impl BrowserApp {
                     }
                     for rect in &self.chrome_overlay_rects {
                         if let Some(scaled) = scale_overlay_rect(*rect, scale, size) {
-                            extra_rects.push(scaled);
+                            if peek_cutout.is_some()
+                                && is_backdrop_covering_rect(scaled, snap.content)
+                            {
+                                continue;
+                            }
+                            floating_rects.push(scaled);
                         }
                     }
-                    win32_set_chrome_overlay_region(
+                    win32_set_chrome_overlay_region_with_cutout(
                         &self.chrome_ui,
                         snap.chrome,
                         size,
-                        &extra_rects,
+                        &base_rects,
+                        peek_cutout,
+                        &floating_rects,
                     );
                 } else {
                     apply_webview_bounds_with_scale(&self.chrome_ui, snap.chrome, scale);
@@ -718,7 +796,32 @@ impl BrowserApp {
             self.main_split_handles
                 .sync(&self.window, &divs, &self.proxy);
             self.sync_tiled_panes_overlay(window_id);
+            let mut peek_sync_event = None;
+            if !self.is_fullscreen
+                && let Some(peek) = self.peek.as_mut()
+            {
+                let layout = compute_peek_layout(snap.content, scale);
+                apply_webview_bounds_with_scale(&peek.webview, layout.webview, scale);
+                win32_bring_chrome_webview_to_top(&peek.webview);
+                let backdrop_logical = phys_to_logical_overlay_rect(layout.backdrop, scale);
+                let header_logical = phys_to_logical_overlay_rect(layout.header, scale);
+                let pair = (backdrop_logical, header_logical);
+                if peek.last_logical_rects != Some(pair) {
+                    peek.last_logical_rects = Some(pair);
+                    peek_sync_event = Some(HostEvent::PeekStateChanged {
+                        open: true,
+                        url: peek.url.clone(),
+                        domain: peek.domain.clone(),
+                        title: peek.title.clone(),
+                        backdrop: Some(backdrop_logical),
+                        header: Some(header_logical),
+                    });
+                }
+            }
             win32_bring_chrome_webview_to_top(&self.chrome_ui);
+            if let Some(event) = peek_sync_event {
+                self.send_to_chrome(&event);
+            }
             if let Ok(mut guard) = self.main_split_dividers.lock() {
                 *guard = divs;
             }
@@ -1440,6 +1543,7 @@ impl BrowserApp {
             .with_background_color(initial_tab_bg(transparent, backdrop_mode))
             .with_initialization_script(OPAQUE_EXTERNAL_BG_JS)
             .with_initialization_script(shortcuts::SHORTCUTS_JS)
+            .with_initialization_script(PEEK_LINK_CLICK_JS)
             .with_custom_protocol(APP_SCHEME.to_string(), move |_, request| {
                 handle_app_protocol(request, &tab_bg)
             })
@@ -1702,6 +1806,89 @@ impl BrowserApp {
                 }
                 FlowAction::Continue
             }
+            AppEvent::PeekCloseRequested { window_id } => {
+                if window_id == self.window.id() {
+                    self.close_peek(true);
+                }
+                FlowAction::Continue
+            }
+            AppEvent::ScreenshotCaptured { window_id, result } => {
+                if window_id != self.window.id() && !self.detached_windows.contains_key(&window_id)
+                {
+                    return FlowAction::Continue;
+                }
+                match result {
+                    Ok(captured) => {
+                        let filename = crate::screenshot::suggested_png_filename(&captured.domain);
+                        let width = captured.width;
+                        let height = captured.height;
+                        let data_url =
+                            format!("data:image/png;base64,{}", encode_base64(&captured.png_bytes));
+                        self.pending_screenshot = Some(PendingScreenshot {
+                            window_id,
+                            captured,
+                            filename: filename.clone(),
+                        });
+                        self.send_screenshot_event(
+                            window_id,
+                            &HostEvent::ScreenshotPreviewReady {
+                                data_url,
+                                width,
+                                height,
+                                filename,
+                            },
+                        );
+                    }
+                    Err(message) => {
+                        eprintln!("[NavIto] Screenshot capture failed: {message}");
+                        self.send_screenshot_event(
+                            window_id,
+                            &HostEvent::ScreenshotActionResult {
+                                action: "capture".to_string(),
+                                ok: false,
+                                message,
+                            },
+                        );
+                    }
+                }
+                FlowAction::Continue
+            }
+            AppEvent::ScreenshotSaved { window_id, result } => {
+                if window_id != self.window.id() && !self.detached_windows.contains_key(&window_id)
+                {
+                    return FlowAction::Continue;
+                }
+                match result {
+                    Ok(path) => {
+                        self.send_screenshot_event(
+                            window_id,
+                            &HostEvent::ScreenshotActionResult {
+                                action: "save".to_string(),
+                                ok: true,
+                                message: path,
+                            },
+                        );
+                    }
+                    Err(message) => {
+                        eprintln!("[NavIto] Screenshot save failed: {message}");
+                        self.send_screenshot_event(
+                            window_id,
+                            &HostEvent::ScreenshotActionResult {
+                                action: "save".to_string(),
+                                ok: false,
+                                message,
+                            },
+                        );
+                    }
+                }
+                FlowAction::Continue
+            }
+            AppEvent::ScreenshotSaveCancelled { window_id } => {
+                if window_id == self.window.id() || self.detached_windows.contains_key(&window_id) {
+                    return FlowAction::Continue;
+                }
+                FlowAction::Continue
+            }
             AppEvent::Ipc { source, message } => self.handle_ipc(source, &message, target),
             AppEvent::DetachedIpc { window_id, message } => {
                 self.handle_detached_ipc(window_id, &message, target)
@@ -1924,6 +2111,20 @@ impl BrowserApp {
                 });
                 self.emit_bookmarks();
                 self.send_to_chrome(&self.last_update_status);
+                if let Some(peek) = self.peek.as_ref() {
+                    let (backdrop, header) = peek
+                        .last_logical_rects
+                        .map(|(b, h)| (Some(b), Some(h)))
+                        .unwrap_or((None, None));
+                    self.send_to_chrome(&HostEvent::PeekStateChanged {
+                        open: true,
+                        url: peek.url.clone(),
+                        domain: peek.domain.clone(),
+                        title: peek.title.clone(),
+                        backdrop,
+                        header,
+                    });
+                }
                 if let Some(active) = self.tabs.active_tab() {
                     self.send_to_chrome(&HostEvent::UrlChanged {
                         tab_id: active.id,
@@ -3926,6 +4127,47 @@ impl BrowserApp {
             UiCommand::FocusActiveTab => {
                 self.tabs.focus_active();
             }
+            UiCommand::OpenPeek { url } => {
+                self.open_peek(&url);
+            }
+            UiCommand::ClosePeek => {
+                self.close_peek(true);
+            }
+            UiCommand::PromotePeekToTab => {
+                if let Some(url) = self.close_peek(false)
+                    && security::is_allowed_peek_url(&url)
+                    && self.create_tab(&url).is_ok()
+                {
+                    self.broadcast_tabs();
+                    self.save_session();
+                }
+            }
+            UiCommand::PromotePeekToSplit => {
+                if let Some(url) = self.close_peek(false)
+                    && security::is_allowed_peek_url(&url)
+                    && self.split_active_tab(SplitDir::Horizontal, &url).is_ok()
+                {
+                    self.reconcile_window_geometry(self.window.id());
+                    self.broadcast_tabs();
+                    self.broadcast_tile_layout();
+                    self.save_session();
+                }
+            }
+            UiCommand::CopyPeekCleanUrl => {
+                self.copy_peek_clean_url();
+            }
+            UiCommand::CaptureScreenshot => {
+                self.trigger_screenshot_for_window(self.window.id());
+            }
+            UiCommand::CopyPendingScreenshot => {
+                self.copy_pending_screenshot_for_window(self.window.id());
+            }
+            UiCommand::SavePendingScreenshot => {
+                self.save_pending_screenshot_for_window(self.window.id());
+            }
+            UiCommand::DismissPendingScreenshot => {
+                self.dismiss_pending_screenshot_for_window(self.window.id());
+            }
         }
 
         FlowAction::Continue
@@ -3934,6 +4176,8 @@ impl BrowserApp {
     // --- Ejecución centralizada de atajos y foco ---
 
     fn close_main_window(&mut self) -> FlowAction {
+        self.peek = None;
+        self.pending_screenshot = None;
         if self.resource_monitor_open {
             self.resource_monitor_open = false;
             win32_clear_webview_region(&self.chrome_ui);
@@ -4130,8 +4374,263 @@ impl BrowserApp {
             shortcuts::ShortcutAction::CopyCleanUrl => {
                 self.copy_active_clean_url();
             }
+            shortcuts::ShortcutAction::CaptureScreenshot => {
+                self.trigger_screenshot_for_window(self.window.id());
+            }
         }
         FlowAction::Continue
+    }
+
+    fn open_peek(&mut self, raw_url: &str) {
+        if !security::is_allowed_peek_url(raw_url) || self.is_fullscreen {
+            return;
+        }
+        let _ = self.close_peek(false);
+        let url = raw_url.trim().to_string();
+        let domain = adblock_engine::extract_domain(&url);
+        let title = if domain.is_empty() {
+            url.clone()
+        } else {
+            domain.clone()
+        };
+        let (snap, _size, scale) = self.snapshot_for_window(&self.window, self.is_fullscreen);
+        let layout = compute_peek_layout(snap.content, scale);
+        let backdrop_logical = phys_to_logical_overlay_rect(layout.backdrop, scale);
+        let header_logical = phys_to_logical_overlay_rect(layout.header, scale);
+        let bounds = layout.webview.to_wry_rect();
+        let window_id = self.window.id();
+        let ipc_proxy = self.proxy.clone();
+
+        #[allow(unused_mut)]
+        let mut builder = WebViewBuilder::new_with_web_context(&mut self.web_context)
+            .with_bounds(bounds)
+            .with_transparent(false)
+            .with_background_color((15, 17, 23, 255))
+            .with_devtools(false)
+            .with_initialization_script(PEEK_ESCAPE_JS)
+            .with_ipc_handler(move |request| {
+                if let Ok(UiCommand::ClosePeek) = UiCommand::parse(request.body()) {
+                    let _ = ipc_proxy.send_event(AppEvent::PeekCloseRequested { window_id });
+                }
+            })
+            .with_navigation_handler(|nav_url| security::is_allowed_peek_url(&nav_url))
+            .with_url(&url);
+
+        #[cfg(target_os = "windows")]
+        if let Some(ref args) = self.shared_browser_args {
+            builder = builder.with_additional_browser_args(args.clone());
+        }
+
+        let webview = match build_child_webview(
+            builder,
+            &self.window,
+            #[cfg(target_os = "linux")]
+            &self.fixed_container,
+        ) {
+            Ok(wv) => wv,
+            Err(err) => {
+                eprintln!("[NavIto] Failed to create Peek webview: {err}");
+                return;
+            }
+        };
+
+        self.peek = Some(PeekState {
+            webview,
+            url: url.clone(),
+            domain: domain.clone(),
+            title: title.clone(),
+            last_logical_rects: Some((backdrop_logical, header_logical)),
+        });
+        self.send_to_chrome(&HostEvent::PeekStateChanged {
+            open: true,
+            url,
+            domain,
+            title,
+            backdrop: Some(backdrop_logical),
+            header: Some(header_logical),
+        });
+        self.reconcile_window_geometry(window_id);
+        if let Some(peek) = self.peek.as_ref() {
+            move_webview_focus_programmatic(&peek.webview);
+        }
+    }
+
+    fn close_peek(&mut self, restore_focus: bool) -> Option<String> {
+        let state = self.peek.take()?;
+        let url = state.url;
+        drop(state.webview);
+        self.send_to_chrome(&HostEvent::PeekStateChanged {
+            open: false,
+            url: String::new(),
+            domain: String::new(),
+            title: String::new(),
+            backdrop: None,
+            header: None,
+        });
+        self.reconcile_window_geometry(self.window.id());
+        if restore_focus {
+            self.tabs.focus_active();
+            if let Some(wv) = self.tabs.active_tab().and_then(|t| t.webview.as_ref()) {
+                move_webview_focus_programmatic(wv);
+            }
+        }
+        Some(url)
+    }
+
+    fn copy_peek_clean_url(&self) {
+        let Some(peek) = self.peek.as_ref() else {
+            return;
+        };
+        let clean = security::strip_tracking_params(&peek.url);
+        match copy_text_to_clipboard(&clean) {
+            Ok(()) => {
+                self.send_to_chrome(&HostEvent::CleanUrlCopied { url: clean });
+            }
+            Err(err) => {
+                eprintln!("[NavIto] Clipboard copy failed: {err}");
+            }
+        }
+    }
+
+    fn send_screenshot_event(&self, window_id: WindowId, event: &HostEvent) {
+        if window_id == self.window.id() {
+            self.send_to_chrome(event);
+        } else if let Some(detached) = self.detached_windows.get(&window_id) {
+            send_event_to_webview(&detached.chrome_ui, event);
+        }
+    }
+
+    fn clear_pending_screenshot_for_window(&mut self, window_id: WindowId) {
+        if self
+            .pending_screenshot
+            .as_ref()
+            .is_some_and(|p| p.window_id == window_id)
+        {
+            self.pending_screenshot = None;
+        }
+    }
+
+    fn copy_pending_screenshot_for_window(&self, window_id: WindowId) {
+        let result = match self
+            .pending_screenshot
+            .as_ref()
+            .filter(|p| p.window_id == window_id)
+        {
+            Some(pending) => crate::screenshot::copy_png_to_clipboard(&pending.captured.png_bytes),
+            None => Err("No screenshot available".to_string()),
+        };
+        match result {
+            Ok(()) => {
+                self.send_screenshot_event(
+                    window_id,
+                    &HostEvent::ScreenshotActionResult {
+                        action: "copy".to_string(),
+                        ok: true,
+                        message: String::new(),
+                    },
+                );
+            }
+            Err(message) => {
+                eprintln!("[NavIto] Screenshot clipboard copy failed: {message}");
+                self.send_screenshot_event(
+                    window_id,
+                    &HostEvent::ScreenshotActionResult {
+                        action: "copy".to_string(),
+                        ok: false,
+                        message,
+                    },
+                );
+            }
+        }
+    }
+
+    fn save_pending_screenshot_for_window(&self, window_id: WindowId) {
+        let Some(pending) = self
+            .pending_screenshot
+            .as_ref()
+            .filter(|p| p.window_id == window_id)
+        else {
+            self.send_screenshot_event(
+                window_id,
+                &HostEvent::ScreenshotActionResult {
+                    action: "save".to_string(),
+                    ok: false,
+                    message: "No screenshot available".to_string(),
+                },
+            );
+            return;
+        };
+        let png_bytes = pending.captured.png_bytes.clone();
+        let filename = pending.filename.clone();
+        let dir = crate::screenshot::default_screenshots_dir();
+        let proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            let mut dialog = rfd::FileDialog::new()
+                .add_filter("PNG Image", &["png"])
+                .set_file_name(&filename);
+            if std::fs::create_dir_all(&dir).is_ok() {
+                dialog = dialog.set_directory(&dir);
+            }
+            let Some(mut path) = dialog.save_file() else {
+                let _ = proxy.send_event(AppEvent::ScreenshotSaveCancelled { window_id });
+                return;
+            };
+            if path.extension().is_none() {
+                path.set_extension("png");
+            }
+            let result = crate::screenshot::save_png_bytes(&path, &png_bytes)
+                .map(|()| path.display().to_string());
+            let _ = proxy.send_event(AppEvent::ScreenshotSaved { window_id, result });
+        });
+    }
+
+    fn dismiss_pending_screenshot_for_window(&mut self, window_id: WindowId) {
+        self.clear_pending_screenshot_for_window(window_id);
+    }
+
+    fn trigger_screenshot_for_window(&self, window_id: WindowId) {
+        let target_tab = if window_id == self.window.id() {
+            self.tabs
+                .active_tab()
+                .and_then(|t| t.webview.as_ref().map(|wv| (wv, t.url.clone())))
+        } else {
+            self.detached_windows
+                .get(&window_id)
+                .and_then(|d| d.tabs.active_tab())
+                .and_then(|t| t.webview.as_ref().map(|wv| (wv, t.url.clone())))
+        };
+        let Some((webview, tab_url)) = target_tab else {
+            self.send_screenshot_event(
+                window_id,
+                &HostEvent::ScreenshotActionResult {
+                    action: "capture".to_string(),
+                    ok: false,
+                    message: "No active page to capture".to_string(),
+                },
+            );
+            return;
+        };
+        let domain = {
+            let extracted = adblock_engine::extract_domain(&tab_url);
+            if extracted.is_empty() {
+                "page".to_string()
+            } else {
+                extracted
+            }
+        };
+        if let Err(message) =
+            crate::screenshot::capture_webview_png(webview, window_id, domain, self.proxy.clone())
+        {
+            eprintln!("[NavIto] Screenshot capture failed: {message}");
+            self.send_screenshot_event(
+                window_id,
+                &HostEvent::ScreenshotActionResult {
+                    action: "capture".to_string(),
+                    ok: false,
+                    message,
+                },
+            );
+        }
     }
 
     fn copy_active_clean_url(&self) {
@@ -5026,11 +5525,6 @@ impl BrowserApp {
             }
         }
         self.apply_chrome_and_internal_surfaces(mode);
-        let expected_alpha: u8 = if mode == BackdropMode::Solid { 255 } else { 0 };
-        let has_newtab = self.tabs.all_tabs().any(|t| is_newtab_url(&t.url));
-        eprintln!(
-            "[NavIto] Backdrop live switch: mode={mode:?} chrome_alpha={expected_alpha} newtab_present={has_newtab} newtab_alpha={expected_alpha}"
-        );
     }
 
     fn apply_chrome_and_internal_surfaces(&self, mode: BackdropMode) {
@@ -5496,6 +5990,7 @@ impl BrowserApp {
             .with_background_color(initial_tab_bg(transparent, backdrop_mode))
             .with_initialization_script(OPAQUE_EXTERNAL_BG_JS)
             .with_initialization_script(shortcuts::SHORTCUTS_JS)
+            .with_initialization_script(PEEK_LINK_CLICK_JS)
             .with_custom_protocol(APP_SCHEME.to_string(), move |_, request| {
                 handle_app_protocol(request, &tab_bg)
             })
@@ -6723,6 +7218,7 @@ impl BrowserApp {
                         };
                     if should_close {
                         self.close_popups_for_detached_window(window_id);
+                        self.clear_pending_screenshot_for_window(window_id);
                         self.detached_windows.remove(&window_id);
                         if self.main_window_hidden && self.detached_windows.is_empty() {
                             self.close_all_popups();
@@ -6840,6 +7336,9 @@ impl BrowserApp {
             }
             shortcuts::ShortcutAction::CopyCleanUrl => {
                 return self.handle_detached_ipc(window_id, r#"{"type":"CopyCleanUrl"}"#, target);
+            }
+            shortcuts::ShortcutAction::CaptureScreenshot => {
+                self.trigger_screenshot_for_window(window_id);
             }
             _ => {}
         }
@@ -7020,6 +7519,7 @@ impl BrowserApp {
                 };
                 if empty {
                     self.close_popups_for_detached_window(window_id);
+                    self.clear_pending_screenshot_for_window(window_id);
                     self.detached_windows.remove(&window_id);
                     if self.main_window_hidden && self.detached_windows.is_empty() {
                         self.close_all_popups();
@@ -7271,6 +7771,7 @@ impl BrowserApp {
             }
             UiCommand::WindowClose => {
                 self.close_popups_for_detached_window(window_id);
+                self.clear_pending_screenshot_for_window(window_id);
                 self.detached_windows.remove(&window_id);
                 if self.main_window_hidden && self.detached_windows.is_empty() {
                     self.close_all_popups();
@@ -7475,6 +7976,25 @@ impl BrowserApp {
                 {
                     let _ = detached.chrome_ui.evaluate_script(&script);
                 }
+            }
+            UiCommand::OpenPeek { url } => {
+                if security::is_allowed_peek_url(&url)
+                    && self.create_detached_tab(window_id, &url).is_some()
+                {
+                    self.broadcast_detached_tabs(window_id);
+                }
+            }
+            UiCommand::CaptureScreenshot => {
+                self.trigger_screenshot_for_window(window_id);
+            }
+            UiCommand::CopyPendingScreenshot => {
+                self.copy_pending_screenshot_for_window(window_id);
+            }
+            UiCommand::SavePendingScreenshot => {
+                self.save_pending_screenshot_for_window(window_id);
+            }
+            UiCommand::DismissPendingScreenshot => {
+                self.dismiss_pending_screenshot_for_window(window_id);
             }
             _ => {}
         }
@@ -9982,10 +10502,29 @@ unsafe fn set_win32_accent_policy(
 }
 
 #[cfg(target_os = "windows")]
+thread_local! {
+    static LAST_APPLIED_BACKDROP: std::cell::RefCell<HashMap<isize, BackdropMode>> =
+        std::cell::RefCell::new(HashMap::new());
+}
+
+#[cfg(target_os = "windows")]
 fn apply_window_backdrop(
     hwnd: isize,
     mode: BackdropMode,
 ) -> (&'static str, Option<i32>, Option<bool>, Option<bool>) {
+    let unchanged = LAST_APPLIED_BACKDROP.with(|cache| {
+        let mut map = cache.borrow_mut();
+        if map.get(&hwnd) == Some(&mode) {
+            true
+        } else {
+            map.insert(hwnd, mode);
+            false
+        }
+    });
+    if unchanged {
+        return ("cached", None, None, None);
+    }
+
     const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
     const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
     const DWMWA_BORDER_COLOR: u32 = 34;
@@ -10199,18 +10738,6 @@ fn win32_release_capture() {
 fn win32_release_capture() {}
 
 #[cfg(target_os = "windows")]
-fn win32_window_style(hwnd: isize) -> u32 {
-    const GWL_STYLE: i32 = -16;
-
-    #[link(name = "user32")]
-    unsafe extern "system" {
-        fn GetWindowLongW(hwnd: isize, n_index: i32) -> i32;
-    }
-
-    unsafe { GetWindowLongW(hwnd, GWL_STYLE) as u32 }
-}
-
-#[cfg(target_os = "windows")]
 fn win32_strip_sysmenu(hwnd: isize) {
     const GWL_STYLE: i32 = -16;
     const WS_SYSMENU: u32 = 0x0008_0000;
@@ -10258,32 +10785,10 @@ fn apply_window_background(window: &Window, mode: BackdropMode) {
     use tao::platform::windows::WindowExtWindows;
 
     let hwnd = window.hwnd();
-    let build = win32_os_build();
-    let (label, hr_attr38, wca_ok, bb_disabled) = apply_window_backdrop(hwnd, mode);
-    let hr_text = match hr_attr38 {
-        Some(hr) => format!("0x{hr:08x}"),
-        None => "N/A".to_string(),
-    };
-    let method = match label {
-        "dwm_acrylic" => "DWMSBT_TRANSIENTWINDOW",
-        "accent_acrylic" => "ACCENT_ENABLE_ACRYLICBLURBEHIND",
-        "dwm_pure_transparent" => "PureTransparent",
-        _ => "DWMSBT_NONE",
-    };
-    let wca_text = match wca_ok {
-        Some(ok) => ok.to_string(),
-        None => "N/A".to_string(),
-    };
-    let bb_text = match bb_disabled {
-        Some(ok) => ok.to_string(),
-        None => "N/A".to_string(),
-    };
-    let style = win32_window_style(hwnd);
-    let alpha: u8 = if mode == BackdropMode::Solid { 255 } else { 0 };
-    eprintln!(
-        "[NavIto] DWM backdrop: mode={mode:?} build={build} method={method} bb_disabled={bb_text} attr38_hr={hr_text} wca_ok={wca_text} style=0x{style:08x} default_bg_alpha={alpha} hwnd={hwnd}"
-    );
-    win32_redraw_window(hwnd);
+    let (label, _hr_attr38, _wca_ok, _bb_disabled) = apply_window_backdrop(hwnd, mode);
+    if label != "cached" {
+        win32_redraw_window(hwnd);
+    }
 }
 
 fn clamp_window_width_to_monitor(window: &Window) -> bool {
@@ -10308,6 +10813,67 @@ fn clamp_window_width_to_monitor(window: &Window) -> bool {
     false
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PeekLayout {
+    backdrop: PhysRect,
+    header: PhysRect,
+    webview: PhysRect,
+}
+
+fn compute_peek_layout(content: PhysRect, scale: f64) -> PeekLayout {
+    let safe_scale = scale.max(0.1);
+    let avail_w = content.width.max(1);
+    let avail_h = content.height.max(1);
+    let pad_x = ((24.0 * safe_scale).round() as u32).min(avail_w / 6);
+    let pad_y = ((20.0 * safe_scale).round() as u32).min(avail_h / 6);
+    let min_w = ((240.0 * safe_scale).round() as u32).min(avail_w);
+    let min_h = ((160.0 * safe_scale).round() as u32).min(avail_h);
+    let card_w = ((avail_w as f64 * 0.82).round() as u32)
+        .min(avail_w.saturating_sub(pad_x.saturating_mul(2)))
+        .max(min_w);
+    let card_h = ((avail_h as f64 * 0.80).round() as u32)
+        .min(avail_h.saturating_sub(pad_y.saturating_mul(2)))
+        .max(min_h);
+    let card_x = content
+        .x
+        .saturating_add((avail_w.saturating_sub(card_w) / 2) as i32);
+    let card_y = content
+        .y
+        .saturating_add((avail_h.saturating_sub(card_h) / 2) as i32);
+    let header_h = ((40.0 * safe_scale).round() as u32).min(card_h);
+    PeekLayout {
+        backdrop: content,
+        header: PhysRect {
+            x: card_x,
+            y: card_y,
+            width: card_w,
+            height: header_h.max(1),
+        },
+        webview: PhysRect {
+            x: card_x,
+            y: card_y.saturating_add(header_h as i32),
+            width: card_w,
+            height: card_h.saturating_sub(header_h).max(1),
+        },
+    }
+}
+
+fn phys_to_logical_overlay_rect(rect: PhysRect, scale: f64) -> OverlayRect {
+    let safe_scale = scale.max(0.1);
+    OverlayRect {
+        x: rect.x as f64 / safe_scale,
+        y: rect.y as f64 / safe_scale,
+        width: rect.width as f64 / safe_scale,
+        height: rect.height as f64 / safe_scale,
+    }
+}
+
+fn is_backdrop_covering_rect(rect: PhysRect, content: PhysRect) -> bool {
+    let content_w = f64::from(content.width.max(1));
+    let content_h = f64::from(content.height.max(1));
+    f64::from(rect.width) >= content_w * 0.9 && f64::from(rect.height) >= content_h * 0.9
+}
+
 fn map_ipc_shortcut(action: &str, index: Option<usize>) -> Option<shortcuts::ShortcutAction> {
     match action {
         "new_tab" => Some(shortcuts::ShortcutAction::NewTab),
@@ -10328,6 +10894,7 @@ fn map_ipc_shortcut(action: &str, index: Option<usize>) -> Option<shortcuts::Sho
         "toggle_devtools" => Some(shortcuts::ShortcutAction::ToggleDevTools),
         "toggle_always_on_top" => Some(shortcuts::ShortcutAction::ToggleAlwaysOnTop),
         "copy_clean_url" => Some(shortcuts::ShortcutAction::CopyCleanUrl),
+        "capture_screenshot" => Some(shortcuts::ShortcutAction::CaptureScreenshot),
         _ => None,
     }
 }
@@ -11124,9 +11691,22 @@ fn win32_set_chrome_overlay_region(
     size: PhysicalSize<u32>,
     extra_rects: &[PhysRect],
 ) {
+    win32_set_chrome_overlay_region_with_cutout(webview, chrome, size, &[], None, extra_rects);
+}
+
+#[cfg(target_os = "windows")]
+fn win32_set_chrome_overlay_region_with_cutout(
+    webview: &WebView,
+    chrome: PhysRect,
+    size: PhysicalSize<u32>,
+    base_rects: &[PhysRect],
+    cutout_rect: Option<PhysRect>,
+    floating_rects: &[PhysRect],
+) {
     use wry::WebViewExtWindows;
 
     const RGN_OR: i32 = 2;
+    const RGN_DIFF: i32 = 4;
 
     #[link(name = "gdi32")]
     unsafe extern "system" {
@@ -11151,20 +11731,26 @@ fn win32_set_chrome_overlay_region(
         return;
     }
 
-    let add_rect = |rect: PhysRect| unsafe {
+    let combine_rect = |rect: PhysRect, mode: i32| unsafe {
         let Some((cl, ct, cr, cb)) = clamp_rect_edges(rect, size.width, size.height) else {
             return;
         };
         let part = CreateRectRgn(cl, ct, cr, cb);
         if part != 0 {
-            let _ = CombineRgn(combined, combined, part, RGN_OR);
+            let _ = CombineRgn(combined, combined, part, mode);
             let _ = DeleteObject(part);
         }
     };
 
-    add_rect(chrome);
-    for rect in extra_rects {
-        add_rect(*rect);
+    combine_rect(chrome, RGN_OR);
+    for rect in base_rects {
+        combine_rect(*rect, RGN_OR);
+    }
+    if let Some(hole) = cutout_rect {
+        combine_rect(hole, RGN_DIFF);
+    }
+    for rect in floating_rects {
+        combine_rect(*rect, RGN_OR);
     }
 
     unsafe {
@@ -11180,6 +11766,17 @@ fn win32_set_chrome_overlay_region(
     _chrome: PhysRect,
     _size: PhysicalSize<u32>,
     _extra_rects: &[PhysRect],
+) {
+}
+
+#[cfg(not(target_os = "windows"))]
+fn win32_set_chrome_overlay_region_with_cutout(
+    _webview: &WebView,
+    _chrome: PhysRect,
+    _size: PhysicalSize<u32>,
+    _base_rects: &[PhysRect],
+    _cutout_rect: Option<PhysRect>,
+    _floating_rects: &[PhysRect],
 ) {
 }
 
@@ -11607,5 +12204,39 @@ mod tests {
         let js = build_reader_mode_toggle_js("tok\"with'chars");
         assert!(js.contains("})(\"tok\\\"with'chars\");"));
         assert!(!js.contains("__NAVITO_READER_TOKEN__"));
+    }
+
+    #[test]
+    fn computes_peek_layout_for_hidpi_and_sidebar() {
+        let content_sidebar = PhysRect {
+            x: 330,
+            y: 60,
+            width: 1590,
+            height: 1020,
+        };
+        let layout = compute_peek_layout(content_sidebar, 1.5);
+        assert_eq!(layout.backdrop, content_sidebar);
+        assert_eq!(layout.header.height, 60);
+        assert_eq!(layout.header.x, layout.webview.x);
+        assert_eq!(layout.header.width, layout.webview.width);
+        assert_eq!(
+            layout.header.y + layout.header.height as i32,
+            layout.webview.y
+        );
+        let logical_hdr = phys_to_logical_overlay_rect(layout.header, 1.5);
+        assert!((logical_hdr.height - 40.0).abs() < 0.01);
+
+        let small = PhysRect {
+            x: 0,
+            y: 78,
+            width: 300,
+            height: 220,
+        };
+        let small_layout = compute_peek_layout(small, 1.5);
+        assert!(small_layout.webview.width <= small.width);
+        assert!(small_layout.header.height + small_layout.webview.height <= small.height);
+
+        assert!(is_backdrop_covering_rect(content_sidebar, content_sidebar));
+        assert!(!is_backdrop_covering_rect(layout.header, content_sidebar));
     }
 }

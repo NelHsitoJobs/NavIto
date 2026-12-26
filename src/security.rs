@@ -300,7 +300,34 @@ pub fn is_privileged_command(command: &UiCommand) -> bool {
             | UiCommand::RestoreWorkspaceSnapshot { .. }
             | UiCommand::DeleteWorkspaceSnapshot { .. }
             | UiCommand::FocusActiveTab
+            | UiCommand::ClosePeek
+            | UiCommand::PromotePeekToTab
+            | UiCommand::PromotePeekToSplit
+            | UiCommand::CopyPeekCleanUrl
+            | UiCommand::CaptureScreenshot
+            | UiCommand::CopyPendingScreenshot
+            | UiCommand::SavePendingScreenshot
+            | UiCommand::DismissPendingScreenshot
     )
+}
+
+pub fn is_allowed_peek_url(url: &str) -> bool {
+    if url.is_empty() || url.len() > 2048 {
+        return false;
+    }
+    if url.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return false;
+    }
+    let lower = url.to_ascii_lowercase();
+    let Some(rest) = lower
+        .strip_prefix("http://")
+        .or_else(|| lower.strip_prefix("https://"))
+    else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host = authority.rsplit('@').next().unwrap_or("");
+    !host.is_empty() && !host.starts_with(':')
 }
 
 pub const MAX_SNAPSHOT_NAME_CHARS: usize = 60;
@@ -418,7 +445,7 @@ pub fn is_command_allowed_from_origin(
                     | UiCommand::CopyCleanUrl
                     | UiCommand::Navigate { .. }
                     | UiCommand::ExitReaderMode { .. }
-            )
+            ) || matches!(command, UiCommand::OpenPeek { url } if is_allowed_peek_url(url))
         }
     }
 }
@@ -1050,5 +1077,72 @@ mod tests {
         );
         let long = "a".repeat(120);
         assert_eq!(sanitize_snapshot_name(Some(&long), 1).chars().count(), 60);
+    }
+
+    #[test]
+    fn validates_peek_urls_and_origin_permissions() {
+        assert!(is_allowed_peek_url("https://example.com"));
+        assert!(is_allowed_peek_url("HTTP://example.com:8080/path?q=1#top"));
+        assert!(!is_allowed_peek_url(""));
+        assert!(!is_allowed_peek_url("https://"));
+        assert!(!is_allowed_peek_url("http:///no-host"));
+        assert!(!is_allowed_peek_url("https://:443/path"));
+        assert!(!is_allowed_peek_url("https://example.com/a b"));
+        assert!(!is_allowed_peek_url("app://newtab"));
+        assert!(!is_allowed_peek_url("javascript:alert(1)"));
+        assert!(!is_allowed_peek_url("data:text/html,<p>x</p>"));
+        assert!(!is_allowed_peek_url("file:///C:/Windows/win.ini"));
+        assert!(!is_allowed_peek_url("about:blank"));
+        assert!(!is_allowed_peek_url("blob:https://example.com/id"));
+
+        let ok_open = UiCommand::OpenPeek {
+            url: "https://rust-lang.org".to_string(),
+        };
+        assert!(!is_privileged_command(&ok_open));
+        assert!(is_command_allowed_from_origin(
+            WebViewSource::Tab(2),
+            Some("https://example.com"),
+            &ok_open
+        ));
+
+        for bad_url in [
+            "app://settings",
+            "javascript:alert(1)",
+            "data:text/html,hi",
+            "file:///C:/test.txt",
+        ] {
+            let cmd = UiCommand::OpenPeek {
+                url: bad_url.to_string(),
+            };
+            assert!(!is_command_allowed_from_origin(
+                WebViewSource::Tab(2),
+                Some("https://example.com"),
+                &cmd
+            ));
+        }
+
+        let privileged = [
+            UiCommand::ClosePeek,
+            UiCommand::PromotePeekToTab,
+            UiCommand::PromotePeekToSplit,
+            UiCommand::CopyPeekCleanUrl,
+            UiCommand::CaptureScreenshot,
+            UiCommand::CopyPendingScreenshot,
+            UiCommand::SavePendingScreenshot,
+            UiCommand::DismissPendingScreenshot,
+        ];
+        for cmd in &privileged {
+            assert!(is_privileged_command(cmd));
+            assert!(is_command_allowed_from_origin(
+                WebViewSource::ChromeUi,
+                None,
+                cmd
+            ));
+            assert!(!is_command_allowed_from_origin(
+                WebViewSource::Tab(2),
+                Some("https://example.com"),
+                cmd
+            ));
+        }
     }
 }

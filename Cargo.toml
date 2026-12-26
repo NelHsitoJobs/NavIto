@@ -27,7 +27,7 @@ winresource = "0.1"
 [target.'cfg(target_os = "windows")'.dependencies]
 zip = { version = "2.2", default-features = false, features = ["deflate"] }
 webview2-com = "0.39.1"
-windows = { version = "0.62.2", features = ["Win32_Foundation"] }
+windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_System_Com"] }
 windows-core = "0.62.2"
 
 [target.'cfg(target_os = "linux")'.dependencies]

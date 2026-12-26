@@ -232,6 +232,20 @@ pub enum AppEvent {
     PopupClosed {
         hwnd: isize,
     },
+    PeekCloseRequested {
+        window_id: WindowId,
+    },
+    ScreenshotCaptured {
+        window_id: WindowId,
+        result: Result<crate::screenshot::CapturedScreenshot, String>,
+    },
+    ScreenshotSaved {
+        window_id: WindowId,
+        result: Result<String, String>,
+    },
+    ScreenshotSaveCancelled {
+        window_id: WindowId,
+    },
 }
 
 // --- Modelos serializables ---
@@ -932,6 +946,17 @@ pub enum UiCommand {
         id: String,
     },
     FocusActiveTab,
+    OpenPeek {
+        url: String,
+    },
+    ClosePeek,
+    PromotePeekToTab,
+    PromotePeekToSplit,
+    CopyPeekCleanUrl,
+    CaptureScreenshot,
+    CopyPendingScreenshot,
+    SavePendingScreenshot,
+    DismissPendingScreenshot,
 }
 
 fn default_true() -> bool {
@@ -1185,6 +1210,27 @@ pub enum HostEvent {
     },
     WorkspaceSnapshotError {
         error: String,
+    },
+    PeekStateChanged {
+        open: bool,
+        url: String,
+        domain: String,
+        title: String,
+        #[serde(default)]
+        backdrop: Option<OverlayRect>,
+        #[serde(default)]
+        header: Option<OverlayRect>,
+    },
+    ScreenshotPreviewReady {
+        data_url: String,
+        width: u32,
+        height: u32,
+        filename: String,
+    },
+    ScreenshotActionResult {
+        action: String,
+        ok: bool,
+        message: String,
     },
 }
 
@@ -1664,6 +1710,23 @@ mod tests {
                 "DeleteWorkspaceSnapshot",
             ),
             (UiCommand::FocusActiveTab, "FocusActiveTab"),
+            (
+                UiCommand::OpenPeek {
+                    url: "https://example.com".to_string(),
+                },
+                "OpenPeek",
+            ),
+            (UiCommand::ClosePeek, "ClosePeek"),
+            (UiCommand::PromotePeekToTab, "PromotePeekToTab"),
+            (UiCommand::PromotePeekToSplit, "PromotePeekToSplit"),
+            (UiCommand::CopyPeekCleanUrl, "CopyPeekCleanUrl"),
+            (UiCommand::CaptureScreenshot, "CaptureScreenshot"),
+            (UiCommand::CopyPendingScreenshot, "CopyPendingScreenshot"),
+            (UiCommand::SavePendingScreenshot, "SavePendingScreenshot"),
+            (
+                UiCommand::DismissPendingScreenshot,
+                "DismissPendingScreenshot",
+            ),
         ];
 
         for (cmd, tag) in commands {
@@ -2145,6 +2208,44 @@ mod tests {
                     error: "invalid layout".to_string(),
                 },
                 "WorkspaceSnapshotError",
+            ),
+            (
+                HostEvent::PeekStateChanged {
+                    open: true,
+                    url: "https://example.com/post".to_string(),
+                    domain: "example.com".to_string(),
+                    title: "Example".to_string(),
+                    backdrop: Some(OverlayRect {
+                        x: 0.0,
+                        y: 78.0,
+                        width: 1280.0,
+                        height: 722.0,
+                    }),
+                    header: Some(OverlayRect {
+                        x: 115.0,
+                        y: 150.0,
+                        width: 1050.0,
+                        height: 40.0,
+                    }),
+                },
+                "PeekStateChanged",
+            ),
+            (
+                HostEvent::ScreenshotPreviewReady {
+                    data_url: "data:image/png;base64,iVBORw==".to_string(),
+                    width: 1280,
+                    height: 720,
+                    filename: "navito-20261226-000000-example.com.png".to_string(),
+                },
+                "ScreenshotPreviewReady",
+            ),
+            (
+                HostEvent::ScreenshotActionResult {
+                    action: "copy".to_string(),
+                    ok: true,
+                    message: "copied".to_string(),
+                },
+                "ScreenshotActionResult",
             ),
         ];
 

@@ -53,6 +53,8 @@ pub const SHORTCUTS_JS: &str = r#"
       post({ type: "ToggleBookmarksBar" });
     } else if (e.shiftKey && lower === "c") {
       post({ type: "CopyCleanUrl" });
+    } else if (e.shiftKey && lower === "s") {
+      post({ type: "CaptureScreenshot" });
     } else if (e.shiftKey && lower === "t") {
       post({ type: "ReopenClosedTab" });
     } else if (lower === "t") {
@@ -109,6 +111,7 @@ pub enum ShortcutAction {
     ToggleBookmarksBar,
     OpenResourceMonitor,
     CopyCleanUrl,
+    CaptureScreenshot,
 }
 
 #[cfg(test)]
@@ -177,6 +180,7 @@ pub fn map_win32_accelerator(
         0x50 if shift => Some(ShortcutAction::ToggleAlwaysOnTop),
         0x42 if shift => Some(ShortcutAction::ToggleBookmarksBar),
         0x43 if shift => Some(ShortcutAction::CopyCleanUrl),
+        0x53 if shift => Some(ShortcutAction::CaptureScreenshot),
         0x54 if shift => Some(ShortcutAction::ReopenClosedTab),
         0x54 => Some(ShortcutAction::NewTab),
         0x57 => Some(ShortcutAction::CloseActiveTab),
@@ -357,6 +361,12 @@ mod tests {
             Some(ShortcutAction::CopyCleanUrl)
         );
         assert_eq!(map_win32_accelerator(0x43, true, false, false), None);
+        assert_eq!(
+            map_win32_accelerator(0x53, true, true, false),
+            Some(ShortcutAction::CaptureScreenshot)
+        );
+        assert_eq!(map_win32_accelerator(0x53, true, false, false), None);
+        assert_eq!(map_win32_accelerator(0x1B, false, false, false), None);
         assert_eq!(
             map_win32_accelerator(0x1B, false, true, false),
             Some(ShortcutAction::OpenResourceMonitor)

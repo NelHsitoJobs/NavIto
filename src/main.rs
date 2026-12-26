@@ -15,6 +15,7 @@ mod passwords;
 mod permissions;
 mod popup;
 mod resources;
+mod screenshot;
 mod search;
 mod security;
 mod settings;

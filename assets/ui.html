@@ -239,6 +239,20 @@
         <button id="btn-perm-allow" class="perm-btn allow" type="button" data-i18n="ui.perm_allow">Allow</button>
       </div>
     </div>
+    <div id="screenshot-card" class="screenshot-card hidden" role="dialog" aria-label="Screenshot" data-i18n-aria="ui.shot_title">
+      <div class="screenshot-head">
+        <span class="screenshot-title" data-i18n="ui.shot_title">Screenshot</span>
+        <span id="screenshot-dims" class="screenshot-dims"></span>
+      </div>
+      <div class="screenshot-preview-wrap">
+        <img id="screenshot-img" class="screenshot-img" alt="" />
+      </div>
+      <div class="screenshot-actions">
+        <button id="btn-shot-copy" class="perm-btn allow" type="button" data-i18n="ui.shot_copy">Copy</button>
+        <button id="btn-shot-save" class="perm-btn deny" type="button" data-i18n="ui.shot_save">Save PNG</button>
+        <button id="btn-shot-close" class="perm-btn deny" type="button" data-i18n="ui.shot_close">Close</button>
+      </div>
+    </div>
     <div id="chrome-toast" class="chrome-toast hidden" role="status" aria-live="polite"></div>
   </div>
 
@@ -311,6 +325,14 @@
       </svg>
       <span class="more-item-label" data-i18n="ui.menu_find">Find in page</span>
       <kbd class="menu-kbd">Ctrl+F</kbd>
+    </button>
+    <button id="menu-screenshot" class="more-item" type="button" role="menuitem">
+      <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M2.5 5.2a1.4 1.4 0 0 1 1.4-1.4h1.4l.9-1.3h3.6l.9 1.3h1.4a1.4 1.4 0 0 1 1.4 1.4v6.3a1.4 1.4 0 0 1-1.4 1.4H3.9a1.4 1.4 0 0 1-1.4-1.4z" />
+        <circle cx="8" cy="8.3" r="2.1" />
+      </svg>
+      <span class="more-item-label" data-i18n="ui.menu_screenshot">Take screenshot</span>
+      <kbd class="menu-kbd">Ctrl+Shift+S</kbd>
     </button>
     <button id="btn-palette" class="more-item" type="button" role="menuitem" title="Command palette (Ctrl+K)" data-i18n-title="ui.palette_title">
       <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round">
@@ -476,6 +498,20 @@
       <div id="resource-list" class="resource-list"></div>
     </div>
   </aside>
+
+  <div id="peek-backdrop" class="peek-backdrop hidden" aria-hidden="true"></div>
+  <div id="peek-header" class="peek-header hidden" role="dialog" aria-label="Link preview" data-i18n-aria="ui.peek_aria">
+    <div class="peek-meta">
+      <span id="peek-domain" class="peek-domain"></span>
+      <span id="peek-url" class="peek-url"></span>
+    </div>
+    <div class="peek-actions">
+      <button id="btn-peek-tab" class="peek-btn primary" type="button" data-i18n="ui.peek_open_tab">Open in tab</button>
+      <button id="btn-peek-split" class="peek-btn" type="button" data-i18n="ui.peek_open_split">Open in split</button>
+      <button id="btn-peek-copy" class="peek-btn" type="button" data-i18n="ui.peek_copy_clean">Copy clean URL</button>
+      <button id="btn-peek-close" class="peek-btn close" type="button" data-i18n="ui.peek_close">Close (Esc)</button>
+    </div>
+  </div>
 
   <script src="/i18n.js"></script>
   <script src="/ui.js"></script>

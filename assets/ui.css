@@ -135,6 +135,8 @@ body[data-backdrop="transparent"] .close-confirm-overlay,
 body[data-backdrop="transparent"] .tab-context-menu,
 body[data-backdrop="transparent"] .more-menu,
 body[data-backdrop="transparent"] .chrome-toast,
+body[data-backdrop="transparent"] .screenshot-card,
+body[data-backdrop="transparent"] .peek-header,
 body[data-backdrop="transparent"] .find-bar {
   background: color-mix(in srgb, var(--bg-surface-solid) 86%, transparent);
   backdrop-filter: none;
@@ -778,7 +780,11 @@ body[data-backdrop="solid"] .tiling-overlay,
 body.solid-mode .chrome-toast,
 body[data-backdrop="solid"] .chrome-toast,
 body.solid-mode .permission-overlay,
-body[data-backdrop="solid"] .permission-overlay {
+body[data-backdrop="solid"] .permission-overlay,
+body.solid-mode .screenshot-card,
+body[data-backdrop="solid"] .screenshot-card,
+body.solid-mode .peek-header,
+body[data-backdrop="solid"] .peek-header {
   background: var(--bg-surface-solid);
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
@@ -789,6 +795,8 @@ body[data-backdrop="acrylic"] .palette-overlay,
 body[data-backdrop="acrylic"] .tiling-overlay,
 body[data-backdrop="acrylic"] .chrome-toast,
 body[data-backdrop="acrylic"] .permission-overlay,
+body[data-backdrop="acrylic"] .screenshot-card,
+body[data-backdrop="acrylic"] .peek-header,
 body[data-backdrop="acrylic"] .update-notes-panel {
   background: var(--popover-bg);
 }
@@ -2672,4 +2680,178 @@ body.layout-sidebar .update-actions {
 body.layout-sidebar.sidebar-collapsed .update-overlay,
 body.layout-sidebar.sidebar-collapsed .session-restore-overlay {
   display: none;
+}
+
+/* --- Peek / Glance Overlay --- */
+
+.peek-backdrop {
+  position: fixed;
+  top: var(--overlay-top, 78px);
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 62;
+  background: color-mix(in srgb, var(--bg-window-solid) 58%, transparent);
+  pointer-events: auto;
+  -webkit-app-region: no-drag;
+}
+
+.peek-header {
+  --peek-avail-h: calc(100vh - var(--overlay-top, 78px));
+  --peek-w: max(min(240px, 100vw), min(82vw, calc(100vw - 48px)));
+  --peek-h: max(min(160px, var(--peek-avail-h)), min(calc(var(--peek-avail-h) * 0.8), calc(var(--peek-avail-h) - 40px)));
+  position: fixed;
+  left: calc((100vw - var(--peek-w)) / 2);
+  top: calc(var(--overlay-top, 78px) + (var(--peek-avail-h) - var(--peek-h)) / 2);
+  width: var(--peek-w);
+  height: 40px;
+  z-index: 64;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 0 10px 0 14px;
+  background: var(--bg-header-focused);
+  border: var(--border-glass);
+  border-bottom: none;
+  border-radius: var(--radius-md) var(--radius-md) 0 0;
+  box-shadow: var(--shadow-popover);
+  pointer-events: auto;
+  -webkit-app-region: no-drag;
+}
+
+.peek-meta {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  overflow: hidden;
+}
+
+.peek-domain {
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.peek-url {
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.peek-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.peek-btn {
+  height: 26px;
+  padding: 0 10px;
+  border: var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--bg-chip);
+  color: var(--text-primary);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  pointer-events: auto;
+  -webkit-app-region: no-drag;
+  transition: background var(--transition-fast), border-color var(--transition-fast);
+}
+
+.peek-btn:hover {
+  background: var(--bg-surface-active);
+}
+
+.peek-btn.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--text-on-accent);
+}
+
+.peek-btn.primary:hover {
+  filter: brightness(1.08);
+}
+
+.peek-btn.close {
+  color: var(--text-secondary);
+}
+
+/* --- Screenshot Preview Card (Top-Left Stack) --- */
+
+.screenshot-card {
+  width: 100%;
+  max-width: 340px;
+  padding: 12px;
+  border-radius: var(--radius-lg);
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  background: var(--popover-bg);
+  backdrop-filter: blur(var(--glass-blur)) saturate(150%);
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(150%);
+  border: var(--border-glass);
+  box-shadow: var(--shadow-popover);
+  pointer-events: auto;
+  -webkit-app-region: no-drag;
+}
+
+.screenshot-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.screenshot-title {
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.screenshot-dims {
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+}
+
+.screenshot-preview-wrap {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--radius-md);
+  background: var(--bg-input);
+  border: var(--border-subtle);
+  overflow: hidden;
+  padding: 4px;
+}
+
+.screenshot-img {
+  max-width: 100%;
+  max-height: 150px;
+  object-fit: contain;
+  border-radius: var(--radius-sm);
+  display: block;
+}
+
+.screenshot-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.screenshot-actions button {
+  pointer-events: auto;
+  -webkit-app-region: no-drag;
 }

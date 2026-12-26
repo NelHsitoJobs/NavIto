@@ -21,6 +21,7 @@ const menuReader = document.getElementById("menu-reader");
 const menuAddons = document.getElementById("menu-addons");
 const menuResources = document.getElementById("menu-resources");
 const menuFind = document.getElementById("menu-find");
+const menuScreenshot = document.getElementById("menu-screenshot");
 const menuSettings = document.getElementById("menu-settings");
 const menuCheckUpdates = document.getElementById("menu-check-updates");
 const btnShield = document.getElementById("btn-shield");
@@ -65,6 +66,20 @@ const downloadsDot = document.getElementById("downloads-dot");
 const downloadsProgressTrack = document.getElementById("downloads-progress-track");
 const downloadsProgressFill = document.getElementById("downloads-progress-fill");
 const chromeToast = document.getElementById("chrome-toast");
+const peekBackdrop = document.getElementById("peek-backdrop");
+const peekHeader = document.getElementById("peek-header");
+const peekDomainEl = document.getElementById("peek-domain");
+const peekUrlEl = document.getElementById("peek-url");
+const btnPeekTab = document.getElementById("btn-peek-tab");
+const btnPeekSplit = document.getElementById("btn-peek-split");
+const btnPeekCopy = document.getElementById("btn-peek-copy");
+const btnPeekClose = document.getElementById("btn-peek-close");
+const screenshotCard = document.getElementById("screenshot-card");
+const screenshotDimsEl = document.getElementById("screenshot-dims");
+const screenshotImgEl = document.getElementById("screenshot-img");
+const btnShotCopy = document.getElementById("btn-shot-copy");
+const btnShotSave = document.getElementById("btn-shot-save");
+const btnShotClose = document.getElementById("btn-shot-close");
 const permissionOverlay = document.getElementById("permission-overlay");
 const permIconEl = document.getElementById("perm-icon");
 const permTextEl = document.getElementById("perm-text");
@@ -100,6 +115,7 @@ const PERMISSION_ICONS = {
 
 let currentTabs = [];
 let activeTabId = null;
+let peekOpen = false;
 let loadingTabIds = new Set();
 let tabFavicons = new Map();
 let downloadProgressMap = new Map();
@@ -218,8 +234,8 @@ function syncOverlayTopOffset() {
 }
 
 function syncChromeOverlayRects() {
-  const candidates = [moreMenu, paletteOverlay, tilingOverlay, permissionOverlay, chromeToast, updateNotesPanel];
-  const anyVisible = candidates.some((el) => el && !el.classList.contains("hidden"));
+  const candidates = [moreMenu, paletteOverlay, tilingOverlay, permissionOverlay, screenshotCard, chromeToast, updateNotesPanel, peekHeader];
+  const anyVisible = candidates.some((el) => el && !el.classList.contains("hidden")) || peekOpen;
   document.documentElement.classList.toggle("overlay-open", anyVisible);
   document.body.classList.toggle("overlay-open", anyVisible);
 
@@ -1827,6 +1843,13 @@ function getQuickActions() {
       keepFocusOverride: true
     },
     {
+      id: "screenshot",
+      label: tr("ui.act_screenshot"),
+      sub: "Ctrl+Shift+S",
+      keywords: "screenshot capture png image snap",
+      run: () => sendIpc({ type: "CaptureScreenshot" })
+    },
+    {
       id: "save_snapshot",
       label: tr("ui.act_save_snapshot"),
       sub: tr("ui.workspaces_title"),
@@ -2104,6 +2127,66 @@ window.__rustyNavReceive = (event) => {
     }
   } else if (event.type === "CleanUrlCopied") {
     showChromeToast(tr("ui.clean_url_copied"));
+  } else if (event.type === "PeekStateChanged") {
+    peekOpen = Boolean(event.open);
+    if (peekBackdrop && peekHeader) {
+      if (peekOpen) {
+        if (peekDomainEl) {
+          peekDomainEl.textContent = event.domain || event.title || "";
+        }
+        if (peekUrlEl) {
+          peekUrlEl.textContent = event.url || "";
+          peekUrlEl.title = event.url || "";
+        }
+        if (event.backdrop) {
+          peekBackdrop.style.left = `${event.backdrop.x}px`;
+          peekBackdrop.style.top = `${event.backdrop.y}px`;
+          peekBackdrop.style.right = "auto";
+          peekBackdrop.style.bottom = "auto";
+          peekBackdrop.style.width = `${event.backdrop.width}px`;
+          peekBackdrop.style.height = `${event.backdrop.height}px`;
+        }
+        if (event.header) {
+          peekHeader.style.left = `${event.header.x}px`;
+          peekHeader.style.top = `${event.header.y}px`;
+          peekHeader.style.width = `${event.header.width}px`;
+          peekHeader.style.height = `${event.header.height}px`;
+        }
+        peekBackdrop.classList.remove("hidden");
+        peekHeader.classList.remove("hidden");
+      } else {
+        peekBackdrop.classList.add("hidden");
+        peekHeader.classList.add("hidden");
+      }
+      syncChromeOverlayRects();
+    }
+  } else if (event.type === "ScreenshotPreviewReady") {
+    if (screenshotCard && screenshotImgEl) {
+      screenshotImgEl.src = event.data_url || "";
+      screenshotImgEl.alt = tr("ui.screenshot_preview_alt");
+      if (screenshotDimsEl) {
+        const w = Number(event.width || 0);
+        const h = Number(event.height || 0);
+        screenshotDimsEl.textContent = w > 0 && h > 0 ? `${w} × ${h}` : "";
+      }
+      screenshotCard.classList.remove("hidden");
+      syncChromeOverlayRects();
+    }
+  } else if (event.type === "ScreenshotActionResult") {
+    const action = event.action || "";
+    if (event.ok) {
+      if (action === "copy") {
+        showChromeToast(tr("ui.shot_copied"));
+      } else if (action === "save") {
+        showChromeToast(tr("ui.shot_saved", { path: event.message || "" }));
+      }
+    } else if (action === "copy") {
+      showChromeToast(tr("ui.shot_copy_err", { err: event.message || "" }));
+    } else if (action === "save") {
+      showChromeToast(tr("ui.shot_save_err", { err: event.message || "" }));
+    } else if (action === "capture") {
+      showChromeToast(tr("ui.shot_capture_err", { err: event.message || "" }));
+    }
   } else if (event.type === "SearchResults") {
     if (paletteOpen) {
       lastHostResults = Array.isArray(event.results) ? event.results : [];
@@ -2436,6 +2519,45 @@ if (menuFind) {
   menuFind.addEventListener("click", () => {
     closeMoreMenu();
     openFind();
+  });
+}
+if (menuScreenshot) {
+  menuScreenshot.addEventListener("click", () => {
+    closeMoreMenu();
+    sendIpc({ type: "CaptureScreenshot" });
+  });
+}
+if (peekBackdrop) {
+  peekBackdrop.addEventListener("click", () => sendIpc({ type: "ClosePeek" }));
+}
+if (btnPeekTab) {
+  btnPeekTab.addEventListener("click", () => sendIpc({ type: "PromotePeekToTab" }));
+}
+if (btnPeekSplit) {
+  btnPeekSplit.addEventListener("click", () => sendIpc({ type: "PromotePeekToSplit" }));
+}
+if (btnPeekCopy) {
+  btnPeekCopy.addEventListener("click", () => sendIpc({ type: "CopyPeekCleanUrl" }));
+}
+if (btnPeekClose) {
+  btnPeekClose.addEventListener("click", () => sendIpc({ type: "ClosePeek" }));
+}
+if (btnShotCopy) {
+  btnShotCopy.addEventListener("click", () => sendIpc({ type: "CopyPendingScreenshot" }));
+}
+if (btnShotSave) {
+  btnShotSave.addEventListener("click", () => sendIpc({ type: "SavePendingScreenshot" }));
+}
+if (btnShotClose) {
+  btnShotClose.addEventListener("click", () => {
+    if (screenshotCard) {
+      screenshotCard.classList.add("hidden");
+    }
+    if (screenshotImgEl) {
+      screenshotImgEl.removeAttribute("src");
+    }
+    sendIpc({ type: "DismissPendingScreenshot" });
+    syncChromeOverlayRects();
   });
 }
 if (menuSettings) {
@@ -2998,6 +3120,11 @@ document.addEventListener("keydown", (event) => {
     return;
   }
   if (event.key === "Escape") {
+    if (peekOpen) {
+      event.preventDefault();
+      sendIpc({ type: "ClosePeek" });
+      return;
+    }
     if (activeTabLoading) {
       event.preventDefault();
       sendIpc({ type: "StopLoading" });
