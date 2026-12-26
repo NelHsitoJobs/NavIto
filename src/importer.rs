@@ -4,6 +4,7 @@ use std::fs;
 use std::path::Path;
 
 pub const MAX_IMPORT_FILE_BYTES: u64 = 32 * 1024 * 1024;
+pub const MAX_PASSWORDS_CSV_BYTES: u64 = 10 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImportedBookmark {
@@ -721,6 +722,26 @@ pw,bad url,not-a-url,user\r\n";
                 password: "secret123".to_string(),
             }
         );
+    }
+
+    #[test]
+    fn parses_standard_chrome_edge_firefox_csv_header() {
+        let csv = "name,url,username,password\n\
+Example,https://example.com/login,alice@example.com,s3cr3t!\n\
+GitHub,https://github.com/session,alice,ghp_token\n";
+        let result = parse_chrome_passwords_csv(csv).unwrap();
+        assert_eq!(result.invalid, 0);
+        assert_eq!(result.items.len(), 2);
+        assert_eq!(
+            result.items[0],
+            ImportedPassword {
+                origin: "https://example.com".to_string(),
+                username: "alice@example.com".to_string(),
+                password: "s3cr3t!".to_string(),
+            }
+        );
+        assert_eq!(result.items[1].origin, "https://github.com");
+        assert_eq!(MAX_PASSWORDS_CSV_BYTES, 10 * 1024 * 1024);
     }
 
     #[test]

@@ -61,19 +61,6 @@ try {
         throw "cargo build --release failed with exit code $LASTEXITCODE"
     }
 
-    Write-Host "Running cargo packager --release --formats wix..."
-    & cargo packager --release --formats wix
-    if ($LASTEXITCODE -ne 0) {
-        throw "cargo packager failed with exit code $LASTEXITCODE"
-    }
-
-    $msiMatch = Get-ChildItem -Path ".\dist" -Filter "navito*$ver*.msi" -File -ErrorAction SilentlyContinue |
-        Sort-Object LastWriteTime -Descending |
-        Select-Object -First 1
-    if ($null -eq $msiMatch) {
-        throw "Could not locate .\dist\navito*$ver*.msi after packaging"
-    }
-
     $releaseDir = ".\releases\v$ver"
     if (-not (Test-Path -LiteralPath $releaseDir)) {
         New-Item -ItemType Directory -Path $releaseDir -Force | Out-Null
@@ -81,7 +68,15 @@ try {
 
     $msiName = "navito-$ver-x86_64.msi"
     $msiDest = Join-Path $releaseDir $msiName
-    Copy-Item -LiteralPath $msiMatch.FullName -Destination $msiDest -Force
+
+    Write-Host "Running cargo wix --no-build (per-user MSI)..."
+    & cargo wix --no-build --nocapture -o $msiDest
+    if ($LASTEXITCODE -ne 0) {
+        throw "cargo wix failed with exit code $LASTEXITCODE"
+    }
+    if (-not (Test-Path -LiteralPath $msiDest)) {
+        throw "Could not locate $msiDest after cargo wix"
+    }
 
     $exePath = ".\target\release\navito.exe"
     if (-not (Test-Path -LiteralPath $exePath)) {

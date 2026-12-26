@@ -142,39 +142,57 @@ pub fn profile_dir_path() -> Option<PathBuf> {
 
 // --- Configuración OAuth externa ---
 
-pub fn load_oauth_config() -> Option<(GoogleOAuthConfig, &'static str)> {
-    if let (Ok(client_id), Ok(client_secret)) = (
-        std::env::var("NAVITO_GOOGLE_CLIENT_ID"),
-        std::env::var("NAVITO_GOOGLE_CLIENT_SECRET"),
-    ) {
-        let id = client_id.trim().to_string();
-        let secret = client_secret.trim().to_string();
-        if !id.is_empty() && !secret.is_empty() {
-            return Some((
-                GoogleOAuthConfig {
-                    client_id: id,
-                    client_secret: secret,
-                },
-                "env",
-            ));
-        }
-    }
-
-    let path = oauth_config_path()?;
-    let raw = fs::read_to_string(path).ok()?;
-    let cfg: GoogleOAuthConfig = serde_json::from_str(&raw).ok()?;
-    let id = cfg.client_id.trim().to_string();
-    let secret = cfg.client_secret.trim().to_string();
+fn clean_oauth_pair(client_id: &str, client_secret: &str) -> Option<GoogleOAuthConfig> {
+    let id = client_id.trim();
+    let secret = client_secret.trim();
     if id.is_empty() || secret.is_empty() {
         return None;
     }
-    Some((
-        GoogleOAuthConfig {
-            client_id: id,
-            client_secret: secret,
-        },
-        "file",
-    ))
+    Some(GoogleOAuthConfig {
+        client_id: id.to_string(),
+        client_secret: secret.to_string(),
+    })
+}
+
+pub fn resolve_oauth_config(
+    env_pair: Option<(String, String)>,
+    file_pair: Option<(String, String)>,
+    build_pair: Option<(&str, &str)>,
+) -> Option<(GoogleOAuthConfig, &'static str)> {
+    if let Some((id, secret)) = env_pair
+        && let Some(cfg) = clean_oauth_pair(&id, &secret)
+    {
+        return Some((cfg, "env"));
+    }
+    if let Some((id, secret)) = file_pair
+        && let Some(cfg) = clean_oauth_pair(&id, &secret)
+    {
+        return Some((cfg, "file"));
+    }
+    if let Some((id, secret)) = build_pair
+        && let Some(cfg) = clean_oauth_pair(id, secret)
+    {
+        return Some((cfg, "build"));
+    }
+    None
+}
+
+pub fn load_oauth_config() -> Option<(GoogleOAuthConfig, &'static str)> {
+    let env_pair = std::env::var("NAVITO_GOOGLE_CLIENT_ID")
+        .ok()
+        .zip(std::env::var("NAVITO_GOOGLE_CLIENT_SECRET").ok());
+    let file_pair = oauth_config_path()
+        .and_then(|path| fs::read_to_string(path).ok())
+        .and_then(|raw| serde_json::from_str::<GoogleOAuthConfig>(&raw).ok())
+        .map(|cfg| (cfg.client_id, cfg.client_secret));
+    let build_pair = match (
+        option_env!("NAVITO_GOOGLE_CLIENT_ID"),
+        option_env!("NAVITO_GOOGLE_CLIENT_SECRET"),
+    ) {
+        (Some(id), Some(secret)) => Some((id, secret)),
+        _ => None,
+    };
+    resolve_oauth_config(env_pair, file_pair, build_pair)
 }
 
 pub fn oauth_config_status() -> OAuthConfigStatus {
@@ -1005,6 +1023,38 @@ mod tests {
     use super::*;
     use crate::ipc::{BackdropMode, LinkedAccount, UiLayoutMode};
     use crate::storage::{SyncAppearancePrefs, SyncBookmark, SyncWorkspaceSnapshot};
+
+    #[test]
+    fn resolves_oauth_config_precedence_and_ignores_blank_values() {
+        let env = Some(("env-id".to_string(), "env-sec".to_string()));
+        let file = Some(("file-id".to_string(), "file-sec".to_string()));
+        let build = Some(("build-id", "build-sec"));
+
+        let (cfg, src) = resolve_oauth_config(env.clone(), file.clone(), build).unwrap();
+        assert_eq!(src, "env");
+        assert_eq!(cfg.client_id, "env-id");
+
+        let (cfg, src) = resolve_oauth_config(
+            Some(("   ".to_string(), "env-sec".to_string())),
+            file.clone(),
+            build,
+        )
+        .unwrap();
+        assert_eq!(src, "file");
+        assert_eq!(cfg.client_id, "file-id");
+
+        let (cfg, src) = resolve_oauth_config(
+            None,
+            Some(("file-id".to_string(), "".to_string())),
+            build,
+        )
+        .unwrap();
+        assert_eq!(src, "build");
+        assert_eq!(cfg.client_id, "build-id");
+
+        assert!(resolve_oauth_config(None, None, Some((" ", " "))).is_none());
+        assert!(resolve_oauth_config(None, None, None).is_none());
+    }
 
     #[test]
     fn pkce_pair_and_base64url_have_no_padding_or_reserved_chars() {

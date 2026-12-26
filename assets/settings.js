@@ -19,9 +19,11 @@ const profPrimaryEmail = document.getElementById("prof-primary-email");
 const profRingMode = document.getElementById("prof-ring-mode");
 const btnSaveProfile = document.getElementById("btn-save-profile");
 const googleCfgBadge = document.getElementById("google-cfg-badge");
+const googleOauthCustomDetails = document.getElementById("google-oauth-custom-details");
 const googleClientId = document.getElementById("google-client-id");
 const googleClientSecret = document.getElementById("google-client-secret");
 const btnSaveGoogleCfg = document.getElementById("btn-save-google-cfg");
+let googleOauthDetailsTouched = false;
 const googleConnStatus = document.getElementById("google-conn-status");
 const googleSyncDetail = document.getElementById("google-sync-detail");
 const btnGoogleSignin = document.getElementById("btn-google-signin");
@@ -95,6 +97,7 @@ const historySearch = document.getElementById("history-search");
 const historyGroups = document.getElementById("history-groups");
 const btnImportBookmarksHtml = document.getElementById("btn-import-bookmarks-html");
 const btnImportPasswordsCsv = document.getElementById("btn-import-passwords-csv");
+const btnImportPasswordsCsvVault = document.getElementById("btn-import-passwords-csv-vault");
 const importResultStatus = document.getElementById("import-result-status");
 const passwordSearch = document.getElementById("password-search");
 const passwordsList = document.getElementById("passwords-list");
@@ -793,6 +796,9 @@ function renderProfileSettings(payload) {
       ? tr("set.google_cfg_ok", { source: google.config_source || "file" })
       : tr("set.google_cfg_missing");
   }
+  if (googleOauthCustomDetails && !googleOauthDetailsTouched) {
+    googleOauthCustomDetails.open = !Boolean(google.configured);
+  }
   if (googleConnStatus) {
     googleConnStatus.textContent = connected ? tr("prof.connected") : tr("prof.not_connected");
   }
@@ -896,6 +902,15 @@ if (btnSaveProfile) {
     showToast(tr("set.prof_saved"));
   });
 }
+if (googleOauthCustomDetails) {
+  const oauthSummary = googleOauthCustomDetails.querySelector("summary");
+  if (oauthSummary) {
+    oauthSummary.addEventListener("click", () => {
+      googleOauthDetailsTouched = true;
+    });
+  }
+}
+
 if (btnSaveGoogleCfg) {
   btnSaveGoogleCfg.addEventListener("click", () => {
     const cid = googleClientId ? googleClientId.value.trim() : "";
@@ -1163,6 +1178,17 @@ document.getElementById("btn-import-chrome").addEventListener("click", () => {
 function setImportButtonsDisabled(disabled) {
   if (btnImportBookmarksHtml) btnImportBookmarksHtml.disabled = disabled;
   if (btnImportPasswordsCsv) btnImportPasswordsCsv.disabled = disabled;
+  if (btnImportPasswordsCsvVault) btnImportPasswordsCsvVault.disabled = disabled;
+}
+
+function startPasswordsCsvImport() {
+  setImportButtonsDisabled(true);
+  if (importResultStatus) {
+    importResultStatus.classList.remove("hidden");
+    importResultStatus.style.color = "var(--text-secondary)";
+    importResultStatus.textContent = tr("set.import_running");
+  }
+  sendIpc({ type: "ImportPasswordsCsv" });
 }
 
 function handleImportResult(event) {
@@ -1216,15 +1242,11 @@ if (btnImportBookmarksHtml) {
 }
 
 if (btnImportPasswordsCsv) {
-  btnImportPasswordsCsv.addEventListener("click", () => {
-    setImportButtonsDisabled(true);
-    if (importResultStatus) {
-      importResultStatus.classList.remove("hidden");
-      importResultStatus.style.color = "var(--text-secondary)";
-      importResultStatus.textContent = tr("set.import_running");
-    }
-    sendIpc({ type: "ImportPasswordsCsv" });
-  });
+  btnImportPasswordsCsv.addEventListener("click", startPasswordsCsvImport);
+}
+
+if (btnImportPasswordsCsvVault) {
+  btnImportPasswordsCsvVault.addEventListener("click", startPasswordsCsvImport);
 }
 
 document.getElementById("btn-clear-data").addEventListener("click", () => {

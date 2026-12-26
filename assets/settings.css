@@ -672,6 +672,10 @@ body[data-backdrop="transparent"] .section-header h1 {
 }
 
 .btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
   height: 34px;
   padding: 0 16px;
   border-radius: var(--radius-pill);
@@ -1172,6 +1176,60 @@ body[data-backdrop="transparent"] .toast {
   display: flex;
   flex-direction: column;
   gap: 3px;
+}
+
+.oauth-details {
+  border: var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--bg-chip);
+  padding: var(--space-2) var(--space-3);
+}
+
+.oauth-details > summary {
+  cursor: pointer;
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  user-select: none;
+  padding: 2px 0;
+  transition: color var(--transition-fast);
+}
+
+.oauth-details > summary::-webkit-details-marker {
+  display: none;
+}
+
+.oauth-details > summary::after {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-right: 1.5px solid var(--text-muted);
+  border-bottom: 1.5px solid var(--text-muted);
+  transform: rotate(45deg);
+  transition: transform var(--transition-fast), border-color var(--transition-fast);
+  margin-right: 4px;
+}
+
+.oauth-details[open] > summary {
+  color: var(--text-primary);
+}
+
+.oauth-details[open] > summary::after {
+  transform: rotate(-135deg);
+  border-color: var(--text-secondary);
+}
+
+.oauth-details-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  margin-top: var(--space-3);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--border-divider-subtle);
 }
 
 .add-account-grid {

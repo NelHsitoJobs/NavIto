@@ -1548,8 +1548,17 @@ pub fn build_apply_msi_ps_params(
     ))
 }
 
+pub fn should_elevate_msi_install(exe_path: &Path, exe_dir_writable: bool) -> bool {
+    is_program_files_path(exe_path) || !exe_dir_writable
+}
+
 #[cfg(target_os = "windows")]
 fn launch_windows_installer_msi(path: &Path) -> Result<bool, String> {
+    use std::os::windows::process::CommandExt;
+
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+
     let abs_path = match normalize_windows_absolute_path(path) {
         Ok(p) => p,
         Err(err) => {
@@ -1609,14 +1618,46 @@ fn launch_windows_installer_msi(path: &Path) -> Result<bool, String> {
         }
     };
 
+    let exe_dir_writable = exe_path.parent().is_some_and(is_dir_writable);
+    let elevated = should_elevate_msi_install(&exe_path, exe_dir_writable);
     log_line(&format!(
-        "Launching MSI update wrapper: powershell.exe {params}"
+        "Launching MSI update wrapper (elevated={elevated}): powershell.exe {params}"
     ));
-    let res = shell_execute_runas("powershell.exe", &params);
+    let res: Result<(), String> = if elevated {
+        shell_execute_runas("powershell.exe", &params)
+    } else {
+        match Command::new("powershell.exe")
+            .raw_arg(&params)
+            .creation_flags(CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB)
+            .spawn()
+        {
+            Ok(child) => {
+                log_line(&format!(
+                    "Per-user MSI update wrapper started with PID {}",
+                    child.id()
+                ));
+                Ok(())
+            }
+            Err(first_err) => {
+                log_line(&format!(
+                    "WARN MSI wrapper breakaway spawn failed ({first_err}); retrying without breakaway"
+                ));
+                Command::new("powershell.exe")
+                    .raw_arg(&params)
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .spawn()
+                    .map(|child| {
+                        log_line(&format!(
+                            "Per-user MSI update wrapper started (fallback) with PID {}",
+                            child.id()
+                        ));
+                    })
+                    .map_err(|err| format!("Failed to launch per-user MSI wrapper: {err}"))
+            }
+        }
+    };
     match &res {
-        Ok(()) => log_line(
-            "Elevated MSI update wrapper launched successfully; exiting NavIto cleanly",
-        ),
+        Ok(()) => log_line("MSI update wrapper launched successfully; exiting NavIto cleanly"),
         Err(err) => {
             log_line(&format!("ERROR launching MSI update wrapper: {err}"));
             if let Err(rm_err) = fs::remove_file(&script_path) {
@@ -1725,6 +1766,26 @@ bad_line_ignored
         assert_eq!(fs::read(&out_path).unwrap(), b"MZ-test");
         let _ = fs::remove_file(&zip_path);
         let _ = fs::remove_file(&out_path);
+    }
+
+    #[test]
+    fn determines_msi_elevation_requirement() {
+        assert!(should_elevate_msi_install(
+            Path::new(r"C:\Program Files\NavIto\navito.exe"),
+            true
+        ));
+        assert!(should_elevate_msi_install(
+            Path::new(r"C:\Program Files\NavIto\navito.exe"),
+            false
+        ));
+        assert!(!should_elevate_msi_install(
+            Path::new(r"C:\Users\User\AppData\Local\NavIto\navito.exe"),
+            true
+        ));
+        assert!(should_elevate_msi_install(
+            Path::new(r"C:\Users\User\AppData\Local\NavIto\navito.exe"),
+            false
+        ));
     }
 
     #[test]

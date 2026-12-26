@@ -399,20 +399,6 @@
             <span id="google-cfg-badge" class="status-chip" data-i18n="set.google_cfg_missing">Not configured yet</span>
           </div>
           <div class="card-divider"></div>
-          <div class="controls-grid">
-            <label class="field">
-              <span data-i18n="set.google_client_id">OAuth Client ID</span>
-              <input id="google-client-id" type="text" autocomplete="off" spellcheck="false" placeholder="YOUR_CLIENT_ID.apps.googleusercontent.com" />
-            </label>
-            <label class="field">
-              <span data-i18n="set.google_client_secret">OAuth Client Secret</span>
-              <input id="google-client-secret" type="password" autocomplete="off" spellcheck="false" placeholder="Stored locally — never shown" data-i18n-placeholder="set.google_secret_ph" />
-            </label>
-          </div>
-          <div class="row-actions end">
-            <button id="btn-save-google-cfg" class="btn secondary" type="button" data-i18n="set.google_save_cfg">Save OAuth credentials</button>
-          </div>
-          <div class="card-divider"></div>
           <div class="google-sync-bar">
             <div class="google-sync-meta">
               <span id="google-conn-status" class="row-label" data-i18n="prof.not_connected">Not connected to Google</span>
@@ -424,6 +410,25 @@
               <button id="btn-google-signout" class="btn danger hidden" type="button" data-i18n="prof.sign_out">Disconnect</button>
             </div>
           </div>
+          <div class="card-divider"></div>
+          <details id="google-oauth-custom-details" class="oauth-details">
+            <summary data-i18n="set.google_custom_creds">Custom OAuth credentials</summary>
+            <div class="oauth-details-body">
+              <div class="controls-grid">
+                <label class="field">
+                  <span data-i18n="set.google_client_id">OAuth Client ID</span>
+                  <input id="google-client-id" type="text" autocomplete="off" spellcheck="false" placeholder="YOUR_CLIENT_ID.apps.googleusercontent.com" />
+                </label>
+                <label class="field">
+                  <span data-i18n="set.google_client_secret">OAuth Client Secret</span>
+                  <input id="google-client-secret" type="password" autocomplete="off" spellcheck="false" placeholder="Stored locally — never shown" data-i18n-placeholder="set.google_secret_ph" />
+                </label>
+              </div>
+              <div class="row-actions end">
+                <button id="btn-save-google-cfg" class="btn secondary" type="button" data-i18n="set.google_save_cfg">Save OAuth credentials</button>
+              </div>
+            </div>
+          </details>
         </div>
 
         <div class="card">
@@ -705,10 +710,21 @@
         </header>
 
         <div class="card">
-          <div class="card-block">
-            <h2 data-i18n="set.add_pass_title">Add password manually</h2>
-            <p class="card-sub" data-i18n="set.add_pass_sub">Credentials are never stored in plain text in SQLite.</p>
+          <div class="card-head">
+            <div class="card-block">
+              <h2 data-i18n="set.add_pass_title">Add password manually</h2>
+              <p class="card-sub" data-i18n="set.add_pass_sub">Credentials are never stored in plain text in SQLite.</p>
+            </div>
+            <button id="btn-import-passwords-csv-vault" class="btn secondary small" type="button">
+              <svg viewBox="0 0 18 18" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M9 12V3.5" />
+                <path d="M5.5 7L9 3.5L12.5 7" />
+                <path d="M3 13v1.2A1.3 1.3 0 0 0 4.3 15.5h9.4A1.3 1.3 0 0 0 15 14.2V13" />
+              </svg>
+              <span data-i18n="set.import_pw_csv">Import Passwords (.csv)</span>
+            </button>
           </div>
+          <p class="card-sub" data-i18n="set.import_pw_hint">Supports .csv files exported from Chrome, Edge, or Firefox (up to 10 MB).</p>
           <form id="add-password-form" class="add-pass-grid">
             <input id="pass-origin" type="text" required placeholder="https://example.com" />
             <input id="pass-user" type="text" required placeholder="Username or email" data-i18n-placeholder="set.pass_user_ph" />

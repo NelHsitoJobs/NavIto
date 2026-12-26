@@ -2842,19 +2842,23 @@ impl BrowserApp {
                 FlowAction::Continue
             }
             AppEvent::PasswordsImportParsed { result } => {
+                let mut should_refresh_list = false;
                 let event = match result {
                     Ok(parsed) => match self
                         .passwords
                         .import_passwords(&mut self.storage, &parsed.items)
                     {
-                        Ok((imported, skipped)) => HostEvent::ImportResult {
-                            kind: "passwords".to_string(),
-                            imported,
-                            skipped,
-                            invalid: parsed.invalid,
-                            error: None,
-                            cancelled: false,
-                        },
+                        Ok((imported, skipped)) => {
+                            should_refresh_list = imported > 0;
+                            HostEvent::ImportResult {
+                                kind: "passwords".to_string(),
+                                imported,
+                                skipped,
+                                invalid: parsed.invalid,
+                                error: None,
+                                cancelled: false,
+                            }
+                        }
                         Err(error) => HostEvent::ImportResult {
                             kind: "passwords".to_string(),
                             imported: 0,
@@ -2874,6 +2878,16 @@ impl BrowserApp {
                     },
                 };
                 self.send_to_settings(&event);
+                if should_refresh_list {
+                    match self.passwords.list_summaries(&self.storage) {
+                        Ok(items) => {
+                            self.send_to_settings(&HostEvent::PasswordsList { items });
+                        }
+                        Err(error) => {
+                            eprintln!("[passwords] failed to refresh list after CSV import: {error}");
+                        }
+                    }
+                }
                 FlowAction::Continue
             }
             AppEvent::ImportCancelled { kind } => {
@@ -3994,21 +4008,7 @@ impl BrowserApp {
                 });
             }
             UiCommand::ImportPasswordsCsv => {
-                let pick_proxy = self.proxy.clone();
-                std::thread::spawn(move || {
-                    let Some(path) = rfd::FileDialog::new()
-                        .add_filter("CSV Passwords", &["csv"])
-                        .pick_file()
-                    else {
-                        let _ = pick_proxy.send_event(AppEvent::ImportCancelled {
-                            kind: "passwords".to_string(),
-                        });
-                        return;
-                    };
-                    let result = importer::read_import_file_utf8(&path, importer::MAX_IMPORT_FILE_BYTES)
-                        .and_then(|raw| importer::parse_chrome_passwords_csv(&raw));
-                    let _ = pick_proxy.send_event(AppEvent::PasswordsImportParsed { result });
-                });
+                self.start_import_passwords_csv();
             }
             UiCommand::OmniboxAutocomplete { prefix } => {
                 let completion = self.search.inline_autocomplete(&self.storage, &prefix);
@@ -8456,6 +8456,9 @@ impl BrowserApp {
                     hwnd,
                 );
             }
+            UiCommand::ImportPasswordsCsv => {
+                self.start_import_passwords_csv();
+            }
             UiCommand::GetVaultAuthState => {
                 self.emit_vault_auth_state();
             }
@@ -8477,6 +8480,24 @@ impl BrowserApp {
             _ => {}
         }
         FlowAction::Continue
+    }
+
+    fn start_import_passwords_csv(&self) {
+        let pick_proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            let Some(path) = rfd::FileDialog::new()
+                .add_filter("CSV Passwords", &["csv"])
+                .pick_file()
+            else {
+                let _ = pick_proxy.send_event(AppEvent::ImportCancelled {
+                    kind: "passwords".to_string(),
+                });
+                return;
+            };
+            let result = importer::read_import_file_utf8(&path, importer::MAX_PASSWORDS_CSV_BYTES)
+                .and_then(|raw| importer::parse_chrome_passwords_csv(&raw));
+            let _ = pick_proxy.send_event(AppEvent::PasswordsImportParsed { result });
+        });
     }
 
     // --- Verificación OS para la bóveda de contraseñas ---
