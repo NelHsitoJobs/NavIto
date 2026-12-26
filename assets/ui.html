@@ -89,6 +89,16 @@
               <path d="M13.5 3.2h-4A1.5 1.5 0 0 0 8 4.7v8.2a1.2 1.2 0 0 1 1.2-1.2h4.3z" />
             </svg>
           </button>
+          <button id="btn-site-control" class="star-btn site-control-btn hidden" type="button" title="Site Control (Alt+S)" aria-label="Site Control (Alt+S)" data-i18n-title="ui.site_control">
+            <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round">
+              <line x1="2.5" y1="4.5" x2="13.5" y2="4.5" />
+              <circle cx="5.5" cy="4.5" r="1.4" fill="var(--bg-omnibox)" />
+              <line x1="2.5" y1="8" x2="13.5" y2="8" />
+              <circle cx="10.5" cy="8" r="1.4" fill="var(--bg-omnibox)" />
+              <line x1="2.5" y1="11.5" x2="13.5" y2="11.5" />
+              <circle cx="6.5" cy="11.5" r="1.4" fill="var(--bg-omnibox)" />
+            </svg>
+          </button>
           <button id="btn-star" class="star-btn" type="button" title="Add or remove bookmark" aria-label="Bookmark" data-i18n-title="ui.bookmark">
             <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linejoin="round">
               <path d="M8 2.2l1.75 3.6 4 .58-2.9 2.82.68 3.98L8 11.3l-3.53 1.88.68-3.98-2.9-2.82 4-.58z" />
@@ -133,6 +143,15 @@
             <rect x="3" y="13" width="8" height="8" rx="1.5" />
           </svg>
         </button>
+        <button id="btn-notes" class="icon-btn notes-btn" type="button" title="Sticky Notes (Alt+N)" aria-label="Sticky Notes" data-i18n-title="ui.notes_btn_title">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M15.5 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V8.5L15.5 3Z" />
+            <path d="M15 3v6h6" />
+            <line x1="7" y1="13" x2="14" y2="13" />
+            <line x1="7" y1="17" x2="12" y2="17" />
+          </svg>
+          <span id="notes-dot" class="notes-dot hidden" aria-hidden="true"></span>
+        </button>
         <button id="btn-profile" class="icon-btn profile-btn ring-none" type="button" title="Profile, Sync &amp; Emails" aria-label="Profile, Sync &amp; Emails" data-i18n-title="prof.btn_title">
           <span class="avatar-ring">
             <span class="avatar-inner">
@@ -176,26 +195,6 @@
       </div>
     </div>
 
-    <div id="update-overlay" class="update-overlay hidden" role="dialog" aria-label="Update available">
-      <div class="update-info">
-        <span class="update-icon" aria-hidden="true">
-          <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M8 12.5V3.5M5 6.5l3-3 3 3M3 13.5h10" />
-          </svg>
-        </span>
-        <span id="update-banner-text" class="update-text"></span>
-        <div id="update-progress-track" class="update-progress-track hidden" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
-          <div id="update-progress-fill" class="update-progress-fill"></div>
-        </div>
-        <span id="update-progress-pct" class="update-progress-pct hidden"></span>
-      </div>
-      <div class="update-actions">
-        <button id="btn-update-releases" class="perm-btn deny hidden" type="button" data-i18n="ui.update_open_releases">GitHub Releases</button>
-        <button id="btn-update-later" class="perm-btn deny" type="button" data-i18n="ui.update_later">Later</button>
-        <button id="btn-update-now" class="perm-btn update-primary" type="button" data-i18n="ui.update_now">Restart and update</button>
-      </div>
-    </div>
-
     <div id="find-bar" class="find-bar hidden" role="dialog" aria-label="Find in page">
       <input id="find-input" class="find-input" type="text" autocomplete="off" spellcheck="false" placeholder="Find in page..." data-i18n-placeholder="ui.find_ph" />
       <button id="btn-find-prev" class="find-btn" type="button" title="Previous (Shift+Enter)" aria-label="Previous" data-i18n-title="ui.find_prev">
@@ -215,6 +214,26 @@
       </button>
     </div>
   </header>
+
+  <div id="update-overlay" class="update-overlay hidden" role="dialog" aria-label="Update available">
+    <div class="update-info">
+      <span class="update-icon" aria-hidden="true">
+        <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M8 12.5V3.5M5 6.5l3-3 3 3M3 13.5h10" />
+        </svg>
+      </span>
+      <span id="update-banner-text" class="update-text"></span>
+      <div id="update-progress-track" class="update-progress-track hidden" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+        <div id="update-progress-fill" class="update-progress-fill"></div>
+      </div>
+      <span id="update-progress-pct" class="update-progress-pct hidden"></span>
+    </div>
+    <div class="update-actions">
+      <button id="btn-update-releases" class="perm-btn deny hidden" type="button" data-i18n="ui.update_open_releases">GitHub Releases</button>
+      <button id="btn-update-later" class="perm-btn deny" type="button" data-i18n="ui.update_later">Later</button>
+      <button id="btn-update-now" class="perm-btn update-primary" type="button" data-i18n="ui.update_now">Restart and update</button>
+    </div>
+  </div>
 
   <div id="session-restore-overlay" class="session-restore-overlay hidden" role="dialog" aria-label="Restore pages?" data-i18n-aria="ui.restore_title">
     <div class="restore-head">
@@ -457,6 +476,7 @@
       <button class="palette-hint-btn" type="button" data-prefix=">" data-i18n="ui.palette_hint_actions">&gt; Actions</button>
       <button class="palette-hint-btn" type="button" data-prefix="@" data-i18n="ui.palette_hint_tabs">@ Tabs</button>
       <button class="palette-hint-btn" type="button" data-prefix="#" data-i18n="ui.palette_hint_workspaces"># Workspaces</button>
+      <button class="palette-hint-btn" type="button" data-prefix="?" data-i18n="ui.palette_hint_fts">? Content</button>
     </div>
     <div id="palette-results" class="palette-results" role="listbox"></div>
     <div class="palette-footer">
@@ -557,6 +577,102 @@
       <div id="resource-list" class="resource-list"></div>
     </div>
   </aside>
+
+  <div id="site-control-overlay" class="site-control-overlay hidden" role="dialog" aria-label="Site Control" data-i18n-aria="ui.site_control_title">
+    <div class="overlay-head">
+      <div class="overlay-head-meta">
+        <span class="overlay-title" data-i18n="ui.site_control_title">Site Control</span>
+        <span id="sc-domain-label" class="overlay-domain"></span>
+      </div>
+      <button id="btn-sc-close" class="kbd-trigger" type="button">Esc</button>
+    </div>
+    <div class="more-divider" role="separator"></div>
+    <div id="sc-empty-state" class="overlay-empty hidden" data-i18n="ui.sc_no_site">Open an http(s) website to configure scriptlets.</div>
+    <div id="sc-controls-body" class="sc-controls-body">
+      <label class="sc-toggle-row sc-adblock-row">
+        <div class="sc-toggle-info">
+          <div class="sc-label-line">
+            <span class="sc-toggle-label" data-i18n="ui.sc_adblock_label">Adblock shield on this site</span>
+            <span id="sc-adblock-count" class="sc-count-badge">0</span>
+          </div>
+          <span class="sc-toggle-hint" data-i18n="ui.sc_adblock_hint">Pause to whitelist this domain and reload cleanly</span>
+        </div>
+        <input id="sc-adblock-enabled" type="checkbox" checked />
+        <span class="sc-switch-track"><span class="sc-switch-thumb"></span></span>
+      </label>
+      <label class="sc-toggle-row">
+        <div class="sc-toggle-info">
+          <span class="sc-toggle-label" data-i18n="ui.sc_hide_shorts">Hide YouTube Shorts</span>
+          <span class="sc-toggle-hint" data-i18n="ui.sc_hide_shorts_hint">Hides Shorts shelves, cards, and sidebar button</span>
+        </div>
+        <input id="sc-hide-shorts" type="checkbox" />
+        <span class="sc-switch-track"><span class="sc-switch-thumb"></span></span>
+      </label>
+      <label class="sc-toggle-row">
+        <div class="sc-toggle-info">
+          <span class="sc-toggle-label" data-i18n="ui.sc_force_dark">Force Dark Mode</span>
+          <span class="sc-toggle-hint" data-i18n="ui.sc_force_dark_hint">Smart dark invert preserving images and video</span>
+        </div>
+        <input id="sc-force-dark" type="checkbox" />
+        <span class="sc-switch-track"><span class="sc-switch-thumb"></span></span>
+      </label>
+      <label class="sc-toggle-row">
+        <div class="sc-toggle-info">
+          <span class="sc-toggle-label" data-i18n="ui.sc_clean_mode">Clean / Focus Mode</span>
+          <span class="sc-toggle-hint" data-i18n="ui.sc_clean_mode_hint">Hides sidebars, cookie banners, and sticky popups</span>
+        </div>
+        <input id="sc-clean-mode" type="checkbox" />
+        <span class="sc-switch-track"><span class="sc-switch-thumb"></span></span>
+      </label>
+      <details id="sc-css-details" class="sc-css-details">
+        <summary data-i18n="ui.sc_custom_css">Custom CSS</summary>
+        <div class="sc-css-body">
+          <textarea
+            id="sc-custom-css"
+            class="sc-css-textarea"
+            rows="5"
+            maxlength="16384"
+            spellcheck="false"
+            placeholder="/* CSS applied only to this domain (max 16 KB) */"
+            data-i18n-placeholder="ui.sc_custom_css_ph"
+          ></textarea>
+          <div class="sc-css-actions">
+            <button id="btn-sc-apply-css" class="sc-apply-btn" type="button" data-i18n="ui.sc_apply_css">Apply CSS</button>
+          </div>
+        </div>
+      </details>
+    </div>
+  </div>
+
+  <div id="notes-overlay" class="notes-overlay hidden" role="dialog" aria-label="Sticky Notes" data-i18n-aria="ui.notes_title">
+    <div class="overlay-head">
+      <div class="overlay-head-meta">
+        <span class="overlay-title" data-i18n="ui.notes_title">Sticky Notes</span>
+        <span id="notes-domain-label" class="overlay-domain"></span>
+      </div>
+      <div class="notes-head-right">
+        <span id="notes-save-status" class="notes-save-status"></span>
+        <button id="btn-notes-close" class="kbd-trigger" type="button">Esc</button>
+      </div>
+    </div>
+    <div class="more-divider" role="separator"></div>
+    <div id="notes-empty-state" class="overlay-empty hidden" data-i18n="ui.notes_no_site">Open an http(s) website to attach notes.</div>
+    <div id="notes-body" class="notes-body">
+      <textarea
+        id="notes-textarea"
+        class="notes-textarea"
+        rows="7"
+        maxlength="65536"
+        spellcheck="true"
+        placeholder="Quick notes for this domain (auto-saved locally)..."
+        data-i18n-placeholder="ui.notes_ph"
+      ></textarea>
+      <div class="notes-actions">
+        <button id="btn-notes-clear" class="notes-btn-action danger" type="button" data-i18n="ui.notes_clear">Clear</button>
+        <button id="btn-notes-copy" class="notes-btn-action primary" type="button" data-i18n="ui.notes_copy">Copy</button>
+      </div>
+    </div>
+  </div>
 
   <div id="peek-backdrop" class="peek-backdrop hidden" aria-hidden="true"></div>
   <div id="peek-header" class="peek-header hidden" role="dialog" aria-label="Link preview" data-i18n-aria="ui.peek_aria">

@@ -33,6 +33,12 @@ windows-core = "0.62.2"
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = "0.19"
 
+[profile.dev.package.adblock]
+opt-level = 3
+
+[profile.dev.package.rusqlite]
+opt-level = 3
+
 [profile.release]
 lto = true
 codegen-units = 1

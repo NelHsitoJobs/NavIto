@@ -280,6 +280,12 @@ pub enum AppEvent {
         request_id: u64,
         outcome: crate::auth::OsAuthOutcome,
     },
+    HistoryContentCaptured {
+        url: String,
+        domain: String,
+        title: String,
+        body: String,
+    },
 }
 
 // --- Modelos serializables ---
@@ -649,6 +655,8 @@ pub struct BrowserSettings {
     pub auto_hibernate_minutes: u32,
     #[serde(default = "default_true")]
     pub require_os_auth_for_passwords: bool,
+    #[serde(default = "default_true")]
+    pub index_page_content_fts: bool,
 }
 
 fn default_auto_hibernate_minutes() -> u32 {
@@ -707,6 +715,7 @@ impl Default for BrowserSettings {
             eco_mode: false,
             auto_hibernate_minutes: default_auto_hibernate_minutes(),
             require_os_auth_for_passwords: true,
+            index_page_content_fts: true,
         }
     }
 }
@@ -727,6 +736,28 @@ pub struct HistoryEntry {
     pub title: String,
     pub visit_count: i64,
     pub last_visit: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HistoryFtsHit {
+    pub url: String,
+    pub domain: String,
+    pub title: String,
+    pub snippet: String,
+    pub visited_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct SiteScriptlets {
+    pub domain: String,
+    #[serde(default)]
+    pub hide_shorts: bool,
+    #[serde(default)]
+    pub force_dark: bool,
+    #[serde(default)]
+    pub clean_mode: bool,
+    #[serde(default)]
+    pub custom_css: String,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -820,7 +851,11 @@ pub enum UiCommand {
         domain: String,
     },
     GetAdblockStatus {
+        #[serde(default)]
         domain: String,
+    },
+    SetAdblockMode {
+        mode: String,
     },
     CopyCleanUrl,
     UpdateAdblockLists,
@@ -1104,6 +1139,24 @@ pub enum UiCommand {
     SetRequireOsAuth {
         enabled: bool,
     },
+    SearchHistoryFts {
+        query: String,
+        #[serde(default)]
+        limit: Option<usize>,
+    },
+    GetDomainNote {
+        domain: String,
+    },
+    SaveDomainNote {
+        domain: String,
+        content: String,
+    },
+    GetSiteScriptlets {
+        domain: String,
+    },
+    SaveSiteScriptlets {
+        config: SiteScriptlets,
+    },
 }
 
 fn default_true() -> bool {
@@ -1189,6 +1242,12 @@ pub enum HostEvent {
         ok: bool,
         rules_count: usize,
         error: Option<String>,
+    },
+    AdblockStatusUpdated {
+        enabled: bool,
+        mode: String,
+        updated_at: i64,
+        rules_count: usize,
     },
     DownloadUpdated {
         download: DownloadInfo,
@@ -1420,6 +1479,20 @@ pub enum HostEvent {
         expires_in_secs: u64,
     },
     VaultAuthCancelled,
+    HistoryFtsResults {
+        query: String,
+        items: Vec<HistoryFtsHit>,
+    },
+    DomainNoteUpdated {
+        domain: String,
+        content: String,
+        has_note: bool,
+    },
+    SiteScriptletsUpdated {
+        config: SiteScriptlets,
+    },
+    ToggleStickyNotes,
+    ToggleSiteControl,
 }
 
 // --- Serialización de helpers IPC ---
@@ -1586,6 +1659,12 @@ mod tests {
                     domain: "youtube.com".to_string(),
                 },
                 "GetAdblockStatus",
+            ),
+            (
+                UiCommand::SetAdblockMode {
+                    mode: "aggressive".to_string(),
+                },
+                "SetAdblockMode",
             ),
             (UiCommand::CopyCleanUrl, "CopyCleanUrl"),
             (UiCommand::UpdateAdblockLists, "UpdateAdblockLists"),
@@ -1986,6 +2065,44 @@ mod tests {
                 UiCommand::SetRequireOsAuth { enabled: false },
                 "SetRequireOsAuth",
             ),
+            (
+                UiCommand::SearchHistoryFts {
+                    query: "rust fts".to_string(),
+                    limit: Some(15),
+                },
+                "SearchHistoryFts",
+            ),
+            (
+                UiCommand::GetDomainNote {
+                    domain: "github.com".to_string(),
+                },
+                "GetDomainNote",
+            ),
+            (
+                UiCommand::SaveDomainNote {
+                    domain: "github.com".to_string(),
+                    content: "Check PR #42".to_string(),
+                },
+                "SaveDomainNote",
+            ),
+            (
+                UiCommand::GetSiteScriptlets {
+                    domain: "youtube.com".to_string(),
+                },
+                "GetSiteScriptlets",
+            ),
+            (
+                UiCommand::SaveSiteScriptlets {
+                    config: SiteScriptlets {
+                        domain: "youtube.com".to_string(),
+                        hide_shorts: true,
+                        force_dark: false,
+                        clean_mode: true,
+                        custom_css: "body { font-size: 16px; }".to_string(),
+                    },
+                },
+                "SaveSiteScriptlets",
+            ),
         ];
 
         for (cmd, tag) in commands {
@@ -2147,6 +2264,15 @@ mod tests {
                     error: None,
                 },
                 "AdblockListsUpdated",
+            ),
+            (
+                HostEvent::AdblockStatusUpdated {
+                    enabled: true,
+                    mode: "standard".to_string(),
+                    updated_at: 1_750_000_000,
+                    rules_count: 120000,
+                },
+                "AdblockStatusUpdated",
             ),
             (
                 HostEvent::DownloadUpdated {
@@ -2571,6 +2697,41 @@ mod tests {
                 "VaultAuthStateChanged",
             ),
             (HostEvent::VaultAuthCancelled, "VaultAuthCancelled"),
+            (
+                HostEvent::HistoryFtsResults {
+                    query: "rust".to_string(),
+                    items: vec![HistoryFtsHit {
+                        url: "https://rust-lang.org".to_string(),
+                        domain: "rust-lang.org".to_string(),
+                        title: "Rust".to_string(),
+                        snippet: "Build \u{E000}reliable\u{E001} software".to_string(),
+                        visited_at: 1_700_000_000,
+                    }],
+                },
+                "HistoryFtsResults",
+            ),
+            (
+                HostEvent::DomainNoteUpdated {
+                    domain: "github.com".to_string(),
+                    content: "Todo note".to_string(),
+                    has_note: true,
+                },
+                "DomainNoteUpdated",
+            ),
+            (
+                HostEvent::SiteScriptletsUpdated {
+                    config: SiteScriptlets {
+                        domain: "youtube.com".to_string(),
+                        hide_shorts: true,
+                        force_dark: true,
+                        clean_mode: false,
+                        custom_css: String::new(),
+                    },
+                },
+                "SiteScriptletsUpdated",
+            ),
+            (HostEvent::ToggleStickyNotes, "ToggleStickyNotes"),
+            (HostEvent::ToggleSiteControl, "ToggleSiteControl"),
         ];
 
         for (event, tag) in events {
@@ -2594,6 +2755,7 @@ mod tests {
         assert_eq!(parsed.auto_hibernate_minutes, 15);
         assert_eq!(parsed.backdrop_mode, BackdropMode::FrostedAcrylic);
         assert!(parsed.require_os_auth_for_passwords);
+        assert!(parsed.index_page_content_fts);
 
         let legacy_event = r#"{
             "type": "ResourceStatsUpdated",

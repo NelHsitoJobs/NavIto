@@ -766,6 +766,15 @@ body[data-backdrop="transparent"] .section-header h1 {
   gap: 14px;
 }
 
+.adblock-meta-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-divider-subtle);
+}
+
 .check-item {
   display: inline-flex;
   align-items: center;
@@ -855,6 +864,10 @@ body[data-backdrop="transparent"] .section-header h1 {
 
 .data-row:hover {
   background: var(--bg-surface-hover);
+}
+
+.data-row.clickable-row {
+  cursor: pointer;
 }
 
 .row-main {
@@ -1197,6 +1210,33 @@ body[data-backdrop="transparent"] .toast {
   background: var(--status-success-soft);
   border-color: var(--status-success-border);
   color: var(--status-success-text);
+}
+
+/* --- FTS5 History Snippets --- */
+
+.history-fts-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 14px;
+  padding-bottom: 12px;
+  border-bottom: var(--border-subtle);
+}
+
+.history-fts-snippet {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+  margin-top: 2px;
+  word-break: break-word;
+}
+
+.history-fts-snippet mark {
+  background: var(--accent-soft);
+  color: var(--text-primary);
+  border-radius: 4px;
+  padding: 0 3px;
+  font-weight: 600;
 }
 
 .vault-status-bar {

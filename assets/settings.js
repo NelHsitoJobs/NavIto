@@ -85,6 +85,10 @@ const blockLocalScanCheckbox = document.getElementById("block-local-scan");
 const httpsOnlyCheckbox = document.getElementById("https-only-mode");
 const webrtcProtectionCheckbox = document.getElementById("webrtc-ip-protection");
 const adblockEnabledCheckbox = document.getElementById("adblock-enabled");
+const adblockModeSelect = document.getElementById("adblock-mode");
+const adblockLastUpdatedEl = document.getElementById("adblock-last-updated");
+const btnAdblockUpdateLists = document.getElementById("btn-adblock-update-lists");
+let lastAdblockStatus = null;
 const requireOsAuthCheckbox = document.getElementById("require-os-auth");
 const vaultLockPill = document.getElementById("vault-lock-pill");
 const btnLockVault = document.getElementById("btn-lock-vault");
@@ -98,6 +102,9 @@ const displayAuditIssues = document.getElementById("display-audit-issues");
 
 const historySearch = document.getElementById("history-search");
 const historyGroups = document.getElementById("history-groups");
+const historyFtsSection = document.getElementById("history-fts-section");
+const historyFtsList = document.getElementById("history-fts-list");
+const indexPageContentFtsCheckbox = document.getElementById("index-page-content-fts");
 const btnImportBookmarksHtml = document.getElementById("btn-import-bookmarks-html");
 const btnImportPasswordsCsv = document.getElementById("btn-import-passwords-csv");
 const btnImportPasswordsCsvVault = document.getElementById("btn-import-passwords-csv-vault");
@@ -213,6 +220,7 @@ function switchSection(name) {
   } else if (name === "security") {
     sendIpc({ type: "ListSecurityExceptions" });
     sendIpc({ type: "GetMcpStatus" });
+    sendIpc({ type: "GetAdblockStatus" });
   }
 }
 
@@ -353,6 +361,9 @@ function applySettingsToUi(settings) {
   if (requireOsAuthCheckbox) {
     requireOsAuthCheckbox.checked = currentSettings.require_os_auth_for_passwords !== false;
   }
+  if (indexPageContentFtsCheckbox) {
+    indexPageContentFtsCheckbox.checked = currentSettings.index_page_content_fts !== false;
+  }
   updateVaultStatusUi(vaultUnlocked);
   mcpEnabledCheckbox.checked = Boolean(currentSettings.mcp_enabled);
   mcpAllowInteractionsCheckbox.checked = Boolean(currentSettings.mcp_allow_interactions);
@@ -363,6 +374,9 @@ function applySettingsToUi(settings) {
   updateTransparencyWarning();
   if (lastUpdateEvent) {
     renderUpdateStatus(lastUpdateEvent);
+  }
+  if (lastAdblockStatus) {
+    renderAdblockStatus(lastAdblockStatus);
   }
   if (!sections.history.classList.contains("hidden")) {
     renderHistory(historyState);
@@ -399,6 +413,14 @@ function dateGroupLabel(timestampSec) {
   return date.toLocaleDateString(locale, { day: "numeric", month: "long", year: "numeric" });
 }
 
+function openHistoryUrl(rawUrl) {
+  const trimmed = String(rawUrl || "").trim();
+  if (!/^https?:\/\//i.test(trimmed)) {
+    return;
+  }
+  sendIpc({ type: "NewTab", url: trimmed });
+}
+
 function renderHistory(items) {
   historyState = Array.isArray(items) ? items : [];
   const list = historyState;
@@ -431,7 +453,11 @@ function renderHistory(items) {
     ul.className = "history-list";
     for (const entry of entries) {
       const li = document.createElement("li");
-      li.className = "data-row";
+      li.className = "data-row clickable-row";
+      li.addEventListener("click", (event) => {
+        event.preventDefault();
+        openHistoryUrl(entry.url);
+      });
       const main = document.createElement("div");
       main.className = "row-main";
       const title = document.createElement("span");
@@ -447,7 +473,10 @@ function renderHistory(items) {
       del.type = "button";
       del.className = "btn small danger";
       del.textContent = tr("set.delete");
-      del.addEventListener("click", () => sendIpc({ type: "DeleteHistoryItem", id: entry.id }));
+      del.addEventListener("click", (event) => {
+        event.stopPropagation();
+        sendIpc({ type: "DeleteHistoryItem", id: entry.id });
+      });
 
       li.appendChild(main);
       li.appendChild(del);
@@ -781,9 +810,16 @@ window.__rustyNavReceive = (event) => {
     case "HistoryList":
       renderHistory(event.items);
       break;
+    case "HistoryFtsResults":
+      renderHistoryFtsResults(event.query, event.items);
+      break;
     case "BrowsingDataCleared":
       showToast(event.ok ? tr("set.data_cleared") : (event.error || tr("set.data_clear_err")));
       sendIpc({ type: "GetHistory", query: historySearch.value || null, limit: 120 });
+      if (historyFtsSection && historyFtsList) {
+        historyFtsList.textContent = "";
+        historyFtsSection.classList.add("hidden");
+      }
       break;
     case "BookmarksImported":
       showToast(event.count > 0 ? tr("set.bm_imported", { count: event.count }) : tr("set.bm_imported_none"));
@@ -891,6 +927,24 @@ window.__rustyNavReceive = (event) => {
       break;
     case "AdblockStateChanged":
       adblockEnabledCheckbox.checked = Boolean(event.enabled);
+      break;
+    case "AdblockStatusUpdated":
+      renderAdblockStatus(event);
+      break;
+    case "AdblockListsUpdated":
+      if (btnAdblockUpdateLists) {
+        btnAdblockUpdateLists.disabled = false;
+        btnAdblockUpdateLists.textContent = tr("set.adblock_update_btn");
+      }
+      if (event.ok) {
+        showToast(
+          tr("set.adblock_lists_ok", {
+            count: Number(event.rules_count || 0).toLocaleString()
+          })
+        );
+      } else {
+        showToast(event.error || tr("set.adblock_lists_err"));
+      }
       break;
     case "SecurityExceptionsUpdated":
       renderSecurityExceptions(event.items);
@@ -1232,6 +1286,47 @@ adblockEnabledCheckbox.addEventListener("change", () => {
   showToast(enabled ? tr("set.toast_adblock_on") : tr("set.toast_adblock_off"));
 });
 
+function renderAdblockStatus(status) {
+  lastAdblockStatus = status;
+  if (adblockEnabledCheckbox && typeof status.enabled === "boolean") {
+    adblockEnabledCheckbox.checked = status.enabled;
+  }
+  if (adblockModeSelect && status.mode) {
+    adblockModeSelect.value = status.mode === "aggressive" ? "aggressive" : "standard";
+  }
+  if (adblockLastUpdatedEl) {
+    const ts = Number(status.updated_at || 0);
+    const rules = Number(status.rules_count || 0);
+    if (ts > 0) {
+      const dateStr = new Date(ts * 1000).toLocaleString();
+      adblockLastUpdatedEl.textContent = rules > 0
+        ? tr("set.adblock_lists_updated_count", { date: dateStr, count: rules.toLocaleString() })
+        : tr("set.adblock_lists_updated", { date: dateStr });
+    } else {
+      adblockLastUpdatedEl.textContent = tr("set.adblock_lists_never");
+    }
+  }
+}
+
+if (adblockModeSelect) {
+  adblockModeSelect.addEventListener("change", () => {
+    const mode = adblockModeSelect.value === "aggressive" ? "aggressive" : "standard";
+    sendIpc({ type: "SetAdblockMode", mode });
+    const label = mode === "aggressive"
+      ? tr("set.adblock_mode_aggressive")
+      : tr("set.adblock_mode_standard");
+    showToast(tr("set.toast_adblock_mode", { mode: label }));
+  });
+}
+
+if (btnAdblockUpdateLists) {
+  btnAdblockUpdateLists.addEventListener("click", () => {
+    btnAdblockUpdateLists.disabled = true;
+    btnAdblockUpdateLists.textContent = tr("set.adblock_updating");
+    sendIpc({ type: "UpdateAdblockLists" });
+  });
+}
+
 if (requireOsAuthCheckbox) {
   requireOsAuthCheckbox.addEventListener("change", () => {
     if (!requireOsAuthCheckbox.checked) {
@@ -1377,8 +1472,93 @@ document.getElementById("btn-reset-file-manager").addEventListener("click", () =
   showToast(tr("set.toast_fm_reset"));
 });
 
+let historyFtsTimer = null;
+
+function appendSnippetWithMarks(container, rawSnippet) {
+  const text = String(rawSnippet || "");
+  const startMark = "\uE000";
+  const endMark = "\uE001";
+  let idx = 0;
+  while (idx < text.length) {
+    const start = text.indexOf(startMark, idx);
+    if (start === -1) {
+      container.appendChild(document.createTextNode(text.slice(idx)));
+      break;
+    }
+    if (start > idx) {
+      container.appendChild(document.createTextNode(text.slice(idx, start)));
+    }
+    const end = text.indexOf(endMark, start + 1);
+    if (end === -1) {
+      container.appendChild(document.createTextNode(text.slice(start + 1)));
+      break;
+    }
+    const mark = document.createElement("mark");
+    mark.textContent = text.slice(start + 1, end);
+    container.appendChild(mark);
+    idx = end + 1;
+  }
+}
+
+function renderHistoryFtsResults(query, items) {
+  if (!historyFtsSection || !historyFtsList) return;
+  const trimmedQuery = String(query || "").trim();
+  const list = Array.isArray(items) ? items : [];
+  historyFtsList.textContent = "";
+  if (trimmedQuery.length < 2 || !list.length) {
+    historyFtsSection.classList.add("hidden");
+    return;
+  }
+  historyFtsSection.classList.remove("hidden");
+  for (const hit of list) {
+    const li = document.createElement("li");
+    li.className = "data-row clickable-row";
+    li.addEventListener("click", (event) => {
+      event.preventDefault();
+      openHistoryUrl(hit.url);
+    });
+    const main = document.createElement("div");
+    main.className = "row-main";
+    const title = document.createElement("span");
+    title.className = "row-title";
+    title.textContent = hit.title || hit.url;
+    const sub = document.createElement("span");
+    sub.className = "row-sub";
+    sub.textContent = hit.url;
+    main.appendChild(title);
+    main.appendChild(sub);
+    if (hit.snippet) {
+      const snip = document.createElement("div");
+      snip.className = "history-fts-snippet";
+      appendSnippetWithMarks(snip, hit.snippet);
+      main.appendChild(snip);
+    }
+    li.appendChild(main);
+    historyFtsList.appendChild(li);
+  }
+}
+
+if (indexPageContentFtsCheckbox) {
+  indexPageContentFtsCheckbox.addEventListener("change", () => {
+    pushSettingsUpdate({ index_page_content_fts: indexPageContentFtsCheckbox.checked });
+  });
+}
+
 historySearch.addEventListener("input", () => {
-  sendIpc({ type: "GetHistory", query: historySearch.value || null, limit: 120 });
+  const q = historySearch.value.trim();
+  sendIpc({ type: "GetHistory", query: q || null, limit: 120 });
+  if (historyFtsTimer) {
+    clearTimeout(historyFtsTimer);
+    historyFtsTimer = null;
+  }
+  if (q.length >= 2) {
+    historyFtsTimer = setTimeout(() => {
+      sendIpc({ type: "SearchHistoryFts", query: q, limit: 20 });
+    }, 180);
+  } else if (historyFtsSection && historyFtsList) {
+    historyFtsList.textContent = "";
+    historyFtsSection.classList.add("hidden");
+  }
 });
 
 document.getElementById("btn-import-chrome").addEventListener("click", () => {
@@ -1766,3 +1946,4 @@ sendIpc({ type: "UiReady", surface: "settings" });
 sendIpc({ type: "ListSecurityExceptions" });
 sendIpc({ type: "GetMcpStatus" });
 sendIpc({ type: "GetVaultAuthState" });
+sendIpc({ type: "GetAdblockStatus" });

@@ -8,7 +8,7 @@ use std::process::Command;
 use std::sync::Once;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tao::event_loop::EventLoopProxy;
 
@@ -19,8 +19,10 @@ pub const GITHUB_LATEST_RELEASE_URL: &str =
     "https://api.github.com/repos/NelHsitoJobs/NavIto/releases/latest";
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const POST_UPDATE_WAIT_ARG: &str = "--post-update-wait";
-const USER_AGENT: &str = "NavIto-Updater";
+const USER_AGENT: &str = concat!("NavIto/", env!("CARGO_PKG_VERSION"));
 const ACCEPT_HEADER: &str = "application/vnd.github+json";
+const UPDATER_STATE_FILE: &str = "updater_state.json";
+const AUTO_CHECK_COOLDOWN_SECS: i64 = 6 * 60 * 60;
 const MAX_ASSET_BYTES: u64 = 150 * 1024 * 1024;
 const API_TIMEOUT: Duration = Duration::from_secs(30);
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(120);
@@ -28,7 +30,8 @@ const OLD_BINARY_NAME_WIN: &str = "navito.exe.old";
 const OLD_BINARY_NAME_UNIX: &str = "navito.old";
 const APPLY_SCRIPT_NAME_WIN: &str = "apply_update.ps1";
 const APPLY_MSI_SCRIPT_NAME_WIN: &str = "apply_msi_update.ps1";
-const MSI_LOG_FILE: &str = "msi_last.log";
+const MSI_LOG_FILE: &str = "navito-msi-update.log";
+const UPDATE_WRAPPER_LOG_FILE: &str = "navito-update.log";
 const UPDATER_LOG_FILE: &str = "updater.log";
 const MAX_LOG_BYTES: u64 = 256 * 1024;
 const PROGRESS_EMIT_INTERVAL: Duration = Duration::from_millis(120);
@@ -250,16 +253,61 @@ pub fn verify_file_sha256(path: &Path, expected_hex: &str) -> Result<(), String>
 
 // --- Comprobación y descarga en segundo plano ---
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+struct UpdaterState {
+    #[serde(default)]
+    last_checked_at: i64,
+    #[serde(default)]
+    etag: Option<String>,
+    #[serde(default)]
+    cached_latest_tag: Option<String>,
+}
+
+fn updater_state_path() -> Option<PathBuf> {
+    navito_root().map(|root| root.join(UPDATER_STATE_FILE))
+}
+
+fn load_updater_state_from(path: &Path) -> UpdaterState {
+    let Ok(raw) = fs::read_to_string(path) else {
+        return UpdaterState::default();
+    };
+    serde_json::from_str(&raw).unwrap_or_default()
+}
+
+fn save_updater_state_to(path: &Path, state: &UpdaterState) {
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if let Ok(json) = serde_json::to_string_pretty(state) {
+        let _ = fs::write(path, json);
+    }
+}
+
+fn now_unix_secs() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+pub fn is_auto_check_on_cooldown(last_checked_at: i64, now_secs: i64, cooldown_secs: i64) -> bool {
+    last_checked_at > 0 && now_secs.saturating_sub(last_checked_at) < cooldown_secs
+}
+
+pub fn should_emit_error_to_ui(manual: bool) -> bool {
+    manual
+}
+
 pub fn spawn_delayed_update_check(proxy: EventLoopProxy<AppEvent>, delay: Duration) {
     std::thread::spawn(move || {
         std::thread::sleep(delay);
-        run_update_check(&proxy, true);
+        run_update_check(&proxy, true, false);
     });
 }
 
 pub fn spawn_update_check(proxy: EventLoopProxy<AppEvent>, auto_download: bool) {
     std::thread::spawn(move || {
-        run_update_check(&proxy, auto_download);
+        run_update_check(&proxy, auto_download, true);
     });
 }
 
@@ -603,26 +651,90 @@ where
     Ok(written)
 }
 
-fn run_update_check(proxy: &EventLoopProxy<AppEvent>, auto_download: bool) {
+fn run_update_check(proxy: &EventLoopProxy<AppEvent>, auto_download: bool, manual: bool) {
     init_log();
+    let now = now_unix_secs();
+    let state_path = updater_state_path();
+    let mut state = state_path
+        .as_deref()
+        .map(load_updater_state_from)
+        .unwrap_or_default();
+
+    if !manual && is_auto_check_on_cooldown(state.last_checked_at, now, AUTO_CHECK_COOLDOWN_SECS) {
+        log_line(&format!(
+            "Skipping automatic update check (cooldown active; last_checked_at={}, now={now})",
+            state.last_checked_at
+        ));
+        return;
+    }
+
     let in_program_files = is_current_exe_in_program_files();
     log_line(&format!(
-        "Starting update check (current=v{CURRENT_VERSION}, auto_download={auto_download}, program_files={in_program_files})"
+        "Starting update check (current=v{CURRENT_VERSION}, auto_download={auto_download}, manual={manual}, program_files={in_program_files})"
     ));
-    emit_status(proxy, "checking", EmitStatusPayload::default());
+    if manual {
+        emit_status(proxy, "checking", EmitStatusPayload::default());
+    }
 
-    let agent = build_http_agent(API_TIMEOUT);
+    let api_cfg = ureq::Agent::config_builder()
+        .timeout_global(Some(API_TIMEOUT))
+        .http_status_as_error(false)
+        .build();
+    let agent: ureq::Agent = api_cfg.into();
     log_line(&format!("GET {GITHUB_LATEST_RELEASE_URL}"));
-    let mut resp = match agent
+    let mut req = agent
         .get(GITHUB_LATEST_RELEASE_URL)
         .header("User-Agent", USER_AGENT)
-        .header("Accept", ACCEPT_HEADER)
-        .call()
+        .header("Accept", ACCEPT_HEADER);
+    if let Some(etag) = state.etag.as_deref()
+        && !etag.trim().is_empty()
     {
+        req = req.header("If-None-Match", etag.trim());
+    }
+    let mut resp = match req.call() {
         Ok(r) => r,
         Err(err) => {
             let msg = format!("Could not reach GitHub Releases: {err}");
             log_line(&format!("ERROR network/HTTP: {msg}"));
+            if should_emit_error_to_ui(manual) {
+                emit_status(
+                    proxy,
+                    "error",
+                    EmitStatusPayload {
+                        error: Some(msg),
+                        ..Default::default()
+                    },
+                );
+            }
+            return;
+        }
+    };
+
+    let status_code = resp.status().as_u16();
+    log_line(&format!("HTTP status received: {status_code}"));
+
+    if status_code == 304 {
+        state.last_checked_at = now;
+        if let Some(path) = state_path.as_deref() {
+            save_updater_state_to(path, &state);
+        }
+        log_line("GitHub Releases returned 304 Not Modified (quota preserved)");
+        if manual {
+            emit_status(proxy, "up_to_date", EmitStatusPayload::default());
+        }
+        return;
+    }
+
+    if !(200..300).contains(&status_code) {
+        let msg = format!("Could not reach GitHub Releases: http status: {status_code}");
+        log_line(&format!("ERROR network/HTTP: {msg}"));
+        if status_code == 403 || status_code == 429 {
+            state.last_checked_at = now;
+            if let Some(path) = state_path.as_deref() {
+                save_updater_state_to(path, &state);
+            }
+        }
+        if should_emit_error_to_ui(manual) {
             emit_status(
                 proxy,
                 "error",
@@ -631,26 +743,36 @@ fn run_update_check(proxy: &EventLoopProxy<AppEvent>, auto_download: bool) {
                     ..Default::default()
                 },
             );
-            return;
         }
-    };
+        return;
+    }
 
-    let status_code = resp.status();
-    log_line(&format!("HTTP status received: {status_code}"));
+    if let Some(etag) = resp
+        .headers()
+        .get("etag")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        state.etag = Some(etag.to_string());
+    }
+    state.last_checked_at = now;
 
     let body_text = match resp.body_mut().read_to_string() {
         Ok(text) => text,
         Err(err) => {
             let msg = format!("Error reading GitHub Releases response: {err}");
             log_line(&format!("ERROR read body: {msg}"));
-            emit_status(
-                proxy,
-                "error",
-                EmitStatusPayload {
-                    error: Some(msg),
-                    ..Default::default()
-                },
-            );
+            if should_emit_error_to_ui(manual) {
+                emit_status(
+                    proxy,
+                    "error",
+                    EmitStatusPayload {
+                        error: Some(msg),
+                        ..Default::default()
+                    },
+                );
+            }
             return;
         }
     };
@@ -664,17 +786,24 @@ fn run_update_check(proxy: &EventLoopProxy<AppEvent>, auto_download: bool) {
         Err(err) => {
             let msg = format!("Invalid GitHub Releases response: {err}");
             log_line(&format!("ERROR JSON parse: {msg}"));
-            emit_status(
-                proxy,
-                "error",
-                EmitStatusPayload {
-                    error: Some(msg),
-                    ..Default::default()
-                },
-            );
+            if should_emit_error_to_ui(manual) {
+                emit_status(
+                    proxy,
+                    "error",
+                    EmitStatusPayload {
+                        error: Some(msg),
+                        ..Default::default()
+                    },
+                );
+            }
             return;
         }
     };
+
+    state.cached_latest_tag = Some(release.tag_name.trim().to_string());
+    if let Some(path) = state_path.as_deref() {
+        save_updater_state_to(path, &state);
+    }
 
     let latest = release.tag_name.trim().to_string();
     let notes = normalize_release_notes(release.body);
@@ -1334,6 +1463,7 @@ fn apply_zip_windows(
     use std::os::windows::process::CommandExt;
 
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    const DETACHED_PROCESS: u32 = 0x0000_0008;
     const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
 
     let stage_dir = zip_path
@@ -1359,7 +1489,7 @@ fn apply_zip_windows(
         .map_err(|err| format!("Failed to write update helper script: {err}"))?;
 
     let params = format!(
-        "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"{}\"",
+        "-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File \"{}\"",
         script_path.display()
     );
     log_line(&format!(
@@ -1378,7 +1508,7 @@ fn apply_zip_windows(
 
     let spawned = Command::new("powershell.exe")
         .raw_arg(&params)
-        .creation_flags(CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB)
+        .creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS | CREATE_BREAKAWAY_FROM_JOB)
         .spawn();
     match spawned {
         Ok(child) => {
@@ -1394,7 +1524,7 @@ fn apply_zip_windows(
             ));
             match Command::new("powershell.exe")
                 .raw_arg(&params)
-                .creation_flags(CREATE_NO_WINDOW)
+                .creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS)
                 .spawn()
             {
                 Ok(child) => {
@@ -1484,6 +1614,7 @@ try {
     $msiArgs = @('/i', ('"' + $MsiPath + '"'), '/passive', '/norestart', '/l*v', ('"' + $MsiLogPath + '"'))
     $proc = Start-Process -FilePath 'msiexec.exe' -ArgumentList $msiArgs -Wait -PassThru
     $exitCode = if ($null -ne $proc) { $proc.ExitCode } else { -1 }
+    $global:LASTEXITCODE = $exitCode
 
     if ($exitCode -eq 0) {
         Write-UpdaterLog "MSI installation succeeded (ExitCode=0)"
@@ -1492,19 +1623,18 @@ try {
     } else {
         Write-UpdaterLog "MSI installation failed or canceled (ExitCode=$exitCode)"
     }
-} catch {
-    Write-UpdaterLog "ERROR running msiexec.exe: $($_.Exception.Message)"
-} finally {
-    try {
+
+    if ($exitCode -eq 0 -or $exitCode -eq 3010) {
         if ($ExePath -and (Test-Path -LiteralPath $ExePath)) {
             Write-UpdaterLog "Relaunching unelevated via explorer.exe `"$ExePath`""
             Start-Process -FilePath 'explorer.exe' -ArgumentList ('"' + $ExePath + '"')
         } else {
             Write-UpdaterLog "WARN executable not found for relaunch: $ExePath"
         }
-    } catch {
-        Write-UpdaterLog "ERROR relaunching executable: $($_.Exception.Message)"
     }
+} catch {
+    Write-UpdaterLog "ERROR running msiexec.exe: $($_.Exception.Message)"
+} finally {
     if ($MyInvocation.MyCommand.Path) {
         Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue
     }
@@ -1544,7 +1674,7 @@ pub fn build_apply_msi_ps_params(
     let log_arg = quote_win_cmdline_arg("log_path", &log_path.to_string_lossy())?;
     let msi_log_arg = quote_win_cmdline_arg("msi_log_path", &msi_log_path.to_string_lossy())?;
     Ok(format!(
-        "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File {script_arg} -TargetPid {target_pid} -MsiPath {msi_arg} -ExePath {exe_arg} -LogPath {log_arg} -MsiLogPath {msi_log_arg}"
+        "-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File {script_arg} -TargetPid {target_pid} -MsiPath {msi_arg} -ExePath {exe_arg} -LogPath {log_arg} -MsiLogPath {msi_log_arg}"
     ))
 }
 
@@ -1557,6 +1687,7 @@ fn launch_windows_installer_msi(path: &Path) -> Result<bool, String> {
     use std::os::windows::process::CommandExt;
 
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    const DETACHED_PROCESS: u32 = 0x0000_0008;
     const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
 
     let abs_path = match normalize_windows_absolute_path(path) {
@@ -1586,9 +1717,9 @@ fn launch_windows_installer_msi(path: &Path) -> Result<bool, String> {
     }
 
     let script_path = normalize_windows_absolute_path(&script_dir.join(APPLY_MSI_SCRIPT_NAME_WIN))?;
-    let msi_log_path = normalize_windows_absolute_path(&script_dir.join(MSI_LOG_FILE))?;
-    let raw_log_path = updater_log_path().unwrap_or_else(|| script_dir.join(UPDATER_LOG_FILE));
-    let log_path = normalize_windows_absolute_path(&raw_log_path)?;
+    let temp_dir = std::env::temp_dir();
+    let msi_log_path = normalize_windows_absolute_path(&temp_dir.join(MSI_LOG_FILE))?;
+    let log_path = normalize_windows_absolute_path(&temp_dir.join(UPDATE_WRAPPER_LOG_FILE))?;
 
     let script_bytes = encode_utf8_with_bom(&build_apply_msi_update_ps1());
     if let Err(err) = fs::write(&script_path, script_bytes) {
@@ -1628,7 +1759,7 @@ fn launch_windows_installer_msi(path: &Path) -> Result<bool, String> {
     } else {
         match Command::new("powershell.exe")
             .raw_arg(&params)
-            .creation_flags(CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB)
+            .creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS | CREATE_BREAKAWAY_FROM_JOB)
             .spawn()
         {
             Ok(child) => {
@@ -1644,7 +1775,7 @@ fn launch_windows_installer_msi(path: &Path) -> Result<bool, String> {
                 ));
                 Command::new("powershell.exe")
                     .raw_arg(&params)
-                    .creation_flags(CREATE_NO_WINDOW)
+                    .creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS)
                     .spawn()
                     .map(|child| {
                         log_line(&format!(
@@ -1989,10 +2120,20 @@ bad_line_ignored
         )
         .unwrap();
 
-        assert!(params.contains("-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "));
+        assert!(params.contains(
+            "-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "
+        ));
         assert!(params.contains(r#""C:\Users\O'Brien\My Downloads\navito.msi""#));
         assert!(params.contains(r#""C:\Program Files\NavIto\navito.exe""#));
         assert!(params.contains("-TargetPid 9876"));
+        assert!(!should_elevate_msi_install(
+            Path::new(r"C:\Users\O'Brien\AppData\Local\NavIto\navito.exe"),
+            true
+        ));
+        assert!(should_elevate_msi_install(
+            Path::new(r"C:\Program Files\NavIto\navito.exe"),
+            true
+        ));
 
         let with_quote = build_apply_msi_ps_params(
             Path::new(r"C:\Users\alice\apply_msi_update.ps1"),
@@ -2023,5 +2164,35 @@ bad_line_ignored
             Path::new(r"C:\Users\alice\msi_last.log"),
         );
         assert!(with_trailing_backslash.is_err());
+    }
+
+    #[test]
+    fn silences_auto_check_errors_and_enforces_cooldown_with_state() {
+        assert!(!should_emit_error_to_ui(false));
+        assert!(should_emit_error_to_ui(true));
+        assert!(!is_auto_check_on_cooldown(0, 10_000, AUTO_CHECK_COOLDOWN_SECS));
+        assert!(is_auto_check_on_cooldown(
+            10_000,
+            10_000 + AUTO_CHECK_COOLDOWN_SECS - 1,
+            AUTO_CHECK_COOLDOWN_SECS
+        ));
+        assert!(!is_auto_check_on_cooldown(
+            10_000,
+            10_000 + AUTO_CHECK_COOLDOWN_SECS,
+            AUTO_CHECK_COOLDOWN_SECS
+        ));
+        assert!(USER_AGENT.starts_with("NavIto/"));
+
+        let temp_path = std::env::temp_dir()
+            .join(format!("navito-updater-state-test-{}.json", std::process::id()));
+        let state = UpdaterState {
+            last_checked_at: 1_700_000_000,
+            etag: Some("W/\"abc123\"".to_string()),
+            cached_latest_tag: Some("v0.2.7".to_string()),
+        };
+        save_updater_state_to(&temp_path, &state);
+        let loaded = load_updater_state_from(&temp_path);
+        let _ = fs::remove_file(&temp_path);
+        assert_eq!(loaded, state);
     }
 }

@@ -38,6 +38,14 @@ pub const SHORTCUTS_JS: &str = r#"
       post({ type: "ToggleDevTools" });
       return;
     }
+    if (e.altKey && !e.ctrlKey && !e.shiftKey && !e.metaKey && lower === "n") {
+      post({ type: "Shortcut", action: "toggle_sticky_notes" });
+      return;
+    }
+    if (e.altKey && !e.ctrlKey && !e.shiftKey && !e.metaKey && lower === "s") {
+      post({ type: "Shortcut", action: "toggle_site_control" });
+      return;
+    }
     if (!mod) return;
     if (e.altKey && key === "ArrowLeft") {
       post({ type: "Back" });
@@ -112,6 +120,8 @@ pub enum ShortcutAction {
     OpenResourceMonitor,
     CopyCleanUrl,
     CaptureScreenshot,
+    ToggleStickyNotes,
+    ToggleSiteControl,
 }
 
 #[cfg(test)]
@@ -163,6 +173,12 @@ pub fn map_win32_accelerator(
     }
     if vk == 0x1B && shift {
         return Some(ShortcutAction::OpenResourceMonitor);
+    }
+    if alt && !ctrl && !shift && vk == 0x4E {
+        return Some(ShortcutAction::ToggleStickyNotes);
+    }
+    if alt && !ctrl && !shift && vk == 0x53 {
+        return Some(ShortcutAction::ToggleSiteControl);
     }
     if !ctrl {
         return None;
@@ -366,6 +382,23 @@ mod tests {
             Some(ShortcutAction::CaptureScreenshot)
         );
         assert_eq!(map_win32_accelerator(0x53, true, false, false), None);
+        assert_eq!(
+            map_win32_accelerator(0x4E, false, false, true),
+            Some(ShortcutAction::ToggleStickyNotes)
+        );
+        assert_eq!(map_win32_accelerator(0x4E, true, false, true), None);
+        assert_eq!(map_win32_accelerator(0x4E, false, true, true), None);
+        assert_eq!(map_win32_accelerator(0x4E, false, false, false), None);
+        assert_eq!(
+            map_win32_accelerator(0x53, false, false, true),
+            Some(ShortcutAction::ToggleSiteControl)
+        );
+        assert_eq!(map_win32_accelerator(0x53, true, false, true), None);
+        assert_eq!(map_win32_accelerator(0x53, false, true, true), None);
+        assert_eq!(
+            map_win32_accelerator(0x53, true, true, false),
+            Some(ShortcutAction::CaptureScreenshot)
+        );
         assert_eq!(map_win32_accelerator(0x1B, false, false, false), None);
         assert_eq!(
             map_win32_accelerator(0x1B, false, true, false),

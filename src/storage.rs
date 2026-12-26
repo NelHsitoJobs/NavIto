@@ -10,10 +10,17 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 use crate::ipc::{
-    AddonKind, BackdropMode, BrowserSettings, ClearRange, HistoryEntry, InstalledAddon,
-    LinkedAccount, PasswordSummary, PermissionDecision, PermissionKind, SearchResult, SearchSource,
-    Shortcut, UiLayoutMode, UserProfileData, WorkspaceSnapshotSummary,
+    AddonKind, BackdropMode, BrowserSettings, ClearRange, HistoryEntry, HistoryFtsHit,
+    InstalledAddon, LinkedAccount, PasswordSummary, PermissionDecision, PermissionKind,
+    SearchResult, SearchSource, Shortcut, SiteScriptlets, UiLayoutMode, UserProfileData,
+    WorkspaceSnapshotSummary,
 };
+
+pub const MAX_HISTORY_BODY_BYTES: usize = 16 * 1024;
+pub const MAX_DOMAIN_NOTE_BYTES: usize = 64 * 1024;
+pub const MAX_SCRIPTLET_CSS_BYTES: usize = 16 * 1024;
+pub const FTS_MARK_START: char = '\u{E000}';
+pub const FTS_MARK_END: char = '\u{E001}';
 
 const SCHEMA_SQL: &str = "
 CREATE TABLE IF NOT EXISTS history (
@@ -198,6 +205,30 @@ CREATE TABLE IF NOT EXISTS linked_accounts (
     is_primary INTEGER NOT NULL DEFAULT 0,
     sort_order INTEGER NOT NULL DEFAULT 0
 );
+
+CREATE VIRTUAL TABLE IF NOT EXISTS history_content_fts USING fts5(
+    url UNINDEXED,
+    domain,
+    title,
+    body,
+    visited_at UNINDEXED,
+    tokenize='unicode61 remove_diacritics 2'
+);
+
+CREATE TABLE IF NOT EXISTS domain_notes (
+    domain TEXT PRIMARY KEY,
+    content TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS site_scriptlets (
+    domain TEXT PRIMARY KEY,
+    hide_shorts INTEGER NOT NULL DEFAULT 0,
+    force_dark INTEGER NOT NULL DEFAULT 0,
+    clean_mode INTEGER NOT NULL DEFAULT 0,
+    custom_css TEXT NOT NULL DEFAULT '',
+    updated_at INTEGER NOT NULL
+);
 ";
 
 const DEFAULT_SHORTCUTS: [(&str, &str, &str, &str, i64); 4] = [
@@ -223,6 +254,7 @@ pub type EncryptedPasswordRow = (i64, String, String, Vec<u8>, Vec<u8>, i64);
 
 pub struct Storage {
     conn: Connection,
+    db_path: Option<PathBuf>,
 }
 
 impl Storage {
@@ -242,16 +274,26 @@ impl Storage {
 
     pub fn open_at(path: &Path) -> rusqlite::Result<Self> {
         let conn = Connection::open(path)?;
-        let storage = Self { conn };
+        let storage = Self {
+            conn,
+            db_path: Some(path.to_path_buf()),
+        };
         storage.init()?;
         Ok(storage)
     }
 
     pub fn open_in_memory() -> rusqlite::Result<Self> {
         let conn = Connection::open_in_memory()?;
-        let storage = Self { conn };
+        let storage = Self {
+            conn,
+            db_path: None,
+        };
         storage.init()?;
         Ok(storage)
+    }
+
+    pub fn db_path(&self) -> Option<&Path> {
+        self.db_path.as_deref()
     }
 
     fn init(&self) -> rusqlite::Result<()> {
@@ -969,6 +1011,58 @@ impl Storage {
         Ok(Some((urls, active_index, layout_json)))
     }
 
+    pub fn save_last_closed_session(&self, urls: &[String]) -> rusqlite::Result<()> {
+        let filtered: Vec<&str> = urls
+            .iter()
+            .map(|u| u.trim())
+            .filter(|u| {
+                let lower = u.to_ascii_lowercase();
+                lower.starts_with("http://") || lower.starts_with("https://")
+            })
+            .collect();
+        if filtered.is_empty() {
+            self.conn.execute(
+                "DELETE FROM session_state WHERE key = 'last_closed_session'",
+                [],
+            )?;
+            return Ok(());
+        }
+        let json = serde_json::to_string(&filtered).unwrap_or_else(|_| "[]".to_string());
+        self.conn.execute(
+            "INSERT INTO session_state (key, value) VALUES ('last_closed_session', ?1)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![json],
+        )?;
+        Ok(())
+    }
+
+    pub fn take_last_closed_session(&self) -> rusqlite::Result<Vec<String>> {
+        let raw: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT value FROM session_state WHERE key = 'last_closed_session'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?;
+        self.conn.execute(
+            "DELETE FROM session_state WHERE key = 'last_closed_session'",
+            [],
+        )?;
+        let Some(json) = raw else {
+            return Ok(Vec::new());
+        };
+        let urls: Vec<String> = serde_json::from_str(&json).unwrap_or_default();
+        Ok(urls
+            .into_iter()
+            .map(|u| u.trim().to_string())
+            .filter(|u| {
+                let lower = u.to_ascii_lowercase();
+                lower.starts_with("http://") || lower.starts_with("https://")
+            })
+            .collect())
+    }
+
     // --- Permisos por origen ---
 
     pub fn load_all_permissions(
@@ -1153,8 +1247,22 @@ impl Storage {
     }
 
     pub fn delete_history_item(&self, id: i64) -> rusqlite::Result<()> {
+        let url: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT url FROM history WHERE id = ?1",
+                params![id],
+                |row| row.get(0),
+            )
+            .optional()?;
         self.conn
             .execute("DELETE FROM history WHERE id = ?1", params![id])?;
+        if let Some(url) = url {
+            self.conn.execute(
+                "DELETE FROM history_content_fts WHERE url = ?1",
+                params![url],
+            )?;
+        }
         Ok(())
     }
 
@@ -1170,11 +1278,234 @@ impl Storage {
             Some(since) => {
                 self.conn
                     .execute("DELETE FROM history WHERE last_visit >= ?1", params![since])?;
+                self.conn.execute(
+                    "DELETE FROM history_content_fts WHERE CAST(visited_at AS INTEGER) >= ?1",
+                    params![since],
+                )?;
             }
             None => {
                 self.conn.execute("DELETE FROM history", [])?;
+                self.conn.execute("DELETE FROM history_content_fts", [])?;
             }
         }
+        Ok(())
+    }
+
+    // --- Historial full-text privado (FTS5), Sticky Notes y Visual Scriptlets ---
+
+    pub fn upsert_history_content(
+        &mut self,
+        url: &str,
+        domain: &str,
+        title: &str,
+        body: &str,
+    ) -> rusqlite::Result<bool> {
+        if !is_indexable_history_url(url) {
+            return Ok(false);
+        }
+        let normalized_url = url.trim();
+        let normalized_domain = {
+            let d = normalize_site_domain(domain);
+            if d.is_empty() {
+                normalize_site_domain(normalized_url)
+            } else {
+                d
+            }
+        };
+        let collapsed_body = collapse_whitespace_and_truncate(body, MAX_HISTORY_BODY_BYTES);
+        if collapsed_body.is_empty() {
+            return Ok(false);
+        }
+        let clean_title = collapse_whitespace_and_truncate(title, 512);
+        let now = unix_timestamp().to_string();
+
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "DELETE FROM history_content_fts WHERE url = ?1",
+            params![normalized_url],
+        )?;
+        tx.execute(
+            "INSERT INTO history_content_fts(url, domain, title, body, visited_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                normalized_url,
+                normalized_domain,
+                clean_title,
+                collapsed_body,
+                now
+            ],
+        )?;
+        tx.commit()?;
+        Ok(true)
+    }
+
+    pub fn search_history_content_fts(
+        &self,
+        query: &str,
+        limit: usize,
+    ) -> rusqlite::Result<Vec<HistoryFtsHit>> {
+        let fts_query = sanitize_fts_query(query);
+        if fts_query.is_empty() {
+            return Ok(Vec::new());
+        }
+        let clamped_limit = limit.clamp(1, 50) as i64;
+        let mark_start = FTS_MARK_START.to_string();
+        let mark_end = FTS_MARK_END.to_string();
+        let mut stmt = self.conn.prepare(
+            "SELECT url, domain, title,
+                    snippet(history_content_fts, 3, ?1, ?2, '…', 18),
+                    CAST(visited_at AS INTEGER)
+             FROM history_content_fts
+             WHERE history_content_fts MATCH ?3
+             ORDER BY bm25(history_content_fts, 0.0, 1.5, 2.5, 1.0, 0.0)
+             LIMIT ?4",
+        )?;
+        let rows = stmt.query_map(
+            params![mark_start, mark_end, fts_query, clamped_limit],
+            |row| {
+                Ok(HistoryFtsHit {
+                    url: row.get(0)?,
+                    domain: row.get(1)?,
+                    title: row.get(2)?,
+                    snippet: row.get(3)?,
+                    visited_at: row.get(4)?,
+                })
+            },
+        )?;
+        rows.collect()
+    }
+
+    pub fn get_domain_note(&self, domain: &str) -> rusqlite::Result<String> {
+        let key = normalize_site_domain(domain);
+        if key.is_empty() {
+            return Ok(String::new());
+        }
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT content FROM domain_notes WHERE domain = ?1",
+                params![key],
+                |row| row.get(0),
+            )
+            .optional()?
+            .unwrap_or_default())
+    }
+
+    pub fn save_domain_note(&mut self, domain: &str, content: &str) -> rusqlite::Result<bool> {
+        let key = normalize_site_domain(domain);
+        if key.is_empty() {
+            return Ok(false);
+        }
+        if content.len() > MAX_DOMAIN_NOTE_BYTES {
+            return Err(rusqlite::Error::InvalidParameterName(
+                "Domain note exceeds 64 KB limit".to_string(),
+            ));
+        }
+        if content.trim().is_empty() {
+            self.conn
+                .execute("DELETE FROM domain_notes WHERE domain = ?1", params![key])?;
+            return Ok(false);
+        }
+        let now = unix_timestamp();
+        self.conn.execute(
+            "INSERT INTO domain_notes (domain, content, updated_at)
+             VALUES (?1, ?2, ?3)
+             ON CONFLICT(domain) DO UPDATE SET
+               content = excluded.content,
+               updated_at = excluded.updated_at",
+            params![key, content, now],
+        )?;
+        Ok(true)
+    }
+
+    #[cfg(test)]
+    pub fn has_domain_note(&self, domain: &str) -> bool {
+        let key = normalize_site_domain(domain);
+        if key.is_empty() {
+            return false;
+        }
+        self.conn
+            .query_row(
+                "SELECT 1 FROM domain_notes WHERE domain = ?1 LIMIT 1",
+                params![key],
+                |_| Ok(()),
+            )
+            .optional()
+            .ok()
+            .flatten()
+            .is_some()
+    }
+
+    pub fn get_site_scriptlets(&self, domain: &str) -> SiteScriptlets {
+        let key = normalize_site_domain(domain);
+        if key.is_empty() {
+            return SiteScriptlets::default();
+        }
+        self.conn
+            .query_row(
+                "SELECT hide_shorts, force_dark, clean_mode, custom_css
+                 FROM site_scriptlets
+                 WHERE domain = ?1",
+                params![key],
+                |row| {
+                    Ok(SiteScriptlets {
+                        domain: key.clone(),
+                        hide_shorts: row.get::<_, i64>(0)? != 0,
+                        force_dark: row.get::<_, i64>(1)? != 0,
+                        clean_mode: row.get::<_, i64>(2)? != 0,
+                        custom_css: row.get(3)?,
+                    })
+                },
+            )
+            .optional()
+            .ok()
+            .flatten()
+            .unwrap_or(SiteScriptlets {
+                domain: key,
+                ..SiteScriptlets::default()
+            })
+    }
+
+    pub fn save_site_scriptlets(&mut self, config: &SiteScriptlets) -> rusqlite::Result<()> {
+        let key = normalize_site_domain(&config.domain);
+        if key.is_empty() {
+            return Ok(());
+        }
+        if config.custom_css.len() > MAX_SCRIPTLET_CSS_BYTES {
+            return Err(rusqlite::Error::InvalidParameterName(
+                "Custom CSS exceeds 16 KB limit".to_string(),
+            ));
+        }
+        let all_off = !config.hide_shorts
+            && !config.force_dark
+            && !config.clean_mode
+            && config.custom_css.trim().is_empty();
+        if all_off {
+            self.conn.execute(
+                "DELETE FROM site_scriptlets WHERE domain = ?1",
+                params![key],
+            )?;
+            return Ok(());
+        }
+        let now = unix_timestamp();
+        self.conn.execute(
+            "INSERT INTO site_scriptlets (domain, hide_shorts, force_dark, clean_mode, custom_css, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(domain) DO UPDATE SET
+               hide_shorts = excluded.hide_shorts,
+               force_dark = excluded.force_dark,
+               clean_mode = excluded.clean_mode,
+               custom_css = excluded.custom_css,
+               updated_at = excluded.updated_at",
+            params![
+                key,
+                i64::from(config.hide_shorts),
+                i64::from(config.force_dark),
+                i64::from(config.clean_mode),
+                config.custom_css,
+                now
+            ],
+        )?;
         Ok(())
     }
 
@@ -1827,6 +2158,86 @@ fn unix_timestamp() -> i64 {
         .unwrap_or(0)
 }
 
+pub fn normalize_site_domain(raw: &str) -> String {
+    let mut value = raw.trim().to_ascii_lowercase();
+    if value.is_empty() {
+        return String::new();
+    }
+    if let Some((_, after_scheme)) = value.split_once("://") {
+        value = after_scheme.to_string();
+    }
+    let authority = value.split(['/', '?', '#']).next().unwrap_or("");
+    let host_port = authority.rsplit('@').next().unwrap_or("");
+    let host = if host_port.starts_with('[') {
+        host_port
+            .split(']')
+            .next()
+            .unwrap_or("")
+            .trim_start_matches('[')
+    } else {
+        host_port.split(':').next().unwrap_or("")
+    };
+    host.trim()
+        .strip_prefix("www.")
+        .unwrap_or(host.trim())
+        .trim_end_matches('.')
+        .to_string()
+}
+
+pub fn is_indexable_history_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    let rest = if let Some(after) = lower.strip_prefix("https://") {
+        after
+    } else if let Some(after) = lower.strip_prefix("http://") {
+        after
+    } else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host = authority
+        .rsplit('@')
+        .next()
+        .unwrap_or("")
+        .split(':')
+        .next()
+        .unwrap_or("");
+    if host.is_empty() {
+        return false;
+    }
+    const SENSITIVE_MARKERS: [&str; 8] = [
+        "login", "signin", "auth", "checkout", "bank", "oauth", "password", "token",
+    ];
+    !SENSITIVE_MARKERS.iter().any(|marker| lower.contains(marker))
+}
+
+fn collapse_whitespace_and_truncate(raw: &str, max_bytes: usize) -> String {
+    let mut out = String::with_capacity(raw.len().min(max_bytes));
+    let mut last_was_ws = true;
+    for ch in raw.chars() {
+        if ch.is_whitespace() {
+            if !last_was_ws {
+                if out.len() + 1 > max_bytes {
+                    break;
+                }
+                out.push(' ');
+                last_was_ws = true;
+            }
+        } else {
+            let need = ch.len_utf8();
+            if out.len() + need > max_bytes {
+                break;
+            }
+            out.push(ch);
+            last_was_ws = false;
+        }
+    }
+    while out.ends_with(' ') {
+        out.pop();
+    }
+    out
+}
+
 fn sanitize_fts_query(raw: &str) -> String {
     raw.split_whitespace()
         .filter_map(|token| {
@@ -1859,7 +2270,10 @@ mod tests {
         )
         .unwrap();
 
-        let storage = Storage { conn };
+        let storage = Storage {
+            conn,
+            db_path: None,
+        };
         storage.init().unwrap();
         storage.migrate_settings_schema();
 
@@ -2199,5 +2613,213 @@ mod tests {
         let proton = accounts.iter().find(|a| a.provider == "proton").unwrap();
         assert!(!proton.is_primary);
         assert_ne!(proton.id, "local-1");
+    }
+
+    #[test]
+    fn indexes_searches_and_purges_history_content_fts() {
+        let mut storage = Storage::open_in_memory().unwrap();
+        storage
+            .record_visit("https://docs.example.com/guide", "Guide Title")
+            .unwrap();
+        let inserted = storage
+            .upsert_history_content(
+                "https://docs.example.com/guide",
+                "www.docs.example.com",
+                "Guide Title",
+                "Learn   how   supercalifragilistic   memory   safety   works   in   Rust.",
+            )
+            .unwrap();
+        assert!(inserted);
+
+        // Search by word present only in body
+        let hits = storage
+            .search_history_content_fts("supercalifragilistic", 10)
+            .unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].url, "https://docs.example.com/guide");
+        assert_eq!(hits[0].domain, "docs.example.com");
+        assert!(hits[0].snippet.contains(FTS_MARK_START));
+        assert!(hits[0].snippet.contains(FTS_MARK_END));
+
+        // Special FTS5 operators must not error
+        let special = storage
+            .search_history_content_fts("\"supercal*\" -bar: (safety)", 10)
+            .unwrap();
+        assert!(special.is_empty());
+        let special_match = storage
+            .search_history_content_fts("\"supercal*\" (safety):", 10)
+            .unwrap();
+        assert_eq!(special_match.len(), 1);
+        assert!(
+            storage
+                .search_history_content_fts("\"\" * - :", 10)
+                .unwrap()
+                .is_empty()
+        );
+
+        // Delete by history item id also purges FTS5 row
+        let id = storage.get_history(None, 10).unwrap()[0].id;
+        storage.delete_history_item(id).unwrap();
+        assert!(
+            storage
+                .search_history_content_fts("supercalifragilistic", 10)
+                .unwrap()
+                .is_empty()
+        );
+
+        // Full purge via clear_history(AllTime)
+        storage
+            .upsert_history_content(
+                "https://example.org/post",
+                "example.org",
+                "Post",
+                "Unique ephemeraltoken phrase inside article body.",
+            )
+            .unwrap();
+        assert_eq!(
+            storage
+                .search_history_content_fts("ephemeraltoken", 10)
+                .unwrap()
+                .len(),
+            1
+        );
+        storage.clear_history(ClearRange::AllTime).unwrap();
+        assert!(
+            storage
+                .search_history_content_fts("ephemeraltoken", 10)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn filters_sensitive_and_non_http_urls_from_fts() {
+        assert!(is_indexable_history_url("https://rust-lang.org/learn"));
+        assert!(is_indexable_history_url("http://example.com/article"));
+        assert!(!is_indexable_history_url("app://settings"));
+        assert!(!is_indexable_history_url("about:blank"));
+        assert!(!is_indexable_history_url("file:///C:/secret.txt"));
+        assert!(!is_indexable_history_url("javascript:alert(1)"));
+        assert!(!is_indexable_history_url("data:text/html,hi"));
+        assert!(!is_indexable_history_url("https://example.com/login"));
+        assert!(!is_indexable_history_url("https://accounts.example.com/oauth?code=1"));
+        assert!(!is_indexable_history_url("https://mybank.example.com/home"));
+        assert!(!is_indexable_history_url("https://shop.example.com/checkout"));
+        assert!(!is_indexable_history_url("https://example.com/?token=abc"));
+
+        let mut storage = Storage::open_in_memory().unwrap();
+        assert!(
+            !storage
+                .upsert_history_content(
+                    "https://example.com/login",
+                    "example.com",
+                    "Sign In",
+                    "secretpassword"
+                )
+                .unwrap()
+        );
+        assert!(
+            !storage
+                .upsert_history_content("app://settings", "settings", "Settings", "vault")
+                .unwrap()
+        );
+    }
+
+    #[test]
+    fn domain_notes_and_site_scriptlets_crud_and_delete_when_empty() {
+        let mut storage = Storage::open_in_memory().unwrap();
+
+        assert!(!storage.has_domain_note("www.github.com"));
+        assert!(
+            storage
+                .save_domain_note("WWW.GitHub.com", "Review PR #12")
+                .unwrap()
+        );
+        assert!(storage.has_domain_note("github.com"));
+        assert_eq!(storage.get_domain_note("github.com").unwrap(), "Review PR #12");
+
+        // Clearing removes the row
+        assert!(!storage.save_domain_note("github.com", "   \n ").unwrap());
+        assert!(!storage.has_domain_note("github.com"));
+        assert_eq!(storage.get_domain_note("github.com").unwrap(), "");
+
+        // Size limit check
+        let huge_note = "x".repeat(MAX_DOMAIN_NOTE_BYTES + 1);
+        assert!(storage.save_domain_note("github.com", &huge_note).is_err());
+
+        // Site scriptlets CRUD
+        let default_cfg = storage.get_site_scriptlets("www.youtube.com");
+        assert_eq!(default_cfg.domain, "youtube.com");
+        assert!(!default_cfg.hide_shorts);
+
+        let active_cfg = SiteScriptlets {
+            domain: "WWW.YouTube.com".to_string(),
+            hide_shorts: true,
+            force_dark: false,
+            clean_mode: true,
+            custom_css: "body { background: #000; }".to_string(),
+        };
+        storage.save_site_scriptlets(&active_cfg).unwrap();
+        let loaded = storage.get_site_scriptlets("youtube.com");
+        assert!(loaded.hide_shorts);
+        assert!(!loaded.force_dark);
+        assert!(loaded.clean_mode);
+        assert_eq!(loaded.custom_css, "body { background: #000; }");
+
+        // Clearing all flags + css deletes row
+        storage
+            .save_site_scriptlets(&SiteScriptlets {
+                domain: "youtube.com".to_string(),
+                hide_shorts: false,
+                force_dark: false,
+                clean_mode: false,
+                custom_css: "   ".to_string(),
+            })
+            .unwrap();
+        let after = storage.get_site_scriptlets("youtube.com");
+        assert!(!after.hide_shorts && !after.clean_mode && after.custom_css.is_empty());
+
+        let huge_css = "a".repeat(MAX_SCRIPTLET_CSS_BYTES + 1);
+        assert!(
+            storage
+                .save_site_scriptlets(&SiteScriptlets {
+                    domain: "youtube.com".to_string(),
+                    hide_shorts: false,
+                    force_dark: false,
+                    clean_mode: false,
+                    custom_css: huge_css,
+                })
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn saves_filters_and_consumes_last_closed_session_once() {
+        let storage = Storage::open_in_memory().unwrap();
+        assert!(storage.take_last_closed_session().unwrap().is_empty());
+
+        let mixed = vec![
+            "app://newtab".to_string(),
+            "https://example.com/a".to_string(),
+            "javascript:alert(1)".to_string(),
+            "http://docs.rs/".to_string(),
+            "file:///C:/secret.txt".to_string(),
+        ];
+        storage.save_last_closed_session(&mixed).unwrap();
+
+        let restored = storage.take_last_closed_session().unwrap();
+        assert_eq!(
+            restored,
+            vec!["https://example.com/a".to_string(), "http://docs.rs/".to_string()]
+        );
+        assert!(storage.take_last_closed_session().unwrap().is_empty());
+
+        storage
+            .save_last_closed_session(&["https://keep.example".to_string()])
+            .unwrap();
+        storage
+            .save_last_closed_session(&["app://settings".to_string()])
+            .unwrap();
+        assert!(storage.take_last_closed_session().unwrap().is_empty());
     }
 }

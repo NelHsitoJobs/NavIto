@@ -565,6 +565,25 @@
             <input id="adblock-enabled" type="checkbox" checked />
             <span class="switch-track"><span class="switch-thumb"></span></span>
           </label>
+
+          <div class="adblock-meta-row">
+            <div class="switch-info">
+              <span class="row-label" data-i18n="set.adblock_mode_label">Blocking level</span>
+              <span class="row-hint" data-i18n="set.adblock_mode_hint">Standard protects first-party functionality; Aggressive blocks extra first-party rules</span>
+            </div>
+            <select id="adblock-mode" class="compact-select">
+              <option value="standard" data-i18n="set.adblock_mode_standard">Standard</option>
+              <option value="aggressive" data-i18n="set.adblock_mode_aggressive">Aggressive</option>
+            </select>
+          </div>
+
+          <div class="adblock-meta-row">
+            <div class="switch-info">
+              <span class="row-label" data-i18n="set.adblock_lists_label">Filter lists (auto-refresh every 7 days)</span>
+              <span id="adblock-last-updated" class="row-hint" data-i18n="set.adblock_lists_never">Last updated: Never</span>
+            </div>
+            <button id="btn-adblock-update-lists" class="btn secondary small" type="button" data-i18n="set.adblock_update_btn">Update filter lists now</button>
+          </div>
         </div>
 
         <div class="card">
@@ -674,6 +693,17 @@
 
           <div class="card-divider"></div>
 
+          <label class="switch-row">
+            <div class="switch-info">
+              <span class="row-label" data-i18n="set.fts_toggle_label">Index page content locally (FTS5)</span>
+              <span class="row-hint" data-i18n="set.fts_toggle_hint">Stores up to 16 KB of clean text locally in SQLite. Skips internal pages, incognito, and login/auth/bank/checkout URLs.</span>
+            </div>
+            <input id="index-page-content-fts" type="checkbox" checked />
+            <span class="switch-track"><span class="switch-thumb"></span></span>
+          </label>
+
+          <div class="card-divider"></div>
+
           <div class="card-head">
             <div class="card-block">
               <h2 data-i18n="set.import_title">Google Chrome Bookmarks</h2>
@@ -708,6 +738,10 @@
             </div>
           </div>
           <div class="card-divider"></div>
+          <div id="history-fts-section" class="history-fts-section hidden">
+            <div class="group-title" data-i18n="set.fts_section_title">Matches in visited content</div>
+            <ul id="history-fts-list" class="history-list"></ul>
+          </div>
           <div id="history-groups" class="history-groups"></div>
         </div>
       </section>

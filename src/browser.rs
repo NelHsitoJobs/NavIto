@@ -39,11 +39,12 @@ use crate::ipc::{
 use crate::mcp::{self, McpCommand, McpReply, McpServer};
 use crate::passwords::{self, PasswordVault};
 use crate::permissions::PermissionManager;
+use crate::scriptlets;
 use crate::search::SearchEngine;
 use crate::security;
 use crate::settings::{PhysRect, SettingsManager};
 use crate::shortcuts;
-use crate::storage::Storage;
+use crate::storage::{self, Storage};
 use crate::tabs::{SplitDir, Tab, TabManager};
 use crate::updater;
 
@@ -293,6 +294,43 @@ enum PendingVaultAction {
     DisableOsAuth,
 }
 
+struct FtsIndexJob {
+    url: String,
+    domain: String,
+    title: String,
+    body: String,
+}
+
+fn spawn_fts_worker(db_path: Option<PathBuf>) -> Option<std::sync::mpsc::SyncSender<FtsIndexJob>> {
+    let path = db_path?;
+    let (tx, rx) = std::sync::mpsc::sync_channel::<FtsIndexJob>(64);
+    let spawned = std::thread::Builder::new()
+        .name("navito-fts-worker".to_string())
+        .spawn(move || {
+            let mut storage = match Storage::open_at(&path) {
+                Ok(s) => s,
+                Err(err) => {
+                    eprintln!("[fts] Worker failed to open SQLite DB: {err}");
+                    return;
+                }
+            };
+            while let Ok(job) = rx.recv() {
+                if let Err(err) =
+                    storage.upsert_history_content(&job.url, &job.domain, &job.title, &job.body)
+                {
+                    eprintln!("[fts] Failed to index page content: {err}");
+                }
+            }
+        });
+    match spawned {
+        Ok(_) => Some(tx),
+        Err(err) => {
+            eprintln!("[fts] Failed to spawn FTS5 worker thread: {err}");
+            None
+        }
+    }
+}
+
 pub struct BrowserApp {
     window: Window,
     detached_windows: HashMap<WindowId, DetachedWindow>,
@@ -303,6 +341,7 @@ pub struct BrowserApp {
     tile_overlay: WebView,
     panel_mode: PanelMode,
     is_fullscreen: bool,
+    was_maximized_before_fullscreen: bool,
     is_always_on_top: bool,
     main_window_hidden: bool,
     dragging_for_dock: bool,
@@ -358,6 +397,7 @@ pub struct BrowserApp {
     vault_auth: auth::VaultAuthState,
     pending_vault_action: Option<(u64, PendingVaultAction)>,
     next_auth_request_id: u64,
+    fts_tx: Option<std::sync::mpsc::SyncSender<FtsIndexJob>>,
     reconcile_gen: Arc<AtomicU64>,
     proxy: EventLoopProxy<AppEvent>,
     #[cfg(target_os = "linux")]
@@ -512,6 +552,8 @@ impl BrowserApp {
         tabs.set_tile_gap(settings.get().tiling_gap_px as f64);
         tabs.set_dpi_scale(client_scale);
 
+        let fts_tx = spawn_fts_worker(storage.db_path().map(std::path::Path::to_path_buf));
+
         let mut app = Self {
             window,
             detached_windows: HashMap::new(),
@@ -522,6 +564,7 @@ impl BrowserApp {
             tile_overlay,
             panel_mode: PanelMode::Closed,
             is_fullscreen: false,
+            was_maximized_before_fullscreen: false,
             is_always_on_top: false,
             main_window_hidden: false,
             dragging_for_dock: false,
@@ -587,6 +630,7 @@ impl BrowserApp {
             vault_auth: auth::VaultAuthState::default(),
             pending_vault_action: None,
             next_auth_request_id: 1,
+            fts_tx,
             reconcile_gen: Arc::new(AtomicU64::new(0)),
             proxy,
             #[cfg(target_os = "linux")]
@@ -607,6 +651,9 @@ impl BrowserApp {
         app.broadcast_tabs();
         app.schedule_suspend_for_hidden_tabs();
         std::thread::spawn(updater::cleanup_stale_update_artifacts);
+        if adblock_engine::needs_list_refresh(&app.storage, adblock_engine::now_unix_secs()) {
+            app.shields.spawn_list_update(app.proxy.clone());
+        }
         if app.settings.get().auto_check_updates {
             updater::spawn_delayed_update_check(
                 app.proxy.clone(),
@@ -668,6 +715,7 @@ impl BrowserApp {
     pub fn handle_close_requested(&mut self, window_id: WindowId) -> bool {
         if window_id == self.window.id() {
             if self.detached_windows.is_empty() {
+                self.save_last_closed_session_from_open_tabs();
                 self.close_all_popups();
                 return true;
             }
@@ -1244,6 +1292,22 @@ impl BrowserApp {
         }
     }
 
+    fn save_last_closed_session_from_open_tabs(&self) {
+        let (urls, _, _) = self.tabs.session_snapshot();
+        let http_urls: Vec<String> = urls
+            .into_iter()
+            .filter(|u| {
+                let lower = u.trim().to_ascii_lowercase();
+                lower.starts_with("http://") || lower.starts_with("https://")
+            })
+            .collect();
+        if !http_urls.is_empty()
+            && let Err(err) = self.storage.save_last_closed_session(&http_urls)
+        {
+            eprintln!("[NavIto] Failed to save last closed session: {err}");
+        }
+    }
+
     fn init_startup_session(&mut self, prev_clean_exit: bool) -> wry::Result<()> {
         let should_auto_restore = self.settings.get().startup_mode == "restore";
         if should_auto_restore {
@@ -1375,6 +1439,7 @@ impl BrowserApp {
         }
         self.is_fullscreen = fullscreen;
         if fullscreen {
+            self.was_maximized_before_fullscreen = self.window.is_maximized();
             if self.resource_monitor_open {
                 self.resource_monitor_open = false;
                 self.send_ui_signal("CloseResourceMonitor");
@@ -1387,8 +1452,45 @@ impl BrowserApp {
             self.recalculate_bounds(self.window.inner_size());
         } else {
             self.window.set_fullscreen(None);
+            if std::mem::take(&mut self.was_maximized_before_fullscreen) {
+                self.window.set_maximized(true);
+            }
+            #[cfg(target_os = "windows")]
+            {
+                use tao::platform::windows::WindowExtWindows;
+                const SWP_NOSIZE: u32 = 0x0001;
+                const SWP_NOMOVE: u32 = 0x0002;
+                const SWP_NOZORDER: u32 = 0x0004;
+                const SWP_FRAMECHANGED: u32 = 0x0020;
+                unsafe extern "system" {
+                    fn SetWindowPos(
+                        hwnd: isize,
+                        hwnd_insert_after: isize,
+                        x: i32,
+                        y: i32,
+                        cx: i32,
+                        cy: i32,
+                        u_flags: u32,
+                    ) -> i32;
+                }
+                let hwnd = self.window.hwnd();
+                if hwnd != 0 {
+                    unsafe {
+                        let _ = SetWindowPos(
+                            hwnd,
+                            0,
+                            0,
+                            0,
+                            0,
+                            0,
+                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED,
+                        );
+                    }
+                }
+            }
             let _ = self.chrome_ui.set_visible(true);
             self.recalculate_bounds(self.window.inner_size());
+            self.reconcile_window_geometry(self.window.id());
             let _ = self.proxy.send_event(AppEvent::ScheduleRecalculateBounds {
                 window_id: self.window.id(),
             });
@@ -1541,6 +1643,260 @@ impl BrowserApp {
         };
         self.send_to_chrome(&event);
         self.send_to_panel(&event);
+    }
+
+    fn adblock_status_event(&self) -> HostEvent {
+        HostEvent::AdblockStatusUpdated {
+            enabled: self.shields.is_global_enabled(),
+            mode: self.shields.mode().as_str().to_string(),
+            updated_at: adblock_engine::last_updated_at(&self.storage),
+            rules_count: self.shields.rules_count(),
+        }
+    }
+
+    fn emit_detached_adblock_stats(&self, window_id: WindowId, tab_id: TabId, url: &str) {
+        let Some(detached) = self.detached_windows.get(&window_id) else {
+            return;
+        };
+        let domain = adblock_engine::extract_domain(url);
+        let global_enabled = self.shields.is_global_enabled();
+        let site_enabled = self.shields.is_site_enabled(&domain);
+        let blocked_count = self.shields.blocked_count(tab_id);
+        let event = HostEvent::AdblockStatsUpdated {
+            tab_id,
+            domain,
+            global_enabled,
+            site_enabled,
+            blocked_count,
+        };
+        send_event_to_webview(&detached.chrome_ui, &event);
+    }
+
+    fn sync_all_tabs_adblock_hooks(&self) {
+        for tab in self.tabs.all_tabs() {
+            if let Some(wv) = tab.webview.as_ref() {
+                adblock_engine::sync_youtube_script(wv, tab.id, &self.shields);
+            }
+        }
+        for detached in self.detached_windows.values() {
+            for tab in detached.tabs.all_tabs() {
+                if let Some(wv) = tab.webview.as_ref() {
+                    adblock_engine::sync_youtube_script(wv, tab.id, &self.shields);
+                }
+            }
+        }
+    }
+
+    fn broadcast_adblock_status(&self) {
+        let status = self.adblock_status_event();
+        self.send_to_chrome(&status);
+        self.send_to_settings(&status);
+        for detached in self.detached_windows.values() {
+            send_event_to_webview(&detached.chrome_ui, &status);
+        }
+    }
+
+    fn emit_domain_knowledge_state(&self, url: &str) {
+        let domain = storage::normalize_site_domain(url);
+        if domain.is_empty() || is_internal_url(url) {
+            self.send_to_chrome(&HostEvent::DomainNoteUpdated {
+                domain: String::new(),
+                content: String::new(),
+                has_note: false,
+            });
+            self.send_to_chrome(&HostEvent::SiteScriptletsUpdated {
+                config: crate::ipc::SiteScriptlets::default(),
+            });
+            return;
+        }
+        let content = self.storage.get_domain_note(&domain).unwrap_or_default();
+        let has_note = !content.trim().is_empty();
+        self.send_to_chrome(&HostEvent::DomainNoteUpdated {
+            domain: domain.clone(),
+            content,
+            has_note,
+        });
+        let config = self.storage.get_site_scriptlets(&domain);
+        self.send_to_chrome(&HostEvent::SiteScriptletsUpdated { config });
+    }
+
+    fn apply_site_scriptlets_to_webview(&self, wv: &WebView, url: &str) {
+        if is_internal_url(url) {
+            return;
+        }
+        let lower = url.trim().to_ascii_lowercase();
+        if !lower.starts_with("http://") && !lower.starts_with("https://") {
+            return;
+        }
+        let domain = storage::normalize_site_domain(url);
+        if domain.is_empty() {
+            return;
+        }
+        let cfg = self.storage.get_site_scriptlets(&domain);
+        if scriptlets::has_any_enabled(&cfg) {
+            let js = scriptlets::build_live_apply_script(&cfg);
+            let _ = wv.evaluate_script(&js);
+        }
+    }
+
+    fn apply_site_scriptlets_live_all_tabs(&self, config: &crate::ipc::SiteScriptlets) {
+        let target_domain = storage::normalize_site_domain(&config.domain);
+        if target_domain.is_empty() {
+            return;
+        }
+        let js = scriptlets::build_live_apply_script(config);
+        for tab in self.tabs.all_tabs() {
+            if storage::normalize_site_domain(&tab.url) == target_domain
+                && let Some(wv) = tab.webview.as_ref()
+            {
+                let _ = wv.evaluate_script(&js);
+            }
+        }
+        for detached in self.detached_windows.values() {
+            for tab in detached.tabs.all_tabs() {
+                if storage::normalize_site_domain(&tab.url) == target_domain
+                    && let Some(wv) = tab.webview.as_ref()
+                {
+                    let _ = wv.evaluate_script(&js);
+                }
+            }
+        }
+    }
+
+    fn send_to_detached_source(
+        &self,
+        window_id: WindowId,
+        source: WebViewSource,
+        event: &HostEvent,
+    ) {
+        let Some(detached) = self.detached_windows.get(&window_id) else {
+            return;
+        };
+        match source {
+            WebViewSource::ChromeUi | WebViewSource::AddonsPanel => {
+                send_event_to_webview(&detached.chrome_ui, event);
+            }
+            WebViewSource::Tab(tab_id) => {
+                if let Some(wv) = detached.tabs.get(tab_id).and_then(|t| t.webview.as_ref()) {
+                    send_event_to_webview(wv, event);
+                }
+            }
+        }
+    }
+
+    fn handle_domain_note_save(&mut self, domain: &str, content: &str) {
+        let normalized = storage::normalize_site_domain(domain);
+        if !security::is_valid_domain_key(&normalized) {
+            return;
+        }
+        if content.len() > storage::MAX_DOMAIN_NOTE_BYTES {
+            eprintln!("[notes] Rejected note for {normalized}: exceeds size limit");
+            return;
+        }
+        match self.storage.save_domain_note(&normalized, content) {
+            Ok(has_note) => {
+                let evt = HostEvent::DomainNoteUpdated {
+                    domain: normalized.clone(),
+                    content: if has_note {
+                        content.to_string()
+                    } else {
+                        String::new()
+                    },
+                    has_note,
+                };
+                if let Some(active) = self.tabs.active_tab()
+                    && storage::normalize_site_domain(&active.url) == normalized
+                {
+                    self.send_to_chrome(&evt);
+                }
+                for detached in self.detached_windows.values() {
+                    if let Some(active) = detached.tabs.active_tab()
+                        && storage::normalize_site_domain(&active.url) == normalized
+                    {
+                        send_event_to_webview(&detached.chrome_ui, &evt);
+                    }
+                }
+            }
+            Err(err) => {
+                eprintln!("[notes] Failed to save domain note for {normalized}: {err}");
+            }
+        }
+    }
+
+    fn handle_site_scriptlets_save(
+        &mut self,
+        mut config: crate::ipc::SiteScriptlets,
+    ) -> Option<HostEvent> {
+        let normalized = storage::normalize_site_domain(&config.domain);
+        if !security::is_valid_domain_key(&normalized) {
+            return None;
+        }
+        if config.custom_css.len() > storage::MAX_SCRIPTLET_CSS_BYTES {
+            eprintln!("[scriptlets] Rejected custom CSS for {normalized}: exceeds 16 KB limit");
+            return None;
+        }
+        config.domain = normalized;
+        config.custom_css = scriptlets::sanitize_custom_css(&config.custom_css);
+        if let Err(err) = self.storage.save_site_scriptlets(&config) {
+            eprintln!("[scriptlets] Failed to save scriptlets: {err}");
+            return None;
+        }
+        self.apply_site_scriptlets_live_all_tabs(&config);
+        let evt = HostEvent::SiteScriptletsUpdated {
+            config: config.clone(),
+        };
+        if let Some(active) = self.tabs.active_tab()
+            && storage::normalize_site_domain(&active.url) == config.domain
+        {
+            self.send_to_chrome(&evt);
+        }
+        for detached in self.detached_windows.values() {
+            if let Some(active) = detached.tabs.active_tab()
+                && storage::normalize_site_domain(&active.url) == config.domain
+            {
+                send_event_to_webview(&detached.chrome_ui, &evt);
+            }
+        }
+        Some(evt)
+    }
+
+    fn emit_detached_domain_knowledge_state(&self, window_id: WindowId, url: &str) {
+        let Some(detached) = self.detached_windows.get(&window_id) else {
+            return;
+        };
+        let domain = storage::normalize_site_domain(url);
+        if domain.is_empty() || is_internal_url(url) {
+            send_event_to_webview(
+                &detached.chrome_ui,
+                &HostEvent::DomainNoteUpdated {
+                    domain: String::new(),
+                    content: String::new(),
+                    has_note: false,
+                },
+            );
+            send_event_to_webview(
+                &detached.chrome_ui,
+                &HostEvent::SiteScriptletsUpdated {
+                    config: crate::ipc::SiteScriptlets::default(),
+                },
+            );
+            return;
+        }
+        let content = self.storage.get_domain_note(&domain).unwrap_or_default();
+        let has_note = !content.trim().is_empty();
+        send_event_to_webview(
+            &detached.chrome_ui,
+            &HostEvent::DomainNoteUpdated {
+                domain: domain.clone(),
+                content,
+                has_note,
+            },
+        );
+        let config = self.storage.get_site_scriptlets(&domain);
+        send_event_to_webview(
+            &detached.chrome_ui,
+            &HostEvent::SiteScriptletsUpdated { config },
+        );
     }
 
     fn current_content_area(&self) -> (f64, f64, f64, f64) {
@@ -2000,6 +2356,33 @@ impl BrowserApp {
                 }
                 FlowAction::Continue
             }
+            AppEvent::HistoryContentCaptured {
+                url,
+                domain,
+                title,
+                body,
+            } => {
+                if self.settings.get().index_page_content_fts
+                    && storage::is_indexable_history_url(&url)
+                {
+                    if let Some(tx) = self.fts_tx.as_ref() {
+                        if let Err(err) = tx.try_send(FtsIndexJob {
+                            url,
+                            domain,
+                            title,
+                            body,
+                        }) {
+                            eprintln!("[fts] Failed to enqueue page content job: {err}");
+                        }
+                    } else if let Err(err) = self
+                        .storage
+                        .upsert_history_content(&url, &domain, &title, &body)
+                    {
+                        eprintln!("[fts] Failed to index page content: {err}");
+                    }
+                }
+                FlowAction::Continue
+            }
             AppEvent::GoogleSyncCompleted { result, silent } => {
                 self.google_syncing = false;
                 match result {
@@ -2235,6 +2618,8 @@ impl BrowserApp {
                         send_event_to_webview(&detached.chrome_ui, &self.build_profile_state_event());
                     }
                     if let Some(active) = detached.tabs.active_tab() {
+                        let active_id = active.id;
+                        let active_url = active.url.clone();
                         send_event_to_webview(
                             &detached.chrome_ui,
                             &HostEvent::UrlChanged {
@@ -2244,6 +2629,7 @@ impl BrowserApp {
                                 is_transparent: active.is_transparent,
                             },
                         );
+                        self.emit_detached_adblock_stats(window_id, active_id, &active_url);
                     }
                 }
                 FlowAction::Continue
@@ -2255,6 +2641,9 @@ impl BrowserApp {
                 finished,
             } => {
                 let mut transparency_changed = false;
+                let mut scriptlet_to_apply: Option<(WindowId, TabId, String)> = None;
+                let mut capture_target: Option<(String, String, String)> = None;
+                let mut emit_knowledge_url: Option<String> = None;
                 if let Some(detached) = self.detached_windows.get_mut(&window_id) {
                     let prev_transparent = detached.tabs.get(tab_id).map(|t| t.is_transparent);
                     if let Some((normalized, title, is_transparent)) =
@@ -2265,8 +2654,21 @@ impl BrowserApp {
                         {
                             apply_tab_surface(wv, is_transparent);
                         }
+                        if !is_internal_url(&normalized) {
+                            if !finished {
+                                cancel_pending_fts_capture_for_tab(tab_id);
+                            }
+                            scriptlet_to_apply = Some((window_id, tab_id, normalized.clone()));
+                        }
                         if finished && !is_internal_url(&normalized) && !detached.is_incognito {
                             let _ = self.storage.record_visit(&normalized, &title);
+                            if storage::is_indexable_history_url(&normalized) {
+                                capture_target = Some((
+                                    normalized.clone(),
+                                    storage::normalize_site_domain(&normalized),
+                                    title.clone(),
+                                ));
+                            }
                         }
                         if finished
                             && is_unsafe_warning_url(&normalized)
@@ -2279,6 +2681,7 @@ impl BrowserApp {
                             );
                         }
                         if detached.tabs.active_id() == Some(tab_id) {
+                            emit_knowledge_url = Some(normalized.clone());
                             send_event_to_webview(
                                 &detached.chrome_ui,
                                 &HostEvent::UrlChanged {
@@ -2313,6 +2716,36 @@ impl BrowserApp {
                         }
                         self.broadcast_detached_tabs(window_id);
                     }
+                }
+                if let Some((wid, tid, norm_url)) = scriptlet_to_apply
+                    && let Some(wv) = self
+                        .detached_windows
+                        .get(&wid)
+                        .and_then(|d| d.tabs.get(tid))
+                        .and_then(|t| t.webview.as_ref())
+                {
+                    self.apply_site_scriptlets_to_webview(wv, &norm_url);
+                }
+                if let Some((cap_url, cap_domain, cap_title)) = capture_target
+                    && self.settings.get().index_page_content_fts
+                    && let Some(wv) = self
+                        .detached_windows
+                        .get(&window_id)
+                        .and_then(|d| d.tabs.get(tab_id))
+                        .and_then(|t| t.webview.as_ref())
+                {
+                    capture_history_content_webview(
+                        wv,
+                        tab_id,
+                        cap_url,
+                        cap_domain,
+                        cap_title,
+                        self.proxy.clone(),
+                    );
+                }
+                if let Some(url_for_state) = emit_knowledge_url {
+                    self.emit_detached_domain_knowledge_state(window_id, &url_for_state);
+                    self.emit_detached_adblock_stats(window_id, tab_id, &url_for_state);
                 }
                 if transparency_changed {
                     self.reconcile_window_geometry(window_id);
@@ -2498,6 +2931,7 @@ impl BrowserApp {
                         });
                     }
                     if !finished && !is_internal_url(&normalized) {
+                        cancel_pending_fts_capture_for_tab(tab_id);
                         self.shields.reset_tab_count(tab_id);
                         if adblock_engine::is_drm_streaming_url(&normalized)
                             && self.tile_drag_target.is_none()
@@ -2514,6 +2948,9 @@ impl BrowserApp {
                             && let Some(wv) = self.tabs.get(tab_id).and_then(|t| t.webview.as_ref())
                         {
                             let _ = wv.evaluate_script(&cosmetic_script);
+                        }
+                        if let Some(wv) = self.tabs.get(tab_id).and_then(|t| t.webview.as_ref()) {
+                            self.apply_site_scriptlets_to_webview(wv, &normalized);
                         }
                     }
                     if finished && !is_internal_url(&normalized) {
@@ -2542,6 +2979,19 @@ impl BrowserApp {
                         }
                         if let Some(wv) = self.tabs.get(tab_id).and_then(|t| t.webview.as_ref()) {
                             let _ = wv.evaluate_script(passwords::LOGIN_DETECTOR_SCRIPT);
+                            self.apply_site_scriptlets_to_webview(wv, &normalized);
+                            if self.settings.get().index_page_content_fts
+                                && storage::is_indexable_history_url(&normalized)
+                            {
+                                capture_history_content_webview(
+                                    wv,
+                                    tab_id,
+                                    normalized.clone(),
+                                    storage::normalize_site_domain(&normalized),
+                                    title.clone(),
+                                    self.proxy.clone(),
+                                );
+                            }
                         }
                         if is_settings_url(&normalized)
                             && let Some(wv) = self.tabs.get(tab_id).and_then(|t| t.webview.as_ref())
@@ -2589,6 +3039,7 @@ impl BrowserApp {
                         });
                         self.emit_adblock_stats(tab_id, &normalized);
                         self.emit_bookmarks();
+                        self.emit_domain_knowledge_state(&normalized);
                     }
                     let main_id = self.window.id();
                     if self.pending_omnibox_focus.get(&main_id) == Some(&tab_id) {
@@ -2643,6 +3094,7 @@ impl BrowserApp {
                         if url_changed {
                             self.emit_adblock_stats(tab_id, &normalized);
                             self.emit_bookmarks();
+                            self.emit_domain_knowledge_state(&normalized);
                         }
                     }
                     if url_changed {
@@ -2699,6 +3151,11 @@ impl BrowserApp {
                 if self.tabs.active_id() == Some(tab_id) {
                     self.send_to_chrome(&event);
                 }
+                for detached in self.detached_windows.values() {
+                    if detached.tabs.active_id() == Some(tab_id) {
+                        send_event_to_webview(&detached.chrome_ui, &event);
+                    }
+                }
                 self.send_to_panel(&event);
                 FlowAction::Continue
             }
@@ -2707,6 +3164,15 @@ impl BrowserApp {
                 rules_count,
                 error,
             } => {
+                if ok {
+                    let now = adblock_engine::now_unix_secs();
+                    if let Err(err) = self
+                        .storage
+                        .set_setting(adblock_engine::SETTING_ADBLOCK_UPDATED_AT, &now.to_string())
+                    {
+                        eprintln!("[NavIto] Failed to persist adblock update timestamp: {err}");
+                    }
+                }
                 let event = HostEvent::AdblockListsUpdated {
                     ok,
                     rules_count,
@@ -2714,6 +3180,8 @@ impl BrowserApp {
                 };
                 self.send_to_chrome(&event);
                 self.send_to_panel(&event);
+                self.send_to_settings(&event);
+                self.broadcast_adblock_status();
                 FlowAction::Continue
             }
             AppEvent::OpenUrlInTab { url, focus } => {
@@ -3239,6 +3707,7 @@ impl BrowserApp {
                         });
                         self.emit_adblock_stats(tab.id, &tab.url);
                         self.emit_bookmarks();
+                        self.emit_domain_knowledge_state(&tab.url);
                     }
                     self.schedule_suspend_for_hidden_tabs();
                     self.broadcast_tabs();
@@ -3252,6 +3721,7 @@ impl BrowserApp {
             UiCommand::CloseTab { id } => {
                 let area = self.current_content_area();
                 if let Some(next_active) = self.tabs.close_tab(id, area) {
+                    cancel_pending_fts_capture_for_tab(id);
                     self.shields.remove_tab_count(id);
                     self.reader_mode_tabs.remove(&id);
                     self.reader_mode_tokens.remove(&id);
@@ -3275,6 +3745,7 @@ impl BrowserApp {
                             active: self.reader_mode_tabs.contains(&active.id),
                         });
                         self.emit_adblock_stats(active.id, &active.url);
+                        self.emit_domain_knowledge_state(&active.url);
                     }
                     self.broadcast_tabs();
                     self.broadcast_tile_layout();
@@ -3405,28 +3876,27 @@ impl BrowserApp {
                     Some(val) => self.shields.set_global(&self.storage, val),
                     None => self.shields.toggle_global(&self.storage),
                 };
+                self.sync_all_tabs_adblock_hooks();
                 let event = HostEvent::AdblockStateChanged {
                     enabled: next_state,
                 };
                 self.send_to_active_and_chrome(&event);
                 self.send_to_panel(&event);
                 self.send_to_source(source, &event);
+                self.broadcast_adblock_status();
                 if let Some(active) = self.tabs.active_tab() {
                     self.emit_adblock_stats(active.id, &active.url);
                 }
             }
             UiCommand::ToggleAdblockGlobal => {
                 let next_state = self.shields.toggle_global(&self.storage);
-                for tab in self.tabs.all_tabs() {
-                    if let Some(wv) = tab.webview.as_ref() {
-                        adblock_engine::sync_youtube_script(wv, tab.id, &self.shields);
-                    }
-                }
+                self.sync_all_tabs_adblock_hooks();
                 let event = HostEvent::AdblockStateChanged {
                     enabled: next_state,
                 };
                 self.send_to_active_and_chrome(&event);
                 self.send_to_panel(&event);
+                self.broadcast_adblock_status();
                 if let Some(active) = self.tabs.active_tab() {
                     self.emit_adblock_stats(active.id, &active.url);
                     if !is_internal_url(&active.url)
@@ -3439,11 +3909,7 @@ impl BrowserApp {
             UiCommand::ToggleAdblockSite { domain }
             | UiCommand::ToggleAdblockWhitelist { domain } => {
                 let _ = self.shields.toggle_site(&self.storage, &domain);
-                for tab in self.tabs.all_tabs() {
-                    if let Some(wv) = tab.webview.as_ref() {
-                        adblock_engine::sync_youtube_script(wv, tab.id, &self.shields);
-                    }
-                }
+                self.sync_all_tabs_adblock_hooks();
                 if let Some(active) = self.tabs.active_tab() {
                     self.emit_adblock_stats(active.id, &active.url);
                     if !is_internal_url(&active.url)
@@ -3452,6 +3918,14 @@ impl BrowserApp {
                     {
                         eprintln!("[NavIto] Reload after adblock toggle failed: {err}");
                     }
+                }
+            }
+            UiCommand::SetAdblockMode { mode } => {
+                let parsed = adblock_engine::AdblockMode::parse(&mode);
+                self.shields.set_mode(&self.storage, parsed);
+                self.broadcast_adblock_status();
+                if let Some(active) = self.tabs.active_tab() {
+                    self.emit_adblock_stats(active.id, &active.url);
                 }
             }
             UiCommand::GetAdblockStatus { domain } => {
@@ -3470,6 +3944,7 @@ impl BrowserApp {
                         blocked_count,
                     },
                 );
+                self.send_to_source(source, &self.adblock_status_event());
             }
             UiCommand::CopyCleanUrl => {
                 self.copy_active_clean_url();
@@ -3591,6 +4066,7 @@ impl BrowserApp {
                     });
                     if let Some(active) = self.tabs.active_tab() {
                         self.emit_adblock_stats(active.id, &active.url);
+                        self.emit_domain_knowledge_state(&active.url);
                     }
                     self.send_addons_list();
                     self.emit_downloads_list();
@@ -3714,6 +4190,7 @@ impl BrowserApp {
                 }
                 self.shields
                     .set_block_local_scan(updated.block_local_network_scan);
+                self.sync_all_tabs_adblock_hooks();
                 self.sync_mcp_server();
                 let main_id = self.window.id();
                 self.reconcile_window_geometry(main_id);
@@ -3784,6 +4261,59 @@ impl BrowserApp {
                 let _ = self.storage.clear_history(range);
                 let items = self.storage.get_history(None, 100).unwrap_or_default();
                 self.send_to_source(source, &HostEvent::HistoryList { items });
+            }
+            UiCommand::SearchHistoryFts { query, limit } => {
+                let capped = limit.unwrap_or(20).clamp(1, 50);
+                let items = match self.storage.search_history_content_fts(&query, capped) {
+                    Ok(hits) => hits,
+                    Err(err) => {
+                        eprintln!("[fts] Search error: {err}");
+                        Vec::new()
+                    }
+                };
+                self.send_to_source(source, &HostEvent::HistoryFtsResults { query, items });
+            }
+            UiCommand::GetDomainNote { domain } => {
+                let normalized = storage::normalize_site_domain(&domain);
+                if security::is_valid_domain_key(&normalized) {
+                    let content = self
+                        .storage
+                        .get_domain_note(&normalized)
+                        .unwrap_or_default();
+                    let has_note = !content.trim().is_empty();
+                    self.send_to_source(
+                        source,
+                        &HostEvent::DomainNoteUpdated {
+                            domain: normalized,
+                            content,
+                            has_note,
+                        },
+                    );
+                } else {
+                    self.send_to_source(
+                        source,
+                        &HostEvent::DomainNoteUpdated {
+                            domain: String::new(),
+                            content: String::new(),
+                            has_note: false,
+                        },
+                    );
+                }
+            }
+            UiCommand::SaveDomainNote { domain, content } => {
+                self.handle_domain_note_save(&domain, &content);
+            }
+            UiCommand::GetSiteScriptlets { domain } => {
+                let normalized = storage::normalize_site_domain(&domain);
+                let config = if security::is_valid_domain_key(&normalized) {
+                    self.storage.get_site_scriptlets(&normalized)
+                } else {
+                    crate::ipc::SiteScriptlets::default()
+                };
+                self.send_to_source(source, &HostEvent::SiteScriptletsUpdated { config });
+            }
+            UiCommand::SaveSiteScriptlets { config } => {
+                let _ = self.handle_site_scriptlets_save(config);
             }
             UiCommand::ClearBrowsingData {
                 cache,
@@ -3978,6 +4508,7 @@ impl BrowserApp {
                 } else {
                     if let Some(active) = self.tabs.active_tab() {
                         self.emit_adblock_stats(active.id, &active.url);
+                        self.emit_domain_knowledge_state(&active.url);
                     }
                     self.set_panel_mode(PanelMode::Shield);
                 }
@@ -4056,6 +4587,7 @@ impl BrowserApp {
                             is_transparent: active.is_transparent,
                         });
                         self.emit_adblock_stats(active.id, &active.url);
+                        self.emit_domain_knowledge_state(&active.url);
                     }
                     self.schedule_suspend_for_hidden_tabs();
                     self.broadcast_tabs();
@@ -4646,6 +5178,8 @@ impl BrowserApp {
             self.send_ui_signal("CloseResourceMonitor");
         }
         if self.detached_windows.is_empty() {
+            cancel_all_pending_fts_captures();
+            self.save_last_closed_session_from_open_tabs();
             self.close_all_popups();
             return FlowAction::Exit;
         }
@@ -4694,6 +5228,7 @@ impl BrowserApp {
                     }
                     let area = self.current_content_area();
                     if self.tabs.close_tab(active_id, area).is_some() {
+                        cancel_pending_fts_capture_for_tab(active_id);
                         self.shields.remove_tab_count(active_id);
                         if self.tabs.is_empty() {
                             return self.close_main_window();
@@ -4720,6 +5255,44 @@ impl BrowserApp {
                     self.tabs.focus_active();
                     self.broadcast_tabs();
                     self.save_session();
+                } else if let Ok(urls) = self.storage.take_last_closed_session()
+                    && !urls.is_empty()
+                {
+                    let initial_newtab_id = {
+                        let mut iter = self.tabs.all_tabs();
+                        match (iter.next(), iter.next()) {
+                            (Some(only), None) if is_newtab_url(&only.url) => Some(only.id),
+                            _ => None,
+                        }
+                    };
+                    let mut opened_any = false;
+                    for url in urls {
+                        if self.create_tab(&url).is_ok() {
+                            opened_any = true;
+                        }
+                    }
+                    if opened_any {
+                        if let Some(old_id) = initial_newtab_id {
+                            let area = self.current_content_area();
+                            let _ = self.tabs.close_tab(old_id, area);
+                            cancel_pending_fts_capture_for_tab(old_id);
+                            self.shields.remove_tab_count(old_id);
+                        }
+                        self.tabs.focus_active();
+                        if let Some(active) = self.tabs.active_tab() {
+                            self.send_to_chrome(&HostEvent::UrlChanged {
+                                tab_id: active.id,
+                                url: active.url.clone(),
+                                title: active.title.clone(),
+                                is_transparent: active.is_transparent,
+                            });
+                            self.emit_adblock_stats(active.id, &active.url);
+                        }
+                        self.broadcast_tabs();
+                        self.broadcast_tile_layout();
+                        self.save_session();
+                        self.reconcile_window_geometry(self.window.id());
+                    }
                 }
             }
             shortcuts::ShortcutAction::NextTab => {
@@ -4838,6 +5411,12 @@ impl BrowserApp {
             }
             shortcuts::ShortcutAction::CaptureScreenshot => {
                 self.trigger_screenshot_for_window(self.window.id());
+            }
+            shortcuts::ShortcutAction::ToggleStickyNotes => {
+                self.send_to_chrome(&HostEvent::ToggleStickyNotes);
+            }
+            shortcuts::ShortcutAction::ToggleSiteControl => {
+                self.send_to_chrome(&HostEvent::ToggleSiteControl);
             }
         }
         FlowAction::Continue
@@ -5290,6 +5869,7 @@ impl BrowserApp {
                 let area = self.current_content_area();
                 let closed = self.tabs.close_tab(tab_id, area).is_some();
                 if closed {
+                    cancel_pending_fts_capture_for_tab(tab_id);
                     self.shields.remove_tab_count(tab_id);
                     if self.tabs.is_empty() {
                         let _ = self.create_tab(APP_NEWTAB_URL);
@@ -6136,6 +6716,7 @@ impl BrowserApp {
 
         let area = self.current_content_area();
         if self.tabs.close_tab(tab_id, area).is_some() {
+            cancel_pending_fts_capture_for_tab(tab_id);
             self.shields.remove_tab_count(tab_id);
             if self.tabs.is_empty() {
                 let _ = self.create_tab(APP_NEWTAB_URL);
@@ -6195,6 +6776,7 @@ impl BrowserApp {
                 let (size, scale) = win32_client_size_and_scale(&source.window);
                 let area = self.settings.content_area_physical(size, scale);
                 let _ = source.tabs.close_tab(tab_id, area);
+                cancel_pending_fts_capture_for_tab(tab_id);
                 source.tabs.is_empty()
             } else {
                 false
@@ -6569,6 +7151,7 @@ impl BrowserApp {
         );
         attach_tab_focus_handler(&webview, window_id, tab_id, self.proxy.clone());
         shortcuts::attach_accelerator_handler(&webview, window_id, self.proxy.clone());
+        adblock_engine::sync_youtube_script(&webview, tab_id, &self.shields);
         apply_tab_surface(&webview, transparent);
 
         let title = if canonical == APP_NEWTAB_URL {
@@ -7677,6 +8260,7 @@ impl BrowserApp {
                             let (size, scale) = win32_client_size_and_scale(&detached.window);
                             let area = self.settings.content_area_physical(size, scale);
                             let _ = detached.tabs.close_tab(tab_id, area);
+                            cancel_pending_fts_capture_for_tab(tab_id);
                             detached.tabs.is_empty()
                         } else {
                             false
@@ -7848,6 +8432,16 @@ impl BrowserApp {
             shortcuts::ShortcutAction::CaptureScreenshot => {
                 self.trigger_screenshot_for_window(window_id);
             }
+            shortcuts::ShortcutAction::ToggleStickyNotes => {
+                if let Some(detached) = self.detached_windows.get(&window_id) {
+                    send_event_to_webview(&detached.chrome_ui, &HostEvent::ToggleStickyNotes);
+                }
+            }
+            shortcuts::ShortcutAction::ToggleSiteControl => {
+                if let Some(detached) = self.detached_windows.get(&window_id) {
+                    send_event_to_webview(&detached.chrome_ui, &HostEvent::ToggleSiteControl);
+                }
+            }
             _ => {}
         }
         FlowAction::Continue
@@ -8017,15 +8611,19 @@ impl BrowserApp {
                         }
                         detached.tabs.focus_active();
                         if let Some(tab) = detached.tabs.get(id) {
+                            let tab_id = tab.id;
+                            let url_copy = tab.url.clone();
                             send_event_to_webview(
                                 &detached.chrome_ui,
                                 &HostEvent::UrlChanged {
-                                    tab_id: tab.id,
+                                    tab_id,
                                     url: tab.url.clone(),
                                     title: tab.title.clone(),
                                     is_transparent: tab.is_transparent,
                                 },
                             );
+                            self.emit_detached_domain_knowledge_state(window_id, &url_copy);
+                            self.emit_detached_adblock_stats(window_id, tab_id, &url_copy);
                         }
                         self.broadcast_detached_tabs(window_id);
                     }
@@ -8036,6 +8634,7 @@ impl BrowserApp {
                     let (size, scale) = win32_client_size_and_scale(&detached.window);
                     let area = self.settings.content_area_physical(size, scale);
                     let _ = detached.tabs.close_tab(id, area);
+                    cancel_pending_fts_capture_for_tab(id);
                     detached.tabs.is_empty()
                 } else {
                     false
@@ -8699,6 +9298,123 @@ impl BrowserApp {
                     let hwnd = self.window_hwnd_for(window_id);
                     self.gate_vault_action(PendingVaultAction::DisableOsAuth, hwnd);
                 }
+            }
+            UiCommand::SearchHistoryFts { query, limit } => {
+                let capped = limit.unwrap_or(20).clamp(1, 50);
+                let items = self
+                    .storage
+                    .search_history_content_fts(&query, capped)
+                    .unwrap_or_default();
+                self.send_to_detached_source(
+                    window_id,
+                    source,
+                    &HostEvent::HistoryFtsResults { query, items },
+                );
+            }
+            UiCommand::GetDomainNote { domain } => {
+                let normalized = storage::normalize_site_domain(&domain);
+                let evt = if security::is_valid_domain_key(&normalized) {
+                    let content = self
+                        .storage
+                        .get_domain_note(&normalized)
+                        .unwrap_or_default();
+                    let has_note = !content.trim().is_empty();
+                    HostEvent::DomainNoteUpdated {
+                        domain: normalized,
+                        content,
+                        has_note,
+                    }
+                } else {
+                    HostEvent::DomainNoteUpdated {
+                        domain: String::new(),
+                        content: String::new(),
+                        has_note: false,
+                    }
+                };
+                self.send_to_detached_source(window_id, source, &evt);
+            }
+            UiCommand::SaveDomainNote { domain, content } => {
+                self.handle_domain_note_save(&domain, &content);
+            }
+            UiCommand::GetSiteScriptlets { domain } => {
+                let normalized = storage::normalize_site_domain(&domain);
+                let config = if security::is_valid_domain_key(&normalized) {
+                    self.storage.get_site_scriptlets(&normalized)
+                } else {
+                    crate::ipc::SiteScriptlets::default()
+                };
+                self.send_to_detached_source(
+                    window_id,
+                    source,
+                    &HostEvent::SiteScriptletsUpdated { config },
+                );
+            }
+            UiCommand::SaveSiteScriptlets { config } => {
+                let _ = self.handle_site_scriptlets_save(config);
+            }
+            UiCommand::ToggleAdblockSite { domain }
+            | UiCommand::ToggleAdblockWhitelist { domain } => {
+                let _ = self.shields.toggle_site(&self.storage, &domain);
+                self.sync_all_tabs_adblock_hooks();
+                let active_info = self
+                    .detached_windows
+                    .get(&window_id)
+                    .and_then(|d| d.tabs.active_tab())
+                    .map(|t| (t.id, t.url.clone()));
+                if let Some((tab_id, url)) = active_info {
+                    self.emit_detached_adblock_stats(window_id, tab_id, &url);
+                    if !is_internal_url(&url)
+                        && let Some(wv) = self
+                            .detached_windows
+                            .get(&window_id)
+                            .and_then(|d| d.tabs.active_tab())
+                            .and_then(|t| t.webview.as_ref())
+                        && let Err(err) = wv.reload()
+                    {
+                        eprintln!(
+                            "[NavIto] Reload after detached adblock toggle failed: {err}"
+                        );
+                    }
+                }
+            }
+            UiCommand::SetAdblockMode { mode } => {
+                let parsed = adblock_engine::AdblockMode::parse(&mode);
+                self.shields.set_mode(&self.storage, parsed);
+                self.broadcast_adblock_status();
+                if let Some(active) = self.tabs.active_tab() {
+                    self.emit_adblock_stats(active.id, &active.url);
+                }
+                let active_detached = self
+                    .detached_windows
+                    .get(&window_id)
+                    .and_then(|d| d.tabs.active_tab())
+                    .map(|t| (t.id, t.url.clone()));
+                if let Some((tab_id, url)) = active_detached {
+                    self.emit_detached_adblock_stats(window_id, tab_id, &url);
+                }
+            }
+            UiCommand::GetAdblockStatus { domain } => {
+                let norm = adblock_engine::normalize_domain(&domain);
+                let global_enabled = self.shields.is_global_enabled();
+                let site_enabled = self.shields.is_site_enabled(&norm);
+                let tab_id = self
+                    .detached_windows
+                    .get(&window_id)
+                    .and_then(|d| d.tabs.active_id())
+                    .unwrap_or(0);
+                let blocked_count = self.shields.blocked_count(tab_id);
+                self.send_to_detached_source(
+                    window_id,
+                    source,
+                    &HostEvent::AdblockStatsUpdated {
+                        tab_id,
+                        domain: norm,
+                        global_enabled,
+                        site_enabled,
+                        blocked_count,
+                    },
+                );
+                self.send_to_detached_source(window_id, source, &self.adblock_status_event());
             }
             _ => {}
         }
@@ -11400,6 +12116,224 @@ fn toggle_reader_mode_webview(
 }
 
 #[cfg(target_os = "windows")]
+struct PendingFtsCapture {
+    tab_id: TabId,
+    seq: u64,
+    core: webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2,
+    url: String,
+    domain: String,
+    title: String,
+    proxy: EventLoopProxy<AppEvent>,
+}
+
+#[cfg(target_os = "windows")]
+thread_local! {
+    static PENDING_FTS_CAPTURES: std::cell::RefCell<HashMap<usize, PendingFtsCapture>> =
+        std::cell::RefCell::new(HashMap::new());
+    static NEXT_FTS_SEQ: std::cell::Cell<u64> = const { std::cell::Cell::new(1) };
+}
+
+#[cfg(target_os = "windows")]
+fn cancel_pending_fts_capture_for_tab(tab_id: TabId) {
+    unsafe extern "system" {
+        fn KillTimer(hwnd: *mut std::ffi::c_void, u_id_event: usize) -> i32;
+    }
+    let removed_ids: Vec<usize> = PENDING_FTS_CAPTURES.with(|cell| {
+        let Ok(mut map) = cell.try_borrow_mut() else {
+            return Vec::new();
+        };
+        let ids: Vec<usize> = map
+            .iter()
+            .filter(|(_, entry)| entry.tab_id == tab_id)
+            .map(|(&timer_id, _)| timer_id)
+            .collect();
+        for &timer_id in &ids {
+            map.remove(&timer_id);
+        }
+        ids
+    });
+    for timer_id in removed_ids {
+        unsafe {
+            let _ = KillTimer(std::ptr::null_mut(), timer_id);
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn cancel_all_pending_fts_captures() {
+    unsafe extern "system" {
+        fn KillTimer(hwnd: *mut std::ffi::c_void, u_id_event: usize) -> i32;
+    }
+    let removed_ids: Vec<usize> = PENDING_FTS_CAPTURES.with(|cell| {
+        let Ok(mut map) = cell.try_borrow_mut() else {
+            return Vec::new();
+        };
+        let ids: Vec<usize> = map.keys().copied().collect();
+        map.clear();
+        ids
+    });
+    for timer_id in removed_ids {
+        unsafe {
+            let _ = KillTimer(std::ptr::null_mut(), timer_id);
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn cancel_pending_fts_capture_for_tab(_tab_id: TabId) {}
+
+#[cfg(not(target_os = "windows"))]
+fn cancel_all_pending_fts_captures() {}
+
+#[cfg(target_os = "windows")]
+unsafe extern "system" fn fts_capture_timer_proc(
+    _hwnd: isize,
+    _msg: u32,
+    timer_id: usize,
+    _time: u32,
+) {
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        use webview2_com::ExecuteScriptCompletedHandler;
+        use windows_core::HSTRING;
+
+        unsafe extern "system" {
+            fn KillTimer(hwnd: *mut std::ffi::c_void, u_id_event: usize) -> i32;
+        }
+        unsafe {
+            let _ = KillTimer(std::ptr::null_mut(), timer_id);
+        }
+
+        let pending = PENDING_FTS_CAPTURES.with(|cell| {
+            let Ok(mut map) = cell.try_borrow_mut() else {
+                return None;
+            };
+            map.remove(&timer_id)
+        });
+        let Some(item) = pending else {
+            return;
+        };
+        let read_js = HSTRING::from(
+            "(() => { if (window !== window.top) return ''; const c = window.__navitoFtsCache; if (!c || c.url !== location.href) return ''; delete window.__navitoFtsCache; return c.text || ''; })()",
+        );
+        let url = item.url;
+        let domain = item.domain;
+        let title = item.title;
+        let proxy = item.proxy;
+        let handler = ExecuteScriptCompletedHandler::create(Box::new(move |hr, raw| {
+            if hr.is_ok()
+                && let Ok(body) = serde_json::from_str::<String>(&raw)
+                && !body.trim().is_empty()
+            {
+                let _ = proxy.send_event(AppEvent::HistoryContentCaptured {
+                    url,
+                    domain,
+                    title,
+                    body,
+                });
+            }
+            Ok(())
+        }));
+        if let Err(err) = unsafe { item.core.ExecuteScript(&read_js, &handler) } {
+            eprintln!("[fts] deferred ExecuteScript read failed: {err}");
+        }
+    }));
+}
+
+#[cfg(target_os = "windows")]
+fn capture_history_content_webview(
+    webview: &WebView,
+    tab_id: TabId,
+    url: String,
+    domain: String,
+    title: String,
+    proxy: EventLoopProxy<AppEvent>,
+) {
+    use webview2_com::ExecuteScriptCompletedHandler;
+    use windows_core::HSTRING;
+    use wry::WebViewExtWindows;
+
+    unsafe extern "system" {
+        fn SetTimer(
+            hwnd: *mut std::ffi::c_void,
+            n_id_event: usize,
+            u_elapse: u32,
+            lp_timer_func: Option<unsafe extern "system" fn(isize, u32, usize, u32)>,
+        ) -> usize;
+        fn KillTimer(hwnd: *mut std::ffi::c_void, u_id_event: usize) -> i32;
+    }
+
+    cancel_pending_fts_capture_for_tab(tab_id);
+
+    let Ok(core) = (unsafe { webview.controller().CoreWebView2() }) else {
+        return;
+    };
+
+    let schedule_js = HSTRING::from(
+        "(() => { if (window !== window.top) return ''; if (!document.body) return ''; if (window.__navitoFtsScheduledUrl === location.href) return ''; window.__navitoFtsScheduledUrl = location.href; const run = () => { try { const text = (document.body ? document.body.innerText : '').replace(/\\s+/g, ' ').trim().slice(0, 16384); window.__navitoFtsCache = { url: location.href, text }; } catch (_) {} }; if (typeof window.requestIdleCallback === 'function') { window.requestIdleCallback(run, { timeout: 1500 }); } else { window.setTimeout(run, 1200); } return ''; })()",
+    );
+    let noop_handler = ExecuteScriptCompletedHandler::create(Box::new(|_, _| Ok(())));
+    if let Err(err) = unsafe { core.ExecuteScript(&schedule_js, &noop_handler) } {
+        eprintln!("[fts] ExecuteScript schedule failed: {err}");
+        return;
+    }
+
+    let timer_id = unsafe { SetTimer(std::ptr::null_mut(), 0, 1600, Some(fts_capture_timer_proc)) };
+    if timer_id == 0 {
+        eprintln!("[fts] SetTimer failed for deferred FTS5 capture");
+        return;
+    }
+
+    let seq = NEXT_FTS_SEQ.with(|c| {
+        let current = c.get();
+        c.set(current.wrapping_add(1).max(1));
+        current
+    });
+
+    PENDING_FTS_CAPTURES.with(|cell| {
+        let Ok(mut map) = cell.try_borrow_mut() else {
+            unsafe {
+                let _ = KillTimer(std::ptr::null_mut(), timer_id);
+            }
+            return;
+        };
+        if map.len() >= 16
+            && let Some(oldest_id) = map
+                .iter()
+                .min_by_key(|(_, entry)| entry.seq)
+                .map(|(&id, _)| id)
+        {
+            map.remove(&oldest_id);
+            unsafe {
+                let _ = KillTimer(std::ptr::null_mut(), oldest_id);
+            }
+        }
+        map.insert(
+            timer_id,
+            PendingFtsCapture {
+                tab_id,
+                seq,
+                core,
+                url,
+                domain,
+                title,
+                proxy,
+            },
+        );
+    });
+}
+
+#[cfg(not(target_os = "windows"))]
+fn capture_history_content_webview(
+    _webview: &WebView,
+    _tab_id: TabId,
+    _url: String,
+    _domain: String,
+    _title: String,
+    _proxy: EventLoopProxy<AppEvent>,
+) {
+}
+
+#[cfg(target_os = "windows")]
 fn execute_script_for_mcp(
     webview: &WebView,
     script: &str,
@@ -12442,6 +13376,8 @@ fn map_ipc_shortcut(action: &str, index: Option<usize>) -> Option<shortcuts::Sho
         "toggle_always_on_top" => Some(shortcuts::ShortcutAction::ToggleAlwaysOnTop),
         "copy_clean_url" => Some(shortcuts::ShortcutAction::CopyCleanUrl),
         "capture_screenshot" => Some(shortcuts::ShortcutAction::CaptureScreenshot),
+        "toggle_sticky_notes" => Some(shortcuts::ShortcutAction::ToggleStickyNotes),
+        "toggle_site_control" => Some(shortcuts::ShortcutAction::ToggleSiteControl),
         _ => None,
     }
 }

@@ -334,10 +334,46 @@ function renderShortcuts(items) {
     const badge = document.createElement("span");
     badge.className = "shortcut-badge";
     const iconKey = detectIconKey(item);
+    const monogram = (item.icon && item.icon.length <= 2 ? item.icon : item.title.slice(0, 2)).toUpperCase();
     if (iconKey) {
       badge.innerHTML = INLINE_ICONS[iconKey];
     } else {
-      badge.textContent = (item.icon && item.icon.length <= 2 ? item.icon : item.title.slice(0, 2)).toUpperCase();
+      let host = "";
+      try {
+        const parsed = new URL(item.url);
+        if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+          host = parsed.hostname;
+        }
+      } catch (_) {}
+      if (host) {
+        const img = document.createElement("img");
+        img.decoding = "async";
+        img.referrerPolicy = "no-referrer";
+        img.alt = "";
+        img.width = 18;
+        img.height = 18;
+        img.style.borderRadius = "4px";
+        img.style.objectFit = "contain";
+        const encodedHost = encodeURIComponent(host);
+        const fallbacks = [
+          `https://www.google.com/s2/favicons?domain=${encodedHost}&sz=64`,
+          `https://icons.duckduckgo.com/ip3/${encodedHost}.ico`,
+          `https://${host}/favicon.ico`
+        ];
+        let step = 0;
+        img.addEventListener("error", () => {
+          step += 1;
+          if (step < fallbacks.length) {
+            img.src = fallbacks[step];
+          } else {
+            badge.textContent = monogram;
+          }
+        });
+        img.src = fallbacks[0];
+        badge.appendChild(img);
+      } else {
+        badge.textContent = monogram;
+      }
     }
 
     const title = document.createElement("span");

@@ -18,6 +18,7 @@ mod permissions;
 mod popup;
 mod resources;
 mod screenshot;
+mod scriptlets;
 mod search;
 mod security;
 mod settings;

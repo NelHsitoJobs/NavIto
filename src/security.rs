@@ -275,6 +275,8 @@ pub fn is_privileged_command(command: &UiCommand) -> bool {
             | UiCommand::ToggleAdblockGlobal
             | UiCommand::ToggleAdblockSite { .. }
             | UiCommand::ToggleAdblockWhitelist { .. }
+            | UiCommand::GetAdblockStatus { .. }
+            | UiCommand::SetAdblockMode { .. }
             | UiCommand::ToggleAddon { .. }
             | UiCommand::DeleteAddon { .. }
             | UiCommand::UpdateAdblockLists
@@ -327,7 +329,30 @@ pub fn is_privileged_command(command: &UiCommand) -> bool {
             | UiCommand::SignOutGoogle
             | UiCommand::SyncNowGoogle
             | UiCommand::OpenSettingsSection { .. }
+            | UiCommand::SearchHistoryFts { .. }
+            | UiCommand::GetDomainNote { .. }
+            | UiCommand::SaveDomainNote { .. }
+            | UiCommand::GetSiteScriptlets { .. }
+            | UiCommand::SaveSiteScriptlets { .. }
     )
+}
+
+pub fn is_valid_domain_key(domain: &str) -> bool {
+    let trimmed = domain.trim();
+    if trimmed.is_empty() || trimmed.len() > 253 {
+        return false;
+    }
+    if trimmed.starts_with('.')
+        || trimmed.ends_with('.')
+        || trimmed.starts_with('-')
+        || trimmed.ends_with('-')
+        || trimmed.contains("..")
+    {
+        return false;
+    }
+    trimmed
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
 }
 
 pub fn is_valid_ring_mode(mode: &str) -> bool {
@@ -633,20 +658,39 @@ pub fn build_windows_browser_args(
     webrtc_ip_protection: bool,
 ) -> Option<String> {
     let mut parts = Vec::new();
+    let mut disable_features: Vec<String> = Vec::new();
+    let mut push_disable = |feat: &str| {
+        let trimmed = feat.trim();
+        if !trimmed.is_empty() && !disable_features.iter().any(|f| f == trimmed) {
+            disable_features.push(trimmed.to_string());
+        }
+    };
+
     if let Some(prev) = existing {
-        let trimmed = prev.trim();
-        if !trimmed.is_empty() {
-            parts.push(trimmed.to_string());
+        for token in prev.split_whitespace() {
+            if let Some(rest) = token.strip_prefix("--disable-features=") {
+                for feat in rest.split(',') {
+                    push_disable(feat);
+                }
+            } else {
+                parts.push(token.to_string());
+            }
         }
     }
-    parts.push(
-        "--disable-features=OptimizationHints,OptimizationGuideModelDownloading,MediaRouter,DialMediaRouteProvider"
-            .to_string(),
-    );
-    parts.push(
-        "--enable-features=msPlayReady,HardwareSecureDecryption,PlatformHEVCDecoderSupport"
-            .to_string(),
-    );
+
+    for feat in [
+        "OptimizationHints",
+        "OptimizationGuideModelDownloading",
+        "MediaRouter",
+        "DialMediaRouteProvider",
+        "UseEcoQoSForBackgroundProcess",
+        "HardwareSecureDecryption",
+    ] {
+        push_disable(feat);
+    }
+
+    parts.push(format!("--disable-features={}", disable_features.join(",")));
+    parts.push("--enable-features=msPlayReady,PlatformHEVCDecoderSupport".to_string());
     parts.push("--enable-blink-features=AudioVideoTracks,PaymentRequest".to_string());
     parts.push("--disable-background-networking".to_string());
     parts.push("--no-pings".to_string());
@@ -864,14 +908,25 @@ mod tests {
         assert!(is_dangerous_download("setup.EXE"));
         assert!(is_dangerous_download("script.ps1"));
         assert!(!is_dangerous_download("report.pdf"));
-        let args =
-            build_windows_browser_args(Some("--load-extension=foo".to_string()), true).unwrap();
+        let args = build_windows_browser_args(
+            Some("--load-extension=foo --disable-features=CustomFlag,UseEcoQoSForBackgroundProcess".to_string()),
+            true,
+        )
+        .unwrap();
         assert!(args.contains("--load-extension=foo"));
         assert!(args.contains("--force-webrtc-ip-handling-policy=default_public_interface_only"));
+        assert_eq!(args.matches("--disable-features=").count(), 1);
+        assert!(args.contains("CustomFlag"));
         assert!(args.contains("OptimizationGuideModelDownloading"));
-        assert!(args.contains(
-            "--enable-features=msPlayReady,HardwareSecureDecryption,PlatformHEVCDecoderSupport"
-        ));
+        assert!(args.contains("UseEcoQoSForBackgroundProcess"));
+        assert!(args.contains("HardwareSecureDecryption"));
+        assert_eq!(args.matches("UseEcoQoSForBackgroundProcess").count(), 1);
+        let enable_part = args
+            .split_whitespace()
+            .find(|t| t.starts_with("--enable-features="))
+            .unwrap();
+        assert_eq!(enable_part, "--enable-features=msPlayReady,PlatformHEVCDecoderSupport");
+        assert!(!enable_part.contains("HardwareSecureDecryption"));
         assert!(args.contains("--enable-blink-features=AudioVideoTracks,PaymentRequest"));
         assert!(!args.contains("--disable-gpu"));
         assert!(!args.contains("--disable-accelerated-video-decode"));
@@ -1436,5 +1491,77 @@ mod tests {
                 cmd
             ));
         }
+    }
+
+    #[test]
+    fn restricts_knowledge_and_scriptlet_commands_to_privileged_origins() {
+        let cases = [
+            UiCommand::SearchHistoryFts {
+                query: "rust".to_string(),
+                limit: Some(10),
+            },
+            UiCommand::GetDomainNote {
+                domain: "github.com".to_string(),
+            },
+            UiCommand::SaveDomainNote {
+                domain: "github.com".to_string(),
+                content: "note".to_string(),
+            },
+            UiCommand::GetSiteScriptlets {
+                domain: "youtube.com".to_string(),
+            },
+            UiCommand::SaveSiteScriptlets {
+                config: crate::ipc::SiteScriptlets {
+                    domain: "youtube.com".to_string(),
+                    hide_shorts: true,
+                    force_dark: false,
+                    clean_mode: false,
+                    custom_css: String::new(),
+                },
+            },
+            UiCommand::GetAdblockStatus {
+                domain: "youtube.com".to_string(),
+            },
+            UiCommand::SetAdblockMode {
+                mode: "aggressive".to_string(),
+            },
+        ];
+        for cmd in &cases {
+            assert!(is_privileged_command(cmd));
+            assert!(is_command_allowed_from_origin(
+                WebViewSource::ChromeUi,
+                None,
+                cmd
+            ));
+            assert!(is_command_allowed_from_origin(
+                WebViewSource::Tab(1),
+                Some("app://settings"),
+                cmd
+            ));
+            assert!(!is_command_allowed_from_origin(
+                WebViewSource::Tab(2),
+                Some("https://evil.example"),
+                cmd
+            ));
+        }
+    }
+
+    #[test]
+    fn validates_domain_keys_strictly() {
+        assert!(is_valid_domain_key("github.com"));
+        assert!(is_valid_domain_key("sub.domain-1.example.org"));
+        assert!(is_valid_domain_key("localhost"));
+        assert!(!is_valid_domain_key(""));
+        assert!(!is_valid_domain_key("   "));
+        assert!(!is_valid_domain_key("https://github.com"));
+        assert!(!is_valid_domain_key("github.com/path"));
+        assert!(!is_valid_domain_key("github..com"));
+        assert!(!is_valid_domain_key(".github.com"));
+        assert!(!is_valid_domain_key("github.com."));
+        assert!(!is_valid_domain_key("-bad.com"));
+        assert!(!is_valid_domain_key("bad domain.com"));
+        assert!(!is_valid_domain_key("evil.com:8080"));
+        let too_long = "a".repeat(254);
+        assert!(!is_valid_domain_key(&too_long));
     }
 }
