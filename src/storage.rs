@@ -307,7 +307,7 @@ impl Storage {
     }
 
     pub fn migrate_settings_schema(&self) {
-        const SETTING_MIGRATION_COLUMNS: [(&str, &str); 14] = [
+        const SETTING_MIGRATION_COLUMNS: [(&str, &str); 16] = [
             ("language", "TEXT NOT NULL DEFAULT 'en'"),
             ("onboarding_completed", "INTEGER NOT NULL DEFAULT 0"),
             ("transparent_mode", "INTEGER NOT NULL DEFAULT 1"),
@@ -322,6 +322,8 @@ impl Storage {
             ("ai_provider", "TEXT NOT NULL DEFAULT 'ollama'"),
             ("ai_endpoint", "TEXT NOT NULL DEFAULT 'http://127.0.0.1:11434'"),
             ("ai_model", "TEXT NOT NULL DEFAULT ''"),
+            ("vertical_tabs", "INTEGER NOT NULL DEFAULT 0"),
+            ("vertical_tabs_collapsed", "INTEGER NOT NULL DEFAULT 0"),
         ];
         for (col, spec) in SETTING_MIGRATION_COLUMNS {
             let sql = format!("ALTER TABLE settings ADD COLUMN {col} {spec}");
@@ -428,6 +430,27 @@ impl Storage {
             ],
         ) {
             eprintln!("[NavIto] SQLite sync_browser_8b_columns warning: {err}");
+        }
+    }
+
+    pub fn sync_browser_8c_columns(
+        &self,
+        key: &str,
+        vertical_tabs: bool,
+        vertical_tabs_collapsed: bool,
+    ) {
+        if let Err(err) = self.conn.execute(
+            "UPDATE settings
+             SET vertical_tabs = ?2,
+                 vertical_tabs_collapsed = ?3
+             WHERE key = ?1",
+            params![
+                key,
+                if vertical_tabs { 1_i64 } else { 0_i64 },
+                if vertical_tabs_collapsed { 1_i64 } else { 0_i64 },
+            ],
+        ) {
+            eprintln!("[NavIto] SQLite sync_browser_8c_columns warning: {err}");
         }
     }
 

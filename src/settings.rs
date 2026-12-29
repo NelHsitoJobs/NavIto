@@ -53,6 +53,11 @@ impl SettingsManager {
             &current.ai_endpoint,
             &current.ai_model,
         );
+        storage.sync_browser_8c_columns(
+            SETTING_BROWSER_CONFIG,
+            current.vertical_tabs,
+            current.vertical_tabs_collapsed,
+        );
 
         Self { current }
     }
@@ -88,6 +93,11 @@ impl SettingsManager {
             &sanitized.ai_provider,
             &sanitized.ai_endpoint,
             &sanitized.ai_model,
+        );
+        storage.sync_browser_8c_columns(
+            SETTING_BROWSER_CONFIG,
+            sanitized.vertical_tabs,
+            sanitized.vertical_tabs_collapsed,
         );
         self.current = sanitized.clone();
         sanitized
@@ -152,7 +162,11 @@ impl SettingsManager {
                 (0.0, top, width.max(1.0), (height - top).max(0.0))
             }
             UiLayoutMode::SidebarLeft => {
-                let sw = self.sidebar_width();
+                let sw = if self.current.sidebar_collapsed {
+                    SIDEBAR_COLLAPSED_WIDTH
+                } else {
+                    SIDEBAR_EXPANDED_WIDTH
+                };
                 (sw, 0.0, (width - sw).max(0.0), height.max(1.0))
             }
         }
@@ -179,15 +193,6 @@ impl SettingsManager {
             BOOKMARKS_BAR_HEIGHT
         } else {
             0.0
-        }
-    }
-
-    #[cfg(test)]
-    fn sidebar_width(&self) -> f64 {
-        if self.current.sidebar_collapsed {
-            SIDEBAR_COLLAPSED_WIDTH
-        } else {
-            SIDEBAR_EXPANDED_WIDTH
         }
     }
 }
@@ -570,6 +575,54 @@ mod tests {
             manager.content_area(1280.0, 800.0),
             (0.0, 74.0, 1280.0, 726.0)
         );
+    }
+
+    #[test]
+    fn vertical_tabs_and_ai_drawer_coexist_with_min_content_width() {
+        let mut manager = SettingsManager {
+            current: BrowserSettings::default(),
+        };
+        manager.current.show_bookmarks_bar = false;
+        assert_eq!(
+            manager.window_rects_physical(PhysicalSize::new(1280, 800), 1.0).1,
+            PhysRect {
+                x: 0,
+                y: 78,
+                width: 1280,
+                height: 722,
+            }
+        );
+
+        manager.current.layout_mode = UiLayoutMode::SidebarLeft;
+        manager.current.sidebar_collapsed = false;
+        let (chrome, content) =
+            manager.window_rects_physical(PhysicalSize::new(1280, 800), 1.0);
+        assert_eq!(chrome, PhysRect { x: 0, y: 0, width: 240, height: 800 });
+        assert_eq!(content, PhysRect { x: 240, y: 0, width: 1040, height: 800 });
+
+        manager.current.sidebar_collapsed = true;
+        let (collapsed_chrome, collapsed_content) =
+            manager.window_rects_physical(PhysicalSize::new(1280, 800), 1.0);
+        assert_eq!(collapsed_chrome, PhysRect { x: 0, y: 0, width: 56, height: 800 });
+        assert_eq!(
+            collapsed_content,
+            PhysRect { x: 56, y: 0, width: 1224, height: 800 }
+        );
+
+        // Simulate right-side AI drawer (360px) on top of expanded sidebar (240px).
+        manager.current.sidebar_collapsed = false;
+        let (_, base_content) =
+            manager.window_rects_physical(PhysicalSize::new(1280, 800), 1.0);
+        let drawer_w = (360_i64).min((i64::from(base_content.width) - 320).max(0)) as u32;
+        assert_eq!(drawer_w, 360);
+        assert_eq!(base_content.width - drawer_w, 680);
+        assert!(base_content.width - drawer_w >= 320);
+
+        // Narrow window preserves at least 320px for BSP/content area.
+        let (_, narrow_content) =
+            manager.window_rects_physical(PhysicalSize::new(800, 600), 1.0);
+        let narrow_drawer_w = (360_i64).min((i64::from(narrow_content.width) - 320).max(0)) as u32;
+        assert_eq!(narrow_content.width - narrow_drawer_w, 320);
     }
 
     #[test]

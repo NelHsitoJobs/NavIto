@@ -676,6 +676,10 @@ pub struct BrowserSettings {
     pub ai_endpoint: String,
     #[serde(default)]
     pub ai_model: String,
+    #[serde(default)]
+    pub vertical_tabs: bool,
+    #[serde(default)]
+    pub vertical_tabs_collapsed: bool,
     #[serde(default = "default_true")]
     pub auto_check_updates: bool,
     #[serde(default = "default_language")]
@@ -770,6 +774,8 @@ impl Default for BrowserSettings {
             ai_provider: default_ai_provider(),
             ai_endpoint: default_ai_endpoint(),
             ai_model: String::new(),
+            vertical_tabs: false,
+            vertical_tabs_collapsed: false,
             auto_check_updates: true,
             language: default_language(),
             onboarding_completed: false,
@@ -1093,6 +1099,7 @@ pub enum UiCommand {
         tab_id: TabId,
     },
     ToggleBookmarksBar,
+    ToggleVerticalTabsCollapsed,
     ToggleBookmarkCurrent,
     GetBookmarks,
     ImportChromeBookmarks,
@@ -1988,6 +1995,10 @@ mod tests {
             (UiCommand::ToggleAlwaysOnTop, "ToggleAlwaysOnTop"),
             (UiCommand::TogglePinTab { tab_id: 1 }, "TogglePinTab"),
             (UiCommand::ToggleBookmarksBar, "ToggleBookmarksBar"),
+            (
+                UiCommand::ToggleVerticalTabsCollapsed,
+                "ToggleVerticalTabsCollapsed",
+            ),
             (UiCommand::ToggleBookmarkCurrent, "ToggleBookmarkCurrent"),
             (UiCommand::GetBookmarks, "GetBookmarks"),
             (UiCommand::ImportChromeBookmarks, "ImportChromeBookmarks"),

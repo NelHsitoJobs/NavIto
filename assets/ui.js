@@ -106,6 +106,7 @@ function toggleAiDrawer(forceState, notifyHost) {
   const next = typeof forceState === "boolean" ? forceState : !aiDrawerOpen;
   aiDrawerOpen = next;
   aiDrawer.classList.toggle("hidden", !next);
+  document.body.classList.toggle("ai-drawer-open", next);
   syncAiDrawerEnabledUi();
   if (notifyHost) {
     sendIpc({ type: "SetLocalAiDrawerOpen", open: next });
@@ -162,7 +163,7 @@ const resourceError = document.getElementById("resource-error");
 const resourceProcessesBody = document.getElementById("resource-processes-body");
 const resourceList = document.getElementById("resource-list");
 const ctxPinTabBtn = document.getElementById("ctx-pin-tab");
-const btnTiling = document.getElementById("btn-tiling");
+const btnSidebarToggle = document.getElementById("btn-sidebar-toggle");
 const tilingOverlay = document.getElementById("tiling-overlay");
 const tilingSplitsEl = document.getElementById("tiling-splits");
 const dockOverlay = document.getElementById("dock-overlay");
@@ -1013,7 +1014,6 @@ function applyBrowserSettings(settings) {
   }
   if (typeof settings.enable_tiling === "boolean") {
     enableTiling = settings.enable_tiling;
-    btnTiling.classList.toggle("hidden", !enableTiling);
     if (!enableTiling && tilingOpen) {
       closeTiling();
     }
@@ -1048,6 +1048,11 @@ function applyBrowserSettings(settings) {
     document.body.classList.add("layout-top");
   }
   const showBar = Boolean(settings.show_bookmarks_bar) && settings.layout_mode !== "sidebar_left";
+  const isSidebar = settings.layout_mode === "sidebar_left";
+  if (btnSidebarToggle) {
+    btnSidebarToggle.classList.toggle("hidden", !isSidebar);
+    btnSidebarToggle.classList.toggle("active", isSidebar && Boolean(settings.sidebar_collapsed));
+  }
   document.body.classList.toggle("with-bookmarks", showBar);
   bookmarksBar.classList.toggle("hidden", !showBar);
   if (showBar) {
@@ -1494,7 +1499,6 @@ function updateTileLayout(root, activeId) {
   const next = new Set();
   collectTiledIds(root, next);
   tiledTabIds = next.size > 1 ? next : new Set();
-  btnTiling.classList.toggle("active", tilingOpen || tiledTabIds.size > 1);
   if (typeof activeId === "number") {
     activeTabId = activeId;
   }
@@ -1503,7 +1507,7 @@ function updateTileLayout(root, activeId) {
 }
 
 function positionTilingOverlay() {
-  if (!tilingOverlay || !btnTiling) {
+  if (!tilingOverlay) {
     return;
   }
   if (document.body.classList.contains("layout-sidebar")) {
@@ -1512,12 +1516,10 @@ function positionTilingOverlay() {
     tilingOverlay.style.left = "";
     return;
   }
-  const btnRect = btnTiling.getBoundingClientRect();
   const shellRect = chromeShell.getBoundingClientRect();
-  const rightPx = Math.max(10, Math.round(window.innerWidth - btnRect.right));
   const topPx = Math.max(0, Math.round(shellRect.bottom + 4));
   tilingOverlay.style.left = "";
-  tilingOverlay.style.right = rightPx + "px";
+  tilingOverlay.style.right = "12px";
   tilingOverlay.style.top = topPx + "px";
 }
 
@@ -1537,7 +1539,6 @@ function openTiling() {
   syncOverlayTopOffset();
   positionTilingOverlay();
   tilingOverlay.classList.remove("hidden");
-  btnTiling.classList.add("active");
   syncChromeOverlayRects();
   sendIpc({ type: "ListWorkspaceSnapshots" });
 }
@@ -1546,7 +1547,6 @@ function closeTiling() {
   const wasOpen = tilingOpen;
   tilingOpen = false;
   tilingOverlay.classList.add("hidden");
-  btnTiling.classList.toggle("active", tiledTabIds.size > 1);
   if (wasOpen) {
     syncChromeOverlayRects();
   }
@@ -1649,6 +1649,7 @@ function closeTabContextMenu() {
 
 let dragMoveRafId = null;
 let pendingDragMove = null;
+let pendingTabsRender = null;
 
 function cancelPendingDragMove() {
   if (dragMoveRafId !== null) {
@@ -1693,6 +1694,11 @@ function resetDragState() {
   draggingTabId = null;
   isDragging = false;
   hideDragOverlays();
+  if (pendingTabsRender) {
+    const queued = pendingTabsRender;
+    pendingTabsRender = null;
+    renderTabs(queued.tabs, queued.activeId);
+  }
 }
 
 function handleTabPointerMove(moveEvent) {
@@ -1746,7 +1752,20 @@ function handleTabPointerMove(moveEvent) {
   }
 
   dockOverlay.classList.add("hidden");
-  if ((enableTabDetach || enableTiling) && absDy > 32 && currentTabs.length > 1) {
+  if (document.body.classList.contains("layout-sidebar")) {
+    const shellRect = chromeShell ? chromeShell.getBoundingClientRect() : null;
+    const exitedSidebar = shellRect
+      ? moveEvent.clientX > shellRect.right + 8 || moveEvent.clientX < shellRect.left - 8
+      : absDx > 24;
+    if ((enableTabDetach || enableTiling) && exitedSidebar && currentTabs.length > 1) {
+      state.mode = "tile-or-detach";
+      detachIndicator.classList.add("hidden");
+      clearDropClasses();
+      state.el.classList.add("dragging");
+      scheduleTabDragMove(state.tabId, moveEvent.screenX, moveEvent.screenY);
+      return;
+    }
+  } else if ((enableTabDetach || enableTiling) && absDy > 24 && currentTabs.length > 1) {
     state.mode = "tile-or-detach";
     detachIndicator.classList.add("hidden");
     clearDropClasses();
@@ -1870,6 +1889,10 @@ window.addEventListener("blur", resetDragState);
 window.addEventListener("dragend", resetDragState);
 
 function renderTabs(tabs, activeId) {
+  if (activeDragState) {
+    pendingTabsRender = { tabs, activeId };
+    return;
+  }
   const prevActiveId = activeTabId;
   const tabSwitched = activeId !== prevActiveId;
   currentTabs = Array.isArray(tabs) ? tabs : [];
@@ -3686,13 +3709,11 @@ document.getElementById("btn-dl-warn-open").addEventListener("click", () => {
   pendingDangerousDownloadId = null;
   dlWarningOverlay.classList.add("hidden");
 });
-btnTiling.addEventListener("click", () => {
-  if (tilingOpen) {
-    closeTiling();
-  } else {
-    openTiling();
-  }
-});
+if (btnSidebarToggle) {
+  btnSidebarToggle.addEventListener("click", () => {
+    sendIpc({ type: "ToggleVerticalTabsCollapsed" });
+  });
+}
 document.getElementById("btn-tiling-close").addEventListener("click", closeTiling);
 document.getElementById("btn-tile-vertical").addEventListener("click", () => {
   sendIpc({ type: "SplitTab", direction: "vertical" });
@@ -3977,7 +3998,7 @@ document.addEventListener("mousedown", (event) => {
   if (resourceOpen && !resourceOverlay.contains(event.target) && (!btnEco || !btnEco.contains(event.target))) {
     closeResourceMonitor(true);
   }
-  if (tilingOpen && !tilingOverlay.contains(event.target) && !btnTiling.contains(event.target)) {
+  if (tilingOpen && !tilingOverlay.contains(event.target)) {
     closeTiling();
   }
   if (findOpen && !findBar.contains(event.target)) {

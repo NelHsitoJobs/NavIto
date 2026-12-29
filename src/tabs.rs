@@ -203,6 +203,36 @@ pub fn detect_tile_zone(panel: PhysRect, px: i32, py: i32) -> Option<DockZone> {
     best.map(|(_, zone)| zone)
 }
 
+pub fn detect_tab_drop_zone(panel: PhysRect, px: i32, py: i32) -> Option<DockZone> {
+    if panel.width == 0 || panel.height == 0 {
+        return None;
+    }
+    let x2 = panel.x + panel.width as i32;
+    let y2 = panel.y + panel.height as i32;
+    if px < panel.x || px >= x2 || py < panel.y || py >= y2 {
+        return None;
+    }
+    if let Some(zone) = detect_tile_zone(panel, px, py) {
+        return Some(zone);
+    }
+    let rx = (px - panel.x) as f64 / panel.width as f64;
+    let ry = (py - panel.y) as f64 / panel.height as f64;
+    let d_left = rx;
+    let d_right = 1.0 - rx;
+    let d_top = ry;
+    let d_bottom = 1.0 - ry;
+    let min_d = d_left.min(d_right).min(d_top).min(d_bottom);
+    Some(if min_d == d_left {
+        DockZone::Left
+    } else if min_d == d_right {
+        DockZone::Right
+    } else if min_d == d_top {
+        DockZone::Top
+    } else {
+        DockZone::Bottom
+    })
+}
+
 pub fn compute_zone_preview_rect(panel: PhysRect, zone: DockZone, gap: f64) -> PhysRect {
     let g = gap.max(0.0);
     let w = panel.width as f64;
@@ -1168,6 +1198,10 @@ impl TabManager {
         None
     }
 
+    pub fn partner_tab_id(&self, tab_id: TabId) -> Option<TabId> {
+        self.order.iter().copied().find(|&id| id != tab_id)
+    }
+
     pub fn preview_tile_hit(
         &self,
         area: PhysRect,
@@ -1185,7 +1219,7 @@ impl TabManager {
             if rect_count == 1 && Some(tab_id) == dragged_tab_id && self.len() <= 1 {
                 continue;
             }
-            if let Some(zone) = detect_tile_zone(rect, px, py) {
+            if let Some(zone) = detect_tab_drop_zone(rect, px, py) {
                 let preview = compute_zone_preview_rect(rect, zone, self.effective_tile_gap());
                 return Some(TilePreviewHit {
                     target_tab_id: tab_id,

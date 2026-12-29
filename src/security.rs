@@ -309,6 +309,7 @@ pub fn is_privileged_command(command: &UiCommand) -> bool {
             | UiCommand::SetMcpEnabled { .. }
             | UiCommand::ToggleMcpPanelAuth
             | UiCommand::SetLocalAiDrawerOpen { .. }
+            | UiCommand::ToggleVerticalTabsCollapsed
             | UiCommand::LocalAiListModels { .. }
             | UiCommand::LocalAiChat { .. }
             | UiCommand::CheckForUpdates

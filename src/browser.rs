@@ -64,6 +64,8 @@ pub const TRANSPARENT_BG: RGBA = (0, 0, 0, 0);
 pub const OPAQUE_BG: RGBA = (11, 12, 14, 255);
 pub const INCOGNITO_BG: RGBA = (11, 12, 14, 255);
 static BACKDROP_IS_TRANSPARENT: AtomicBool = AtomicBool::new(true);
+#[cfg(target_os = "windows")]
+static FULLSCREEN_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 
 fn initial_tab_bg(transparent: bool, backdrop_mode: BackdropMode) -> RGBA {
     if transparent && backdrop_mode != BackdropMode::Solid {
@@ -248,6 +250,8 @@ struct ReconcileSnapshot {
     layout_mode: UiLayoutMode,
     bookmarks: bool,
     collapsed: bool,
+    vertical_tabs: bool,
+    vertical_tabs_collapsed: bool,
     fullscreen: bool,
 }
 
@@ -850,6 +854,8 @@ impl BrowserApp {
             layout_mode: cfg.layout_mode,
             bookmarks: cfg.show_bookmarks_bar,
             collapsed: cfg.sidebar_collapsed,
+            vertical_tabs: cfg.vertical_tabs,
+            vertical_tabs_collapsed: cfg.vertical_tabs_collapsed,
             fullscreen,
         };
         (snap, size, scale)
@@ -893,6 +899,8 @@ impl BrowserApp {
             let _ = backdrop_mode;
             if self.is_fullscreen {
                 win32_clear_webview_region(&self.chrome_ui);
+                let _ = self.chrome_ui.set_visible(false);
+                hide_tile_overlay(&self.tile_overlay);
                 let full_rect = PhysRect {
                     x: 0,
                     y: 0,
@@ -1600,6 +1608,7 @@ impl BrowserApp {
             win32_clear_webview_region(&self.chrome_ui);
             self.set_panel_mode(PanelMode::Closed);
             let _ = self.chrome_ui.set_visible(false);
+            hide_tile_overlay(&self.tile_overlay);
             let active_id = self.tabs.active_id();
             for tab in self.tabs.all_tabs() {
                 if Some(tab.id) != active_id
@@ -1608,13 +1617,64 @@ impl BrowserApp {
                     let _ = wv.set_visible(false);
                 }
             }
+            #[cfg(target_os = "windows")]
+            {
+                use tao::platform::windows::WindowExtWindows;
+                let hwnd = self.window.hwnd();
+                FULLSCREEN_HWND.store(hwnd, Ordering::Relaxed);
+                win32_set_fullscreen_dwm(hwnd, true);
+            }
             self.window
                 .set_fullscreen(Some(Fullscreen::Borderless(self.window.current_monitor())));
+            #[cfg(target_os = "windows")]
+            {
+                use tao::platform::windows::WindowExtWindows;
+                const SWP_NOSIZE: u32 = 0x0001;
+                const SWP_NOMOVE: u32 = 0x0002;
+                const SWP_NOZORDER: u32 = 0x0004;
+                const SWP_FRAMECHANGED: u32 = 0x0020;
+                unsafe extern "system" {
+                    fn SetWindowPos(
+                        hwnd: isize,
+                        hwnd_insert_after: isize,
+                        x: i32,
+                        y: i32,
+                        cx: i32,
+                        cy: i32,
+                        u_flags: u32,
+                    ) -> i32;
+                }
+                let hwnd = self.window.hwnd();
+                if hwnd != 0 {
+                    unsafe {
+                        let _ = SetWindowPos(
+                            hwnd,
+                            0,
+                            0,
+                            0,
+                            0,
+                            0,
+                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED,
+                        );
+                    }
+                }
+            }
             self.recalculate_bounds(self.window.inner_size());
+            self.reconcile_window_geometry(self.window.id());
             if let Some(wv) = self.tabs.active_tab().and_then(|t| t.webview.as_ref()) {
                 move_webview_focus_programmatic(wv);
             }
+            let _ = self.proxy.send_event(AppEvent::ScheduleRecalculateBounds {
+                window_id: self.window.id(),
+            });
         } else {
+            #[cfg(target_os = "windows")]
+            {
+                use tao::platform::windows::WindowExtWindows;
+                let hwnd = self.window.hwnd();
+                FULLSCREEN_HWND.store(0, Ordering::Relaxed);
+                win32_set_fullscreen_dwm(hwnd, false);
+            }
             self.window.set_fullscreen(None);
             if std::mem::take(&mut self.was_maximized_before_fullscreen) {
                 self.window.set_maximized(true);
@@ -1655,6 +1715,7 @@ impl BrowserApp {
             let _ = self.chrome_ui.set_visible(true);
             self.recalculate_bounds(self.window.inner_size());
             self.reconcile_window_geometry(self.window.id());
+            self.sync_tiled_panes_overlay(self.window.id());
             if let Some(wv) = self.tabs.active_tab().and_then(|t| t.webview.as_ref()) {
                 move_webview_focus_programmatic(wv);
             }
@@ -4991,6 +5052,9 @@ impl BrowserApp {
             UiCommand::ToggleBookmarksBar => {
                 self.toggle_bookmarks_bar();
             }
+            UiCommand::ToggleVerticalTabsCollapsed => {
+                self.toggle_vertical_tabs_collapsed();
+            }
             UiCommand::ToggleBookmarkCurrent => {
                 if let Some(tab) = self.tabs.active_tab() {
                     let url = tab.url.clone();
@@ -5178,6 +5242,7 @@ impl BrowserApp {
                 if self.ai_drawer_open != open {
                     self.ai_drawer_open = open;
                     self.reconcile_window_geometry(self.window.id());
+                    self.broadcast_tile_layout();
                 }
             }
             UiCommand::LocalAiListModels { provider, endpoint } => {
@@ -5846,6 +5911,7 @@ impl BrowserApp {
             shortcuts::ShortcutAction::ToggleLocalAi => {
                 self.ai_drawer_open = !self.ai_drawer_open;
                 self.reconcile_window_geometry(self.window.id());
+                self.broadcast_tile_layout();
                 self.send_to_chrome(&HostEvent::ToggleLocalAiDrawer);
             }
         }
@@ -6559,6 +6625,20 @@ impl BrowserApp {
         self.emit_bookmarks();
     }
 
+    fn toggle_vertical_tabs_collapsed(&mut self) {
+        let mut next = self.settings.get().clone();
+        next.sidebar_collapsed = !next.sidebar_collapsed;
+        next.vertical_tabs_collapsed = next.sidebar_collapsed;
+        let updated = self.settings.update(&self.storage, next);
+        self.broadcast_settings(&updated);
+        let main_id = self.window.id();
+        self.reconcile_window_geometry(main_id);
+        let detached_ids: Vec<WindowId> = self.detached_windows.keys().copied().collect();
+        for win_id in detached_ids {
+            self.reconcile_window_geometry(win_id);
+        }
+    }
+
     fn emit_bookmarks(&self) {
         let items = self.storage.list_bookmarks(40).unwrap_or_default();
         let is_current_bookmarked = self
@@ -6733,7 +6813,8 @@ impl BrowserApp {
     fn sync_dividers_for_window(&mut self, window_id: WindowId) {
         if window_id == self.window.id() {
             let (size, _, scale) = win32_client_size_dpi_scale(&self.window);
-            let (_, content) = self.settings.window_rects_physical(size, scale);
+            let (_, raw_content) = self.settings.window_rects_physical(size, scale);
+            let content = effective_content_rect(raw_content, scale, self.ai_drawer_open);
             let divs = if self.is_fullscreen {
                 Vec::new()
             } else {
@@ -6747,7 +6828,8 @@ impl BrowserApp {
             }
         } else if let Some(detached) = self.detached_windows.get_mut(&window_id) {
             let (size, _, scale) = win32_client_size_dpi_scale(&detached.window);
-            let (_, content) = self.settings.window_rects_physical(size, scale);
+            let (_, raw_content) = self.settings.window_rects_physical(size, scale);
+            let content = effective_content_rect(raw_content, scale, detached.ai_drawer_open);
             let divs = detached.tabs.compute_dividers(content);
             detached
                 .split_handles
@@ -6768,7 +6850,8 @@ impl BrowserApp {
     ) {
         if window_id == self.window.id() {
             let (size, _, scale) = win32_client_size_dpi_scale(&self.window);
-            let (_, content) = self.settings.window_rects_physical(size, scale);
+            let (_, raw_content) = self.settings.window_rects_physical(size, scale);
+            let content = effective_content_rect(raw_content, scale, self.ai_drawer_open);
             let area = (
                 content.x as f64,
                 content.y as f64,
@@ -6800,7 +6883,8 @@ impl BrowserApp {
             }
         } else if let Some(detached) = self.detached_windows.get_mut(&window_id) {
             let (size, _, scale) = win32_client_size_dpi_scale(&detached.window);
-            let (_, content) = self.settings.window_rects_physical(size, scale);
+            let (_, raw_content) = self.settings.window_rects_physical(size, scale);
+            let content = effective_content_rect(raw_content, scale, detached.ai_drawer_open);
             let area = (
                 content.x as f64,
                 content.y as f64,
@@ -6843,7 +6927,8 @@ impl BrowserApp {
         if window_id == self.window.id() {
             if let Some(div_rect) = rect {
                 let (size, _, scale) = win32_client_size_dpi_scale(&self.window);
-                let (_, content) = self.settings.window_rects_physical(size, scale);
+                let (_, raw_content) = self.settings.window_rects_physical(size, scale);
+                let content = effective_content_rect(raw_content, scale, self.ai_drawer_open);
                 show_tile_overlay(
                     &self.tile_overlay,
                     &self.chrome_ui,
@@ -6861,7 +6946,8 @@ impl BrowserApp {
         } else if let Some(div_rect) = rect {
             if let Some(detached) = self.detached_windows.get(&window_id) {
                 let (size, _, scale) = win32_client_size_dpi_scale(&detached.window);
-                let (_, content) = self.settings.window_rects_physical(size, scale);
+                let (_, raw_content) = self.settings.window_rects_physical(size, scale);
+                let content = effective_content_rect(raw_content, scale, detached.ai_drawer_open);
                 show_tile_overlay(
                     &detached.tile_overlay,
                     &detached.chrome_ui,
@@ -6949,7 +7035,8 @@ impl BrowserApp {
                 return;
             }
             let (size, _, scale) = win32_client_size_dpi_scale(&self.window);
-            let (_, content) = self.settings.window_rects_physical(size, scale);
+            let (_, raw_content) = self.settings.window_rects_physical(size, scale);
+            let content = effective_content_rect(raw_content, scale, self.ai_drawer_open);
             let raw_panes = self.tabs.raw_visible_pane_rects(content);
             if raw_panes.len() <= 1 {
                 win32_clear_webview_region(&self.tile_overlay);
@@ -7005,7 +7092,8 @@ impl BrowserApp {
             return;
         };
         let (size, _, scale) = win32_client_size_dpi_scale(&detached.window);
-        let (_, content) = self.settings.window_rects_physical(size, scale);
+        let (_, raw_content) = self.settings.window_rects_physical(size, scale);
+        let content = effective_content_rect(raw_content, scale, detached.ai_drawer_open);
         let raw_panes = detached.tabs.raw_visible_pane_rects(content);
         if raw_panes.len() <= 1 {
             win32_clear_webview_region(&detached.tile_overlay);
@@ -8133,7 +8221,8 @@ impl BrowserApp {
             };
             let outer_size = self.window.outer_size();
             let (size, _, scale) = win32_client_size_dpi_scale(&self.window);
-            let (_, content) = self.settings.window_rects_physical(size, scale);
+            let (_, raw_content) = self.settings.window_rects_physical(size, scale);
+            let content = effective_content_rect(raw_content, scale, self.ai_drawer_open);
             let screen_rect = screen_content_rect(&self.window, content);
             let hit = if self.settings.get().enable_tiling
                 && cx >= screen_rect.x
@@ -8154,7 +8243,8 @@ impl BrowserApp {
             };
             let outer_size = detached.window.outer_size();
             let (size, _, scale) = win32_client_size_dpi_scale(&detached.window);
-            let (_, content) = self.settings.window_rects_physical(size, scale);
+            let (_, raw_content) = self.settings.window_rects_physical(size, scale);
+            let content = effective_content_rect(raw_content, scale, detached.ai_drawer_open);
             let screen_rect = screen_content_rect(&detached.window, content);
             let hit = if self.settings.get().enable_tiling
                 && cx >= screen_rect.x
@@ -8192,8 +8282,17 @@ impl BrowserApp {
         }
 
         if let Some(hit) = preview_hit {
-            if hit.target_tab_id != tab_id {
-                self.tile_drag_target = Some((window_id, hit.target_tab_id, hit.zone));
+            let resolved_target = if hit.target_tab_id != tab_id {
+                Some(hit.target_tab_id)
+            } else if window_id == self.window.id() {
+                self.tabs.partner_tab_id(tab_id)
+            } else {
+                self.detached_windows
+                    .get(&window_id)
+                    .and_then(|d| d.tabs.partner_tab_id(tab_id))
+            };
+            if let Some(target_id) = resolved_target {
+                self.tile_drag_target = Some((window_id, target_id, hit.zone));
                 self.show_tile_overlay_for_window(window_id, content, hit, scale);
             } else {
                 self.tile_drag_target = None;
@@ -8233,7 +8332,8 @@ impl BrowserApp {
             }
         } else if window_id == self.window.id() {
             let (size, _, scale) = win32_client_size_dpi_scale(&self.window);
-            let (_, content) = self.settings.window_rects_physical(size, scale);
+            let (_, raw_content) = self.settings.window_rects_physical(size, scale);
+            let content = effective_content_rect(raw_content, scale, self.ai_drawer_open);
             let screen_rect = screen_content_rect(&self.window, content);
             if cx >= screen_rect.x
                 && cx < screen_rect.x + screen_rect.width as i32
@@ -8250,7 +8350,8 @@ impl BrowserApp {
             }
         } else if let Some(detached) = self.detached_windows.get(&window_id) {
             let (size, _, scale) = win32_client_size_dpi_scale(&detached.window);
-            let (_, content) = self.settings.window_rects_physical(size, scale);
+            let (_, raw_content) = self.settings.window_rects_physical(size, scale);
+            let content = effective_content_rect(raw_content, scale, detached.ai_drawer_open);
             let screen_rect = screen_content_rect(&detached.window, content);
             if cx >= screen_rect.x
                 && cx < screen_rect.x + screen_rect.width as i32
@@ -8270,12 +8371,25 @@ impl BrowserApp {
             None
         };
 
-        let Some((target_tab_id, zone)) = resolved else {
+        let Some((raw_target_tab_id, zone)) = resolved else {
             return;
         };
-        if target_tab_id == tab_id {
+        let target_tab_id = if raw_target_tab_id != tab_id {
+            raw_target_tab_id
+        } else if window_id == self.window.id() {
+            let Some(partner) = self.tabs.partner_tab_id(tab_id) else {
+                return;
+            };
+            partner
+        } else if let Some(partner) = self
+            .detached_windows
+            .get(&window_id)
+            .and_then(|d| d.tabs.partner_tab_id(tab_id))
+        {
+            partner
+        } else {
             return;
-        }
+        };
         if window_id == self.window.id() {
             self.ensure_tab_webview_loaded(tab_id);
             self.ensure_tab_webview_loaded(target_tab_id);
@@ -9151,6 +9265,7 @@ impl BrowserApp {
                 }
                 if should_send {
                     self.reconcile_window_geometry(window_id);
+                    self.sync_tiled_panes_overlay(window_id);
                     if let Some(detached) = self.detached_windows.get(&window_id) {
                         send_event_to_webview(
                             &detached.chrome_ui,
@@ -9902,7 +10017,11 @@ impl BrowserApp {
                 }
                 if changed {
                     self.reconcile_window_geometry(window_id);
+                    self.sync_tiled_panes_overlay(window_id);
                 }
+            }
+            UiCommand::ToggleVerticalTabsCollapsed => {
+                self.toggle_vertical_tabs_collapsed();
             }
             UiCommand::ListPasswords => {
                 let event = match self.passwords.list_summaries(&self.storage) {
@@ -12058,15 +12177,19 @@ unsafe extern "system" fn exit_sizemove_subclass_proc(
     if msg == WM_NCCALCSIZE {
         if wparam != 0 && lparam != 0 && unsafe { IsZoomed(hwnd) } != 0 {
             let params = unsafe { &mut *(lparam as *mut NcCalcSizeParams) };
-            let raw_dpi = unsafe { GetDpiForWindow(hwnd) };
-            let dpi = if raw_dpi == 0 { 96 } else { raw_dpi };
-            let pad = unsafe { GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi) };
-            let frame_x = unsafe { GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi) } + pad;
-            let frame_y = unsafe { GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi) } + pad;
-            params.rgrc[0].left += frame_x;
-            params.rgrc[0].top += frame_y;
-            params.rgrc[0].right -= frame_x;
-            params.rgrc[0].bottom -= frame_y;
+            let is_fs = FULLSCREEN_HWND.load(Ordering::Relaxed) == hwnd
+                || win32_rect_covers_monitor(hwnd, &params.rgrc[0]);
+            if !is_fs {
+                let raw_dpi = unsafe { GetDpiForWindow(hwnd) };
+                let dpi = if raw_dpi == 0 { 96 } else { raw_dpi };
+                let pad = unsafe { GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi) };
+                let frame_x = unsafe { GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi) } + pad;
+                let frame_y = unsafe { GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi) } + pad;
+                params.rgrc[0].left += frame_x;
+                params.rgrc[0].top += frame_y;
+                params.rgrc[0].right -= frame_x;
+                params.rgrc[0].bottom -= frame_y;
+            }
         }
         return 0;
     }
@@ -13742,6 +13865,80 @@ fn forget_window_backdrop(hwnd: isize) {
 }
 
 #[cfg(target_os = "windows")]
+fn win32_rect_covers_monitor(hwnd: isize, rc: &windows::Win32::Foundation::RECT) -> bool {
+    #[repr(C)]
+    struct MonitorInfo {
+        cb_size: u32,
+        rc_monitor: windows::Win32::Foundation::RECT,
+        rc_work: windows::Win32::Foundation::RECT,
+        dw_flags: u32,
+    }
+    const MONITOR_DEFAULTTONEAREST: u32 = 2;
+    unsafe extern "system" {
+        fn MonitorFromWindow(hwnd: isize, dw_flags: u32) -> isize;
+        fn GetMonitorInfoW(h_monitor: isize, lpmi: *mut MonitorInfo) -> i32;
+    }
+    let hmon = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
+    if hmon == 0 {
+        return false;
+    }
+    let mut info = MonitorInfo {
+        cb_size: std::mem::size_of::<MonitorInfo>() as u32,
+        rc_monitor: windows::Win32::Foundation::RECT::default(),
+        rc_work: windows::Win32::Foundation::RECT::default(),
+        dw_flags: 0,
+    };
+    if unsafe { GetMonitorInfoW(hmon, &mut info) } == 0 {
+        return false;
+    }
+    rc.left <= info.rc_monitor.left
+        && rc.top <= info.rc_monitor.top
+        && rc.right >= info.rc_monitor.right
+        && rc.bottom >= info.rc_monitor.bottom
+}
+
+#[cfg(target_os = "windows")]
+fn win32_set_fullscreen_dwm(hwnd: isize, fullscreen: bool) {
+    if hwnd == 0 || win32_os_build() < 22000 {
+        return;
+    }
+    const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
+    const DWMWA_BORDER_COLOR: u32 = 34;
+    const DWMWCP_DONOTROUND: i32 = 1;
+    const DWMWCP_ROUND: i32 = 2;
+    const DWMWA_COLOR_NONE: u32 = 0xFFFF_FFFE;
+    #[link(name = "dwmapi")]
+    unsafe extern "system" {
+        fn DwmSetWindowAttribute(
+            hwnd: isize,
+            dw_attribute: u32,
+            pv_attribute: *const i32,
+            cb_attribute: u32,
+        ) -> i32;
+    }
+    let corner_pref: i32 = if fullscreen {
+        DWMWCP_DONOTROUND
+    } else {
+        DWMWCP_ROUND
+    };
+    let border_color: i32 = DWMWA_COLOR_NONE as i32;
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            &corner_pref,
+            std::mem::size_of::<i32>() as u32,
+        );
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_BORDER_COLOR,
+            &border_color,
+            std::mem::size_of::<i32>() as u32,
+        );
+    }
+}
+
+#[cfg(target_os = "windows")]
 fn apply_window_backdrop(
     hwnd: isize,
     mode: BackdropMode,
@@ -14119,6 +14316,14 @@ struct PeekLayout {
     backdrop: PhysRect,
     header: PhysRect,
     webview: PhysRect,
+}
+
+fn effective_content_rect(content: PhysRect, scale: f64, ai_drawer_open: bool) -> PhysRect {
+    if ai_drawer_open {
+        compute_ai_drawer_rect(content, scale).0
+    } else {
+        content
+    }
 }
 
 fn compute_ai_drawer_rect(content: PhysRect, scale: f64) -> (PhysRect, PhysRect) {
