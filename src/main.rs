@@ -13,6 +13,7 @@ mod google_sync;
 mod importer;
 mod ipc;
 mod mcp;
+mod os_integration;
 mod passwords;
 mod permissions;
 mod popup;
@@ -338,6 +339,22 @@ fn main() {
                 ..
             } => {
                 app.handle_moved(window_id);
+            }
+            Event::WindowEvent {
+                window_id,
+                event: WindowEvent::Focused(focused),
+                ..
+            } => {
+                app.handle_window_focused(window_id, focused);
+            }
+            Event::WindowEvent {
+                window_id,
+                event: WindowEvent::KeyboardInput { event: key_ev, .. },
+                ..
+            } => {
+                if key_ev.state == tao::event::ElementState::Pressed {
+                    app.handle_host_key_pressed(window_id, key_ev.physical_key, target);
+                }
             }
             Event::UserEvent(app_event) => {
                 if matches!(app.handle_event(app_event, target), FlowAction::Exit) {

@@ -68,6 +68,15 @@ pub enum AppEvent {
     FullscreenChanged {
         fullscreen: bool,
     },
+    TabZoomFactorChanged {
+        window_id: WindowId,
+        tab_id: TabId,
+        factor: f64,
+    },
+    IncognitoRevealTab {
+        window_id: WindowId,
+        tab_id: TabId,
+    },
     DownloadStarted {
         id: DownloadId,
         url: String,
@@ -627,6 +636,14 @@ pub struct BrowserSettings {
     pub https_only_mode: bool,
     #[serde(default = "default_true")]
     pub webrtc_ip_protection: bool,
+    #[serde(default = "default_true")]
+    pub hardware_acceleration: bool,
+    #[serde(default = "default_search_engine")]
+    pub search_engine: String,
+    #[serde(default)]
+    pub custom_search_url: String,
+    #[serde(default = "default_startup_behavior")]
+    pub startup_behavior: String,
     #[serde(default)]
     pub file_manager_path: Option<String>,
     #[serde(default)]
@@ -675,6 +692,14 @@ fn default_startup_mode() -> String {
     "newtab".to_string()
 }
 
+fn default_search_engine() -> String {
+    "google".to_string()
+}
+
+fn default_startup_behavior() -> String {
+    "new_tab".to_string()
+}
+
 fn default_tiling_gap() -> u32 {
     4
 }
@@ -701,6 +726,10 @@ impl Default for BrowserSettings {
             block_local_network_scan: true,
             https_only_mode: true,
             webrtc_ip_protection: true,
+            hardware_acceleration: true,
+            search_engine: default_search_engine(),
+            custom_search_url: String::new(),
+            startup_behavior: default_startup_behavior(),
             file_manager_path: None,
             mcp_enabled: false,
             mcp_allow_interactions: false,
@@ -1269,6 +1298,8 @@ pub enum HostEvent {
     ZoomChanged {
         domain: String,
         factor: f64,
+        #[serde(default)]
+        percent: u32,
     },
     SettingsUpdated {
         settings: BrowserSettings,
@@ -2325,6 +2356,7 @@ mod tests {
                 HostEvent::ZoomChanged {
                     domain: "youtube.com".to_string(),
                     factor: 1.25,
+                    percent: 125,
                 },
                 "ZoomChanged",
             ),

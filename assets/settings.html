@@ -23,6 +23,13 @@
           </svg>
           <span data-i18n="set.nav_appearance">Appearance &amp; Layout</span>
         </button>
+        <button class="nav-item" type="button" data-section="browsing">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="11" cy="11" r="6.5" />
+            <path d="M20 20l-4.2-4.2" />
+          </svg>
+          <span data-i18n="set.nav_browsing">Browsing</span>
+        </button>
         <button class="nav-item" type="button" data-section="profile">
           <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">
             <circle cx="12" cy="8.2" r="3.6" />
@@ -338,6 +345,70 @@
         </div>
       </section>
 
+      <section id="sec-browsing" class="panel-section hidden">
+        <header class="section-header">
+          <h1 data-i18n="set.h_browsing">Browsing &amp; Performance</h1>
+          <p data-i18n="set.p_browsing">Configure your search engine, startup behavior, GPU acceleration, and default app associations.</p>
+        </header>
+
+        <div class="card">
+          <div class="card-block">
+            <h2 data-i18n="set.search_title">Search Engine</h2>
+            <p class="card-sub" data-i18n="set.search_sub">Used for omnibox queries and New Tab searches.</p>
+          </div>
+          <label class="field">
+            <span data-i18n="set.search_engine_label">Default search engine</span>
+            <select id="search-engine-select" class="compact-select">
+              <option value="google">Google</option>
+              <option value="duckduckgo">DuckDuckGo</option>
+              <option value="brave">Brave Search</option>
+              <option value="startpage">Startpage</option>
+              <option value="qwant">Qwant</option>
+              <option value="bing">Bing</option>
+              <option value="ecosia">Ecosia</option>
+              <option value="custom" data-i18n="set.search_opt_custom">Custom URL (https://...%s)</option>
+            </select>
+          </label>
+          <label id="custom-search-url-row" class="field hidden">
+            <span data-i18n="set.custom_search_label">Custom search URL</span>
+            <input id="custom-search-url" type="url" placeholder="https://example.com/search?q=%s" data-i18n-placeholder="set.custom_search_ph" />
+          </label>
+          <div class="card-divider"></div>
+          <label class="field">
+            <span data-i18n="set.startup_label">On startup</span>
+            <select id="startup-behavior-select" class="compact-select">
+              <option value="new_tab" data-i18n="set.startup_newtab">Open New Tab page</option>
+              <option value="restore_session" data-i18n="set.startup_restore">Restore previous session</option>
+            </select>
+          </label>
+        </div>
+
+        <div class="card">
+          <div class="card-block">
+            <h2 data-i18n="set.perf_title">Performance</h2>
+            <p class="card-sub" data-i18n="set.perf_sub">Changes to rendering flags take effect on the next launch.</p>
+          </div>
+          <label class="switch-row">
+            <div class="switch-info">
+              <span class="row-label" data-i18n="set.hw_accel_label">Hardware Acceleration</span>
+              <span class="row-hint" data-i18n="set.hw_accel_hint">Uses GPU rasterization and Direct3D 11. Requires restart to apply.</span>
+            </div>
+            <input id="hardware-acceleration" type="checkbox" checked />
+            <span class="switch-track"><span class="switch-thumb"></span></span>
+          </label>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <div class="card-block">
+              <h2 data-i18n="set.default_app_title">Default Browser &amp; PDF Viewer</h2>
+              <p class="card-sub" data-i18n="set.default_app_sub">Registers NavIto under your user account (no administrator rights needed) and opens Windows Default Apps.</p>
+            </div>
+            <button id="btn-set-default-browser" class="btn primary" type="button" data-i18n="set.default_app_btn">Set as Default Browser / PDF Viewer</button>
+          </div>
+        </div>
+      </section>
+
       <section id="sec-profile" class="panel-section hidden">
         <header class="section-header">
           <h1 data-i18n="set.h_profile">Profile &amp; Google Sync</h1>
@@ -549,7 +620,7 @@
           <label class="switch-row">
             <div class="switch-info">
               <span class="row-label" data-i18n="set.webrtc_label">WebRTC IP leak protection</span>
-              <span class="row-hint" data-i18n="set.webrtc_hint">Restricts WebRTC to public interfaces to hide your LAN IP</span>
+              <span class="row-hint" data-i18n="set.webrtc_hint">Restricts WebRTC to public interfaces to hide your LAN IP. Requires restart to apply.</span>
             </div>
             <input id="webrtc-ip-protection" type="checkbox" checked />
             <span class="switch-track"><span class="switch-thumb"></span></span>

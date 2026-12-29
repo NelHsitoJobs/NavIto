@@ -6,7 +6,6 @@ use crate::browser::APP_NEWTAB_URL;
 use crate::ipc::{SearchResult, SearchSource};
 use crate::storage::Storage;
 
-pub const DEFAULT_SEARCH_ENGINE_TEMPLATE: &str = "https://www.google.com/search?q={query}";
 const MAX_MATH_DEPTH: usize = 32;
 
 struct BangEntry {
@@ -55,20 +54,75 @@ const BANGS: [BangEntry; 6] = [
     },
 ];
 
+pub fn build_search_url(query: &str, engine: &str, custom_url: Option<&str>) -> String {
+    let encoded = encode_query_component(query);
+    let normalized = engine.trim().to_ascii_lowercase();
+    let template = match normalized.as_str() {
+        "duckduckgo" => "https://duckduckgo.com/?q=%s",
+        "brave" => "https://search.brave.com/search?q=%s",
+        "startpage" => "https://www.startpage.com/sp/search?query=%s",
+        "qwant" => "https://www.qwant.com/?q=%s",
+        "bing" => "https://www.bing.com/search?q=%s",
+        "ecosia" => "https://www.ecosia.org/search?q=%s",
+        "custom" => {
+            if let Some(url) = custom_url
+                && crate::security::is_valid_custom_search_url(url)
+            {
+                return url.trim().replace("%s", &encoded);
+            }
+            "https://www.google.com/search?q=%s"
+        }
+        _ => "https://www.google.com/search?q=%s",
+    };
+    template.replace("%s", &encoded)
+}
+
+fn engine_display_name(engine: &str) -> &'static str {
+    match engine.trim().to_ascii_lowercase().as_str() {
+        "duckduckgo" => "DuckDuckGo",
+        "brave" => "Brave Search",
+        "startpage" => "Startpage",
+        "qwant" => "Qwant",
+        "bing" => "Bing",
+        "ecosia" => "Ecosia",
+        "custom" => "Custom",
+        _ => "Google",
+    }
+}
+
 pub struct SearchEngine {
-    engine_template: String,
+    engine_name: String,
+    custom_url: String,
 }
 
 impl Default for SearchEngine {
     fn default() -> Self {
         Self {
-            engine_template: DEFAULT_SEARCH_ENGINE_TEMPLATE.to_string(),
+            engine_name: "google".to_string(),
+            custom_url: String::new(),
         }
     }
 }
 
 impl SearchEngine {
     // --- Resolución de entradas ---
+
+    pub fn set_engine(&mut self, engine: &str, custom_url: &str) {
+        let normalized = engine.trim().to_ascii_lowercase();
+        self.engine_name = match normalized.as_str() {
+            "google" | "duckduckgo" | "brave" | "startpage" | "qwant" | "bing" | "ecosia"
+            | "custom" => normalized,
+            _ => "google".to_string(),
+        };
+        if crate::security::is_valid_custom_search_url(custom_url) {
+            self.custom_url = custom_url.trim().to_string();
+        } else {
+            self.custom_url.clear();
+            if self.engine_name == "custom" {
+                self.engine_name = "google".to_string();
+            }
+        }
+    }
 
     pub fn resolve_input(&self, raw: &str) -> String {
         let trimmed = raw.trim();
@@ -94,8 +148,12 @@ impl SearchEngine {
     }
 
     pub fn build_search_url(&self, query: &str) -> String {
-        let encoded = encode_query_component(query);
-        self.engine_template.replace("{query}", &encoded)
+        let custom = if self.custom_url.is_empty() {
+            None
+        } else {
+            Some(self.custom_url.as_str())
+        };
+        build_search_url(query, &self.engine_name, custom)
     }
 
     pub fn inline_autocomplete(&self, storage: &Storage, raw_prefix: &str) -> Option<String> {
@@ -199,8 +257,9 @@ impl SearchEngine {
             });
         }
         let target_url = self.build_search_url(query);
+        let label = engine_display_name(&self.engine_name);
         Some(SearchResult {
-            title: format!("Search Google: {query}"),
+            title: format!("Search {label}: {query}"),
             url: target_url,
             source: SearchSource::WebSuggestion,
             score: 0.2,
@@ -547,5 +606,49 @@ mod tests {
         );
         assert_eq!(engine.inline_autocomplete(&storage, "y"), None);
         assert_eq!(engine.inline_autocomplete(&storage, "zzz"), None);
+    }
+
+    #[test]
+    fn builds_search_urls_for_all_engines_and_custom_validation() {
+        assert_eq!(
+            build_search_url("rust lang", "google", None),
+            "https://www.google.com/search?q=rust+lang"
+        );
+        assert_eq!(
+            build_search_url("rust lang", "duckduckgo", None),
+            "https://duckduckgo.com/?q=rust+lang"
+        );
+        assert_eq!(
+            build_search_url("rust lang", "brave", None),
+            "https://search.brave.com/search?q=rust+lang"
+        );
+        assert_eq!(
+            build_search_url("rust lang", "startpage", None),
+            "https://www.startpage.com/sp/search?query=rust+lang"
+        );
+        assert_eq!(
+            build_search_url("rust lang", "qwant", None),
+            "https://www.qwant.com/?q=rust+lang"
+        );
+        assert_eq!(
+            build_search_url("rust lang", "bing", None),
+            "https://www.bing.com/search?q=rust+lang"
+        );
+        assert_eq!(
+            build_search_url("rust lang", "ecosia", None),
+            "https://www.ecosia.org/search?q=rust+lang"
+        );
+        assert_eq!(
+            build_search_url(
+                "rust/wry",
+                "custom",
+                Some("https://kagi.com/search?q=%s")
+            ),
+            "https://kagi.com/search?q=rust%2Fwry"
+        );
+        assert_eq!(
+            build_search_url("rust", "custom", Some("http://insecure.example/?q=%s")),
+            "https://www.google.com/search?q=rust"
+        );
     }
 }

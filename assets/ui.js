@@ -48,6 +48,11 @@ const btnEco = document.getElementById("btn-eco");
 const btnEcoOverlay = document.getElementById("btn-eco-overlay");
 const shieldBadge = document.getElementById("shield-badge");
 const btnZoomPill = document.getElementById("btn-zoom-pill");
+const zoomToast = document.getElementById("zoom-toast");
+const zoomToastPct = document.getElementById("zoom-toast-pct");
+const btnZoomToastReset = document.getElementById("btn-zoom-toast-reset");
+let zoomToastTimer = null;
+let zoomToastFadeTimer = null;
 const btnPin = document.getElementById("btn-pin");
 const incognitoBadge = document.getElementById("incognito-badge");
 const btnMcpPill = document.getElementById("btn-mcp-pill");
@@ -1674,7 +1679,7 @@ function handleTabPointerMove(moveEvent) {
   state.el.classList.add("dragging");
   const target = computeDropTarget(moveEvent.clientX, moveEvent.clientY);
   state.dropIndex = target.index;
-  if (target.node) {
+  if (target.node && target.node.dataset.tabId !== String(state.tabId)) {
     target.node.classList.add(target.position === "before" ? "drop-before" : "drop-after");
   }
 }
@@ -1731,7 +1736,10 @@ function handleTabPointerUp(upEvent) {
       newIndex -= 1;
     }
     if (fromIndex >= 0 && newIndex !== fromIndex) {
-      sendIpc({ type: "ReorderTab", tab_id: snapshot.tabId, new_index: Math.max(0, newIndex) });
+      const targetTab = currentTabs[newIndex];
+      if (!targetTab || targetTab.id !== snapshot.tabId) {
+        sendIpc({ type: "ReorderTab", tab_id: snapshot.tabId, new_index: Math.max(0, newIndex) });
+      }
     }
   }
 }
@@ -1767,6 +1775,7 @@ window.addEventListener("pointermove", handleTabPointerMove);
 window.addEventListener("pointerup", handleTabPointerUp);
 window.addEventListener("pointercancel", resetDragState);
 window.addEventListener("blur", resetDragState);
+window.addEventListener("dragend", resetDragState);
 
 function renderTabs(tabs, activeId) {
   const prevActiveId = activeTabId;
@@ -2174,14 +2183,29 @@ function closeFind() {
   sendIpc({ type: "ClearFind" });
 }
 
-function updateZoomPill(factor) {
+function updateZoomPill(factor, percent) {
   const num = Number(factor || 1);
-  const pct = Math.round(num * 100);
+  const pct = Number.isFinite(Number(percent)) && Number(percent) > 0
+    ? Math.round(Number(percent))
+    : Math.round(num * 100);
   if (pct === 100) {
     btnZoomPill.classList.add("hidden");
   } else {
     btnZoomPill.textContent = pct + "%";
     btnZoomPill.classList.remove("hidden");
+  }
+  if (zoomToast && zoomToastPct) {
+    zoomToastPct.textContent = pct + "%";
+    zoomToast.classList.remove("hidden", "fading");
+    clearTimeout(zoomToastTimer);
+    clearTimeout(zoomToastFadeTimer);
+    zoomToastTimer = setTimeout(() => {
+      zoomToast.classList.add("fading");
+      zoomToastFadeTimer = setTimeout(() => {
+        zoomToast.classList.add("hidden");
+        zoomToast.classList.remove("fading");
+      }, 240);
+    }, 1800);
   }
 }
 
@@ -2889,7 +2913,7 @@ window.__rustyNavReceive = (event) => {
   } else if (event.type === "PromptPermission") {
     showPermissionBanner(event);
   } else if (event.type === "ZoomChanged") {
-    updateZoomPill(event.factor);
+    updateZoomPill(event.factor, event.percent);
   } else if (event.type === "SettingsUpdated") {
     applyBrowserSettings(event.settings);
   } else if (event.type === "TileLayoutUpdated") {
@@ -3274,6 +3298,9 @@ if (btnEcoOverlay) {
 }
 window.addEventListener("beforeunload", stopResourcePolling);
 btnZoomPill.addEventListener("click", () => sendIpc({ type: "ResetZoom" }));
+if (btnZoomToastReset) {
+  btnZoomToastReset.addEventListener("click", () => sendIpc({ type: "ResetZoom" }));
+}
 btnPin.addEventListener("click", () => {
   closeMoreMenu();
   sendIpc({ type: "ToggleAlwaysOnTop" });

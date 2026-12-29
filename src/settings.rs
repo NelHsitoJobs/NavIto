@@ -38,6 +38,14 @@ impl SettingsManager {
             &current.theme_accent,
             &current.startup_mode,
         );
+        storage.sync_browser_8a_columns(
+            SETTING_BROWSER_CONFIG,
+            current.hardware_acceleration,
+            current.webrtc_ip_protection,
+            &current.search_engine,
+            &current.custom_search_url,
+            &current.startup_behavior,
+        );
 
         Self { current }
     }
@@ -58,6 +66,14 @@ impl SettingsManager {
             sanitized.transparent_mode,
             &sanitized.theme_accent,
             &sanitized.startup_mode,
+        );
+        storage.sync_browser_8a_columns(
+            SETTING_BROWSER_CONFIG,
+            sanitized.hardware_acceleration,
+            sanitized.webrtc_ip_protection,
+            &sanitized.search_engine,
+            &sanitized.custom_search_url,
+            &sanitized.startup_behavior,
         );
         self.current = sanitized.clone();
         sanitized
@@ -349,11 +365,31 @@ pub fn sanitize_settings(mut settings: BrowserSettings) -> BrowserSettings {
         "en".to_string()
     };
     let startup = settings.startup_mode.trim().to_ascii_lowercase();
-    settings.startup_mode = if startup == "restore" {
-        "restore".to_string()
+    let behavior = settings.startup_behavior.trim().to_ascii_lowercase();
+    if behavior == "restore_session" || (behavior != "new_tab" && startup == "restore") {
+        settings.startup_behavior = "restore_session".to_string();
+        settings.startup_mode = "restore".to_string();
+    } else if startup == "restore" && behavior == "new_tab" {
+        settings.startup_behavior = "restore_session".to_string();
     } else {
-        "newtab".to_string()
+        settings.startup_behavior = "new_tab".to_string();
+        settings.startup_mode = "newtab".to_string();
+    }
+    let engine = settings.search_engine.trim().to_ascii_lowercase();
+    settings.search_engine = match engine.as_str() {
+        "google" | "duckduckgo" | "brave" | "startpage" | "qwant" | "bing" | "ecosia"
+        | "custom" => engine,
+        _ => "google".to_string(),
     };
+    let custom_url = settings.custom_search_url.trim().to_string();
+    if crate::security::is_valid_custom_search_url(&custom_url) {
+        settings.custom_search_url = custom_url;
+    } else {
+        settings.custom_search_url = String::new();
+        if settings.search_engine == "custom" {
+            settings.search_engine = "google".to_string();
+        }
+    }
     if settings.theme_accent.trim().is_empty() {
         settings.theme_accent = "#6c5ce7".to_string();
     }

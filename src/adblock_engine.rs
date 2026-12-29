@@ -24,7 +24,7 @@ pub const SETTING_ADBLOCK_UPDATED_AT: &str = "adblock_lists_updated_at";
 pub const ADBLOCK_AUTO_REFRESH_SECS: i64 = 7 * 24 * 60 * 60;
 const ENGINE_CACHE_FILE: &str = "engine.dat";
 const MAX_DOMAIN_COSMETIC_SELECTORS: usize = 250;
-const YOUTUBE_COMPANION_COSMETIC_RULE: &str = "#player-ads, ytd-companion-slot-renderer, ytd-action-companion-ad-renderer, ytd-ad-slot-renderer, ytd-in-feed-ad-layout-renderer, ytd-promoted-sparkles-web-renderer, ytd-engagement-panel-section-list-renderer[target-id=\"engagement-panel-ads\"], .ytp-ad-module, .ytp-ad-overlay-container, #masthead-ad { display: none !important; }";
+const YOUTUBE_COMPANION_COSMETIC_RULE: &str = "#player-ads, ytd-companion-slot-renderer, ytd-action-companion-ad-renderer, ytd-ad-slot-renderer, ytd-in-feed-ad-layout-renderer, ytd-promoted-sparkles-web-renderer, ytd-engagement-panel-section-list-renderer[target-id=\"engagement-panel-ads\"], .ytp-ad-overlay-container, .ytp-ad-image-overlay, #masthead-ad { display: none !important; }";
 
 const TRANSPARENT_1X1_GIF: &[u8] = &[
     0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x01, 0x00, 0x01, 0x00, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00,
@@ -147,6 +147,17 @@ pub const YOUTUBE_ADBLOCK_JS: &str = r#"(() => {
     return obj;
   }
 
+  const origJsonParse = JSON.parse;
+  JSON.parse = function (text, reviver) {
+    const result = origJsonParse.call(this, text, reviver);
+    if (result && typeof result === 'object') {
+      if ('adPlacements' in result || 'playerAds' in result || 'adSlots' in result || 'adBreakHeartbeatParams' in result) {
+        pruneAds(result);
+      }
+    }
+    return result;
+  };
+
   let currentPlayerResponse = pruneAds(window.ytInitialPlayerResponse);
   try {
     Object.defineProperty(window, 'ytInitialPlayerResponse', {
@@ -229,8 +240,8 @@ pub const YOUTUBE_ADBLOCK_JS: &str = r#"(() => {
       'ytd-display-ad-renderer',
       'ytd-engagement-panel-section-list-renderer[target-id="engagement-panel-ads"]',
       '#masthead-ad',
-      '.ytp-ad-module',
       '.ytp-ad-overlay-container',
+      '.ytp-ad-image-overlay',
       '.ytd-merch-shelf-renderer'
     ].join(', ') + ' { display: none !important; }';
     (document.head || document.documentElement).appendChild(style);
@@ -245,19 +256,37 @@ pub const YOUTUBE_ADBLOCK_JS: &str = r#"(() => {
     }
   }
 
+  let wasAdShowing = false;
+  let prevMuted = false;
+
   function handlePlaybackAndEnforcement() {
     injectYoutubeCss();
     const player = document.getElementById('movie_player');
     const video = document.querySelector('#movie_player video') || document.querySelector('video');
-    if (player && player.classList.contains('ad-showing')) {
+    const adShowing = Boolean(player && player.classList.contains('ad-showing'));
+    if (adShowing) {
       if (video) {
+        if (!wasAdShowing) {
+          prevMuted = Boolean(video.muted);
+        }
         video.muted = true;
+        try {
+          video.playbackRate = 16;
+        } catch (_) {}
         if (Number.isFinite(video.duration) && video.duration > 0) {
-          video.currentTime = video.duration;
+          video.currentTime = Math.max(0, video.duration - 0.1);
         }
       }
+      wasAdShowing = true;
       clickSkipAdButton();
     } else {
+      if (wasAdShowing && video) {
+        try {
+          video.playbackRate = 1;
+        } catch (_) {}
+        video.muted = prevMuted;
+      }
+      wasAdShowing = false;
       clickSkipAdButton();
     }
 
@@ -322,8 +351,8 @@ const DEFAULT_FILTER_RULES: &[&str] = &[
     "youtube.com##ytd-engagement-panel-section-list-renderer[target-id=\"engagement-panel-ads\"]",
     "youtube.com###player-ads",
     "youtube.com###masthead-ad",
-    "youtube.com##.ytp-ad-module",
     "youtube.com##.ytp-ad-overlay-container",
+    "youtube.com##.ytp-ad-image-overlay",
 ];
 
 // --- Directorios locales ~/.navito/adblock/ ---
@@ -1845,12 +1874,19 @@ mod tests {
     #[test]
     fn enforces_top_frame_guard_companion_ads_and_cosmetic_cap() {
         assert!(YOUTUBE_ADBLOCK_JS.contains("if (window !== window.top) return;"));
+        assert!(!YOUTUBE_ADBLOCK_JS.contains(".ytp-ad-module"));
+        assert!(YOUTUBE_ADBLOCK_JS.contains("ytInitialPlayerResponse"));
+        assert!(YOUTUBE_ADBLOCK_JS.contains("Object.defineProperty(window, 'ytInitialPlayerResponse'"));
+        assert!(YOUTUBE_ADBLOCK_JS.contains("JSON.parse = function"));
+        assert!(YOUTUBE_ADBLOCK_JS.contains("playbackRate = 16"));
+        assert!(YOUTUBE_ADBLOCK_JS.contains("video.duration - 0.1"));
 
         let (_storage, shields) = test_shields();
         let yt_cosmetic = shields
             .build_cosmetic_script("https://www.youtube.com/watch?v=123")
             .unwrap();
         assert!(yt_cosmetic.contains("if (window !== window.top) return;"));
+        assert!(!yt_cosmetic.contains(".ytp-ad-module"));
         for selector in [
             "#player-ads",
             "ytd-companion-slot-renderer",
@@ -1859,8 +1895,8 @@ mod tests {
             "ytd-in-feed-ad-layout-renderer",
             "ytd-promoted-sparkles-web-renderer",
             "ytd-engagement-panel-section-list-renderer[target-id=\\\"engagement-panel-ads\\\"]",
-            ".ytp-ad-module",
             ".ytp-ad-overlay-container",
+            ".ytp-ad-image-overlay",
         ] {
             assert!(
                 yt_cosmetic.contains(selector),

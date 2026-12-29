@@ -4,7 +4,7 @@
 const DPI_MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
   <assemblyIdentity version="0.1.5.0" processorArchitecture="*" name="NavIto.Browser" type="win32"/>
-  <description>NavIto Browser</description>
+  <description>NavIto</description>
   <application xmlns="urn:schemas-microsoft-com:asm.v3">
     <windowsSettings>
       <dpiAware xmlns="http://schemas.microsoft.com/SMI/2005/WindowsSettings">true/pm</dpiAware>
@@ -27,13 +27,13 @@ fn main() {
         let mut res = winresource::WindowsResource::new();
         res.set_icon("assets/icon.ico");
         res.set_manifest(DPI_MANIFEST);
-        res.set("ProductName", "NavIto Browser");
+        res.set("ProductName", "NavIto");
         res.set("CompanyName", "NelHsito");
-        res.set(
-            "FileDescription",
-            "NavIto - Fast, Lightweight & Transparent Web Browser",
-        );
+        res.set("FileDescription", "NavIto");
         res.set("LegalCopyright", "Copyright © 2026 NelHsito");
-        res.compile().unwrap();
+        if let Err(err) = res.compile() {
+            eprintln!("Failed to compile Windows resources: {err}");
+            std::process::exit(1);
+        }
     }
 }

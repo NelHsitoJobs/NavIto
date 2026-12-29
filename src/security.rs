@@ -213,6 +213,17 @@ pub fn should_block_local_scan(request_url: &str, source_url: &str, enabled: boo
 
 // --- Lista blanca de protocolos y HTTPS-Only ---
 
+pub fn is_allowed_local_file_url(url: &str) -> bool {
+    let lower = url.trim().to_ascii_lowercase();
+    if !lower.starts_with("file:///") {
+        return false;
+    }
+    let path_part = lower.split(['?', '#']).next().unwrap_or(&lower);
+    [".pdf", ".html", ".htm", ".svg", ".webp"]
+        .iter()
+        .any(|ext| path_part.ends_with(ext))
+}
+
 pub fn is_allowed_navigation_scheme(url: &str) -> bool {
     let lower = url.trim().to_ascii_lowercase();
     lower.starts_with("https://")
@@ -221,6 +232,7 @@ pub fn is_allowed_navigation_scheme(url: &str) -> bool {
         || lower.starts_with("about:")
         || lower.starts_with("data:")
         || lower.starts_with("blob:")
+        || is_allowed_local_file_url(&lower)
 }
 
 pub fn upgrade_to_https_if_needed(url: &str, https_only_mode: bool) -> Option<String> {
@@ -402,8 +414,103 @@ pub fn is_valid_https_url(url: &str) -> bool {
 pub fn is_valid_settings_section(section: &str) -> bool {
     matches!(
         section.trim(),
-        "appearance" | "profile" | "history" | "passwords" | "security" | "updates"
+        "appearance" | "browsing" | "profile" | "history" | "passwords" | "security" | "updates"
     )
+}
+
+pub const MIN_ZOOM_FACTOR: f64 = 0.25;
+pub const MAX_ZOOM_FACTOR: f64 = 5.0;
+
+pub fn validate_zoom_factor(factor: f64) -> f64 {
+    if !factor.is_finite() {
+        return 1.0;
+    }
+    factor.clamp(MIN_ZOOM_FACTOR, MAX_ZOOM_FACTOR)
+}
+
+pub fn is_valid_custom_search_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    if trimmed.is_empty() || trimmed.len() > 2048 || !trimmed.contains("%s") {
+        return false;
+    }
+    if trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return false;
+    }
+    let test_url = trimmed.replace("%s", "test");
+    is_valid_https_url(&test_url)
+}
+
+const ALLOWED_LOCAL_EXTENSIONS: &[&str] = &[".pdf", ".html", ".htm", ".svg", ".webp"];
+
+fn percent_encode_file_path(path: &str) -> String {
+    let mut out = String::with_capacity(path.len());
+    for byte in path.bytes() {
+        if byte.is_ascii_alphanumeric()
+            || matches!(byte, b'/' | b':' | b'-' | b'_' | b'.' | b'~')
+        {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+pub fn parse_launch_target(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().trim_matches('"');
+    if trimmed.is_empty()
+        || trimmed.starts_with('-')
+        || trimmed.chars().any(|c| c.is_control())
+    {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("http://") || lower.starts_with("https://") {
+        if trimmed.chars().any(|c| c.is_whitespace()) {
+            return None;
+        }
+        let after_scheme = trimmed.split_once("://").map(|(_, rest)| rest).unwrap_or("");
+        let authority = after_scheme.split(['/', '?', '#']).next().unwrap_or("");
+        if authority.is_empty() || authority.starts_with(':') {
+            return None;
+        }
+        return Some(trimmed.to_string());
+    }
+    if is_allowed_local_file_url(&lower) {
+        return Some(trimmed.to_string());
+    }
+    if lower.contains("://")
+        || lower.starts_with("javascript:")
+        || lower.starts_with("data:")
+        || lower.starts_with("about:")
+    {
+        return None;
+    }
+    if is_dangerous_download(&lower) {
+        return None;
+    }
+    if !ALLOWED_LOCAL_EXTENSIONS
+        .iter()
+        .any(|ext| lower.ends_with(ext))
+    {
+        return None;
+    }
+    let path = std::path::Path::new(trimmed);
+    if !path.is_file() {
+        return None;
+    }
+    let abs = std::fs::canonicalize(path).ok()?;
+    let mut normalized = abs.to_string_lossy().replace('\\', "/");
+    if let Some(stripped) = normalized.strip_prefix("//?/") {
+        normalized = stripped.to_string();
+    }
+    let encoded = percent_encode_file_path(&normalized);
+    let prefix = if encoded.starts_with('/') {
+        "file://"
+    } else {
+        "file:///"
+    };
+    Some(format!("{prefix}{encoded}"))
 }
 
 pub fn build_linked_account_url(account: &crate::ipc::LinkedAccount) -> Option<String> {
@@ -653,10 +760,11 @@ pub fn is_dangerous_download(name_or_path: &str) -> bool {
     DANGEROUS_EXTENSIONS.iter().any(|ext| lower.ends_with(ext))
 }
 
-pub fn build_windows_browser_args(
+pub fn build_webview2_args(
     existing: Option<String>,
-    webrtc_ip_protection: bool,
-) -> Option<String> {
+    hardware_acceleration: bool,
+    webrtc_protection: bool,
+) -> String {
     let mut parts = Vec::new();
     let mut disable_features: Vec<String> = Vec::new();
     let mut push_disable = |feat: &str| {
@@ -694,10 +802,45 @@ pub fn build_windows_browser_args(
     parts.push("--enable-blink-features=AudioVideoTracks,PaymentRequest".to_string());
     parts.push("--disable-background-networking".to_string());
     parts.push("--no-pings".to_string());
-    if webrtc_ip_protection {
-        parts.push("--force-webrtc-ip-handling-policy=default_public_interface_only".to_string());
+    if hardware_acceleration {
+        parts.push("--enable-gpu-rasterization".to_string());
+        parts.push("--enable-zero-copy".to_string());
+        parts.push("--use-angle=d3d11".to_string());
+    } else {
+        parts.push("--disable-gpu".to_string());
+        parts.push("--disable-gpu-compositing".to_string());
     }
-    Some(parts.join(" "))
+    if webrtc_protection {
+        parts.push("--force-webrtc-ip-handling-policy=disable_non_proxied_udp".to_string());
+    }
+    parts.join(" ")
+}
+
+#[cfg(target_os = "windows")]
+pub fn build_windows_browser_args(
+    existing: Option<String>,
+    hardware_acceleration: bool,
+    webrtc_ip_protection: bool,
+) -> Option<String> {
+    Some(build_webview2_args(
+        existing,
+        hardware_acceleration,
+        webrtc_ip_protection,
+    ))
+}
+
+#[cfg(not(target_os = "windows"))]
+#[allow(dead_code)]
+pub fn build_windows_browser_args(
+    existing: Option<String>,
+    hardware_acceleration: bool,
+    webrtc_ip_protection: bool,
+) -> Option<String> {
+    Some(build_webview2_args(
+        existing,
+        hardware_acceleration,
+        webrtc_ip_protection,
+    ))
 }
 
 // --- Pantalla interna de advertencia phishing / malware ---
@@ -911,10 +1054,11 @@ mod tests {
         let args = build_windows_browser_args(
             Some("--load-extension=foo --disable-features=CustomFlag,UseEcoQoSForBackgroundProcess".to_string()),
             true,
+            true,
         )
         .unwrap();
         assert!(args.contains("--load-extension=foo"));
-        assert!(args.contains("--force-webrtc-ip-handling-policy=default_public_interface_only"));
+        assert!(args.contains("--force-webrtc-ip-handling-policy=disable_non_proxied_udp"));
         assert_eq!(args.matches("--disable-features=").count(), 1);
         assert!(args.contains("CustomFlag"));
         assert!(args.contains("OptimizationGuideModelDownloading"));
@@ -928,10 +1072,20 @@ mod tests {
         assert_eq!(enable_part, "--enable-features=msPlayReady,PlatformHEVCDecoderSupport");
         assert!(!enable_part.contains("HardwareSecureDecryption"));
         assert!(args.contains("--enable-blink-features=AudioVideoTracks,PaymentRequest"));
+        assert!(args.contains("--enable-gpu-rasterization"));
+        assert!(args.contains("--enable-zero-copy"));
+        assert!(args.contains("--use-angle=d3d11"));
         assert!(!args.contains("--disable-gpu"));
         assert!(!args.contains("--disable-accelerated-video-decode"));
         assert!(args.contains("--disable-background-networking"));
         assert!(args.contains("--no-pings"));
+
+        let sw_args = build_webview2_args(None, false, false);
+        assert!(sw_args.contains("--disable-gpu"));
+        assert!(sw_args.contains("--disable-gpu-compositing"));
+        assert!(sw_args.contains("MediaRouter"));
+        assert!(!sw_args.contains("--enable-gpu-rasterization"));
+        assert!(!sw_args.contains("--force-webrtc-ip-handling-policy="));
     }
 
     #[test]
@@ -1563,5 +1717,43 @@ mod tests {
         assert!(!is_valid_domain_key("evil.com:8080"));
         let too_long = "a".repeat(254);
         assert!(!is_valid_domain_key(&too_long));
+    }
+
+    #[test]
+    fn validates_zoom_range_custom_search_and_launch_targets() {
+        assert_eq!(validate_zoom_factor(0.1), 0.25);
+        assert_eq!(validate_zoom_factor(8.0), 5.0);
+        assert_eq!(validate_zoom_factor(f64::NAN), 1.0);
+        assert_eq!(validate_zoom_factor(f64::INFINITY), 1.0);
+        assert_eq!(validate_zoom_factor(1.5), 1.5);
+
+        assert!(is_valid_custom_search_url("https://search.example.com/?q=%s"));
+        assert!(!is_valid_custom_search_url("http://search.example.com/?q=%s"));
+        assert!(!is_valid_custom_search_url("https://search.example.com/?q=none"));
+        assert!(!is_valid_custom_search_url("javascript:alert(%s)"));
+        assert!(!is_valid_custom_search_url("https://example.com/bad url?q=%s"));
+
+        assert_eq!(
+            parse_launch_target("https://example.com/doc"),
+            Some("https://example.com/doc".to_string())
+        );
+        assert_eq!(
+            parse_launch_target("http://localhost:8080/page"),
+            Some("http://localhost:8080/page".to_string())
+        );
+        assert_eq!(parse_launch_target("C:\\Windows\\System32\\cmd.exe"), None);
+        assert_eq!(parse_launch_target("javascript:alert(1)"), None);
+        assert_eq!(parse_launch_target("--headless"), None);
+        assert_eq!(parse_launch_target("file:///C:/Windows/System32/config"), None);
+        assert!(is_allowed_local_file_url("file:///C:/docs/guide.pdf"));
+        assert!(!is_allowed_local_file_url("file:///C:/Windows/System32/cmd.exe"));
+
+        let temp_pdf = std::env::temp_dir().join(format!("navito test {}.pdf", std::process::id()));
+        std::fs::write(&temp_pdf, b"%PDF-1.4").unwrap();
+        let parsed = parse_launch_target(&temp_pdf.to_string_lossy()).unwrap();
+        let _ = std::fs::remove_file(&temp_pdf);
+        assert!(parsed.starts_with("file:///"));
+        assert!(parsed.ends_with(".pdf"));
+        assert!(parsed.contains("%20"));
     }
 }

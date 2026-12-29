@@ -1,6 +1,7 @@
 const navButtons = document.querySelectorAll(".nav-item");
 const sections = {
   appearance: document.getElementById("sec-appearance"),
+  browsing: document.getElementById("sec-browsing"),
   profile: document.getElementById("sec-profile"),
   history: document.getElementById("sec-history"),
   passwords: document.getElementById("sec-passwords"),
@@ -84,6 +85,12 @@ const btnCheckUpdates = document.getElementById("btn-check-updates");
 const blockLocalScanCheckbox = document.getElementById("block-local-scan");
 const httpsOnlyCheckbox = document.getElementById("https-only-mode");
 const webrtcProtectionCheckbox = document.getElementById("webrtc-ip-protection");
+const hardwareAccelerationCheckbox = document.getElementById("hardware-acceleration");
+const searchEngineSelect = document.getElementById("search-engine-select");
+const customSearchUrlRow = document.getElementById("custom-search-url-row");
+const customSearchUrlInput = document.getElementById("custom-search-url");
+const startupBehaviorSelect = document.getElementById("startup-behavior-select");
+const btnSetDefaultBrowser = document.getElementById("btn-set-default-browser");
 const adblockEnabledCheckbox = document.getElementById("adblock-enabled");
 const adblockModeSelect = document.getElementById("adblock-mode");
 const adblockLastUpdatedEl = document.getElementById("adblock-last-updated");
@@ -137,6 +144,10 @@ let currentSettings = {
   block_local_network_scan: true,
   https_only_mode: true,
   webrtc_ip_protection: true,
+  hardware_acceleration: true,
+  search_engine: "google",
+  custom_search_url: "",
+  startup_behavior: "new_tab",
   file_manager_path: null,
   mcp_enabled: false,
   mcp_allow_interactions: false,
@@ -358,6 +369,22 @@ function applySettingsToUi(settings) {
   blockLocalScanCheckbox.checked = currentSettings.block_local_network_scan !== false;
   httpsOnlyCheckbox.checked = currentSettings.https_only_mode !== false;
   webrtcProtectionCheckbox.checked = currentSettings.webrtc_ip_protection !== false;
+  if (hardwareAccelerationCheckbox) {
+    hardwareAccelerationCheckbox.checked = currentSettings.hardware_acceleration !== false;
+  }
+  if (searchEngineSelect) {
+    searchEngineSelect.value = currentSettings.search_engine || "google";
+  }
+  if (customSearchUrlInput) {
+    customSearchUrlInput.value = currentSettings.custom_search_url || "";
+  }
+  if (customSearchUrlRow) {
+    customSearchUrlRow.classList.toggle("hidden", (currentSettings.search_engine || "google") !== "custom");
+  }
+  if (startupBehaviorSelect) {
+    const behavior = currentSettings.startup_behavior || (currentSettings.startup_mode === "restore" ? "restore_session" : "new_tab");
+    startupBehaviorSelect.value = behavior;
+  }
   if (requireOsAuthCheckbox) {
     requireOsAuthCheckbox.checked = currentSettings.require_os_auth_for_passwords !== false;
   }
@@ -1279,6 +1306,57 @@ webrtcProtectionCheckbox.addEventListener("change", () => {
   pushSettingsUpdate({ webrtc_ip_protection: webrtcProtectionCheckbox.checked });
   showToast(tr("set.toast_webrtc"));
 });
+
+if (hardwareAccelerationCheckbox) {
+  hardwareAccelerationCheckbox.addEventListener("change", () => {
+    pushSettingsUpdate({ hardware_acceleration: hardwareAccelerationCheckbox.checked });
+    showToast(tr("set.toast_restart_required"));
+  });
+}
+
+if (searchEngineSelect) {
+  searchEngineSelect.addEventListener("change", () => {
+    const engine = searchEngineSelect.value || "google";
+    if (customSearchUrlRow) {
+      customSearchUrlRow.classList.toggle("hidden", engine !== "custom");
+    }
+    if (engine !== "custom") {
+      pushSettingsUpdate({ search_engine: engine });
+      showToast(tr("set.toast_saved"));
+    } else if (customSearchUrlInput && customSearchUrlInput.value.trim().startsWith("https://") && customSearchUrlInput.value.includes("%s")) {
+      pushSettingsUpdate({ search_engine: "custom", custom_search_url: customSearchUrlInput.value.trim() });
+      showToast(tr("set.toast_saved"));
+    }
+  });
+}
+
+if (customSearchUrlInput) {
+  customSearchUrlInput.addEventListener("change", () => {
+    const raw = customSearchUrlInput.value.trim();
+    if (!raw.startsWith("https://") || !raw.includes("%s")) {
+      showToast(tr("set.toast_custom_search_invalid"));
+      return;
+    }
+    pushSettingsUpdate({ search_engine: "custom", custom_search_url: raw });
+    showToast(tr("set.toast_saved"));
+  });
+}
+
+if (startupBehaviorSelect) {
+  startupBehaviorSelect.addEventListener("change", () => {
+    const behavior = startupBehaviorSelect.value === "restore_session" ? "restore_session" : "new_tab";
+    const startupMode = behavior === "restore_session" ? "restore" : "newtab";
+    pushSettingsUpdate({ startup_behavior: behavior, startup_mode: startupMode });
+    showToast(tr("set.toast_saved"));
+  });
+}
+
+if (btnSetDefaultBrowser) {
+  btnSetDefaultBrowser.addEventListener("click", () => {
+    sendIpc({ type: "OpenDefaultBrowserSettings" });
+    showToast(tr("set.toast_default_registered"));
+  });
+}
 
 adblockEnabledCheckbox.addEventListener("change", () => {
   const enabled = adblockEnabledCheckbox.checked;

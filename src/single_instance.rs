@@ -1,13 +1,11 @@
 // --- Instancia única y enlaces externos ---
 
-use std::path::Path;
-
 use tao::event_loop::EventLoopProxy;
 
 use crate::ipc::AppEvent;
 
 #[cfg(target_os = "windows")]
-const PIPE_NAME: &str = r"\\.\pipe\navito_browser_ipc";
+const PIPE_NAME: &str = r"\\.\pipe\navito-single-instance";
 #[cfg(not(target_os = "windows"))]
 const SOCKET_PATH: &str = "/tmp/navito_browser.sock";
 
@@ -28,25 +26,8 @@ where
     S: AsRef<str>,
 {
     for raw in args {
-        let trimmed = raw.as_ref().trim();
-        if trimmed.is_empty() || trimmed.starts_with('-') {
-            continue;
-        }
-        let lower = trimmed.to_ascii_lowercase();
-        if lower.starts_with("http://") || lower.starts_with("https://") {
-            return Some(trimmed.to_string());
-        }
-        if lower.ends_with(".html") || lower.ends_with(".htm") {
-            if lower.starts_with("file://") {
-                return Some(trimmed.to_string());
-            }
-            let path = Path::new(trimmed);
-            let abs = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-            let mut normalized = abs.to_string_lossy().replace('\\', "/");
-            if let Some(stripped) = normalized.strip_prefix("//?/") {
-                normalized = stripped.to_string();
-            }
-            return Some(format!("file:///{normalized}"));
+        if let Some(target) = crate::security::parse_launch_target(raw.as_ref()) {
+            return Some(target);
         }
     }
     None

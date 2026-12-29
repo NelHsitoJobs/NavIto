@@ -307,12 +307,17 @@ impl Storage {
     }
 
     pub fn migrate_settings_schema(&self) {
-        const SETTING_MIGRATION_COLUMNS: [(&str, &str); 5] = [
+        const SETTING_MIGRATION_COLUMNS: [(&str, &str); 10] = [
             ("language", "TEXT NOT NULL DEFAULT 'en'"),
             ("onboarding_completed", "INTEGER NOT NULL DEFAULT 0"),
             ("transparent_mode", "INTEGER NOT NULL DEFAULT 1"),
             ("theme_accent", "TEXT NOT NULL DEFAULT '#6c5ce7'"),
             ("startup_mode", "TEXT NOT NULL DEFAULT 'newtab'"),
+            ("hardware_acceleration", "INTEGER NOT NULL DEFAULT 1"),
+            ("webrtc_protection", "INTEGER NOT NULL DEFAULT 1"),
+            ("search_engine", "TEXT NOT NULL DEFAULT 'google'"),
+            ("custom_search_url", "TEXT NOT NULL DEFAULT ''"),
+            ("startup_behavior", "TEXT NOT NULL DEFAULT 'new_tab'"),
         ];
         for (col, spec) in SETTING_MIGRATION_COLUMNS {
             let sql = format!("ALTER TABLE settings ADD COLUMN {col} {spec}");
@@ -362,6 +367,37 @@ impl Storage {
                 startup_mode,
             ],
         );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn sync_browser_8a_columns(
+        &self,
+        key: &str,
+        hardware_acceleration: bool,
+        webrtc_protection: bool,
+        search_engine: &str,
+        custom_search_url: &str,
+        startup_behavior: &str,
+    ) {
+        if let Err(err) = self.conn.execute(
+            "UPDATE settings
+             SET hardware_acceleration = ?2,
+                 webrtc_protection = ?3,
+                 search_engine = ?4,
+                 custom_search_url = ?5,
+                 startup_behavior = ?6
+             WHERE key = ?1",
+            params![
+                key,
+                if hardware_acceleration { 1_i64 } else { 0_i64 },
+                if webrtc_protection { 1_i64 } else { 0_i64 },
+                search_engine,
+                custom_search_url,
+                startup_behavior,
+            ],
+        ) {
+            eprintln!("[NavIto] SQLite sync_browser_8a_columns warning: {err}");
+        }
     }
 
     fn seed_default_shortcuts(&self) -> rusqlite::Result<()> {
