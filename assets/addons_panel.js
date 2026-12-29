@@ -7,6 +7,11 @@ const shieldHeadIcon = document.getElementById("shield-head-icon");
 const shieldDomainEl = document.getElementById("shield-domain");
 const shieldCountEl = document.getElementById("shield-count");
 const shieldSiteToggle = document.getElementById("shield-site-toggle");
+const btnZapperStart = document.getElementById("btn-zapper-start");
+const zapperActionsRow = document.getElementById("zapper-actions-row");
+const btnZapperUndo = document.getElementById("btn-zapper-undo");
+const btnZapperClear = document.getElementById("btn-zapper-clear");
+let currentZapperCount = 0;
 const shieldSiteState = document.getElementById("shield-site-state");
 const shieldGlobalToggle = document.getElementById("shield-global-toggle");
 const btnUpdateLists = document.getElementById("btn-update-lists");
@@ -334,7 +339,23 @@ function renderShieldStats(event) {
   shieldGlobalToggle.checked = Boolean(event.global_enabled);
   shieldSiteToggle.checked = Boolean(event.site_enabled);
   shieldSiteToggle.disabled = !currentShieldDomain;
+  if (btnZapperStart) {
+    btnZapperStart.disabled = !currentShieldDomain;
+  }
   updateShieldVisualState(event.global_enabled, event.site_enabled);
+}
+
+function renderZapperStats(event) {
+  if (!event || typeof event !== "object") {
+    return;
+  }
+  currentZapperCount = Number(event.count || 0);
+  if (zapperActionsRow) {
+    zapperActionsRow.classList.toggle("hidden", currentZapperCount <= 0);
+  }
+  if (btnZapperClear) {
+    btnZapperClear.textContent = tr("add.zap_clear_count", { count: currentZapperCount });
+  }
 }
 
 function kindShortLabel(kind) {
@@ -534,6 +555,9 @@ window.__rustyNavReceive = (event) => {
     case "AdblockStatsUpdated":
       renderShieldStats(event);
       break;
+    case "ZapperStatsUpdated":
+      renderZapperStats(event);
+      break;
     case "AdblockListsUpdated":
       btnUpdateLists.disabled = false;
       btnUpdateLists.textContent = tr("add.update_lists");
@@ -634,6 +658,22 @@ crxForm.addEventListener("submit", (event) => {
   sendIpc({ type: "InstallCrx", id });
   crxInput.value = "";
 });
+
+if (btnZapperStart) {
+  btnZapperStart.addEventListener("click", () => {
+    sendIpc({ type: "StartElementZapper" });
+  });
+}
+if (btnZapperUndo) {
+  btnZapperUndo.addEventListener("click", () => {
+    sendIpc({ type: "UndoLastZappedElement", host: currentShieldDomain || "" });
+  });
+}
+if (btnZapperClear) {
+  btnZapperClear.addEventListener("click", () => {
+    sendIpc({ type: "ClearZappedElements", host: currentShieldDomain || "" });
+  });
+}
 
 document.getElementById("btn-prompt-install").addEventListener("click", () => {
   if (pendingAddon) {

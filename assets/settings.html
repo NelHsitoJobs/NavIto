@@ -352,6 +352,23 @@
             <button id="btn-pick-file-manager" class="btn primary" type="button" data-i18n="set.pick_exe">Choose .exe...</button>
           </div>
         </div>
+
+        <div class="card">
+          <div class="card-block">
+            <h2 data-i18n="set.notes_dir_title">Local Markdown notes (.md)</h2>
+            <p class="card-sub" data-i18n="set.notes_dir_sub">Store Alt+N notes as real .md files compatible with Obsidian and VS Code.</p>
+          </div>
+          <label class="field">
+            <span data-i18n="set.notes_dir_path">Notes folder</span>
+            <input id="notes-dir-path" type="text" readonly placeholder="Default (Documents/NavIto Notes)" data-i18n-placeholder="set.notes_dir_default_ph" />
+          </label>
+          <div class="card-divider"></div>
+          <div class="row-actions end">
+            <button id="btn-open-notes-dir" class="btn secondary" type="button" data-i18n="set.notes_open_folder">Open folder</button>
+            <button id="btn-reset-notes-dir" class="btn secondary" type="button" data-i18n="set.reset_auto">Reset automatic</button>
+            <button id="btn-pick-notes-dir" class="btn primary" type="button" data-i18n="set.pick_folder">Choose folder...</button>
+          </div>
+        </div>
       </section>
 
       <section id="sec-browsing" class="panel-section hidden">
@@ -608,7 +625,10 @@
             <button id="btn-check-updates" class="btn primary" type="button" data-i18n="set.check_updates">Check for updates</button>
           </div>
           <div class="card-divider"></div>
-          <div id="update-status-text" class="empty-note" data-i18n="set.up_to_date">NavIto is up to date</div>
+          <div class="card-head">
+            <div id="update-status-text" class="empty-note" data-i18n="set.up_to_date">NavIto is up to date</div>
+            <button id="btn-restart-update" class="btn primary small hidden" type="button" data-i18n="set.restart_update">Restart &amp; Update</button>
+          </div>
           <div id="update-progress-row" class="update-progress-row hidden">
             <div id="update-progress-track" class="update-progress-track">
               <div id="update-progress-fill" class="update-progress-fill"></div>
@@ -677,6 +697,17 @@
               <span class="row-hint" data-i18n="set.webrtc_hint">Restricts WebRTC to public interfaces to hide your LAN IP. Requires restart to apply.</span>
             </div>
             <input id="webrtc-ip-protection" type="checkbox" checked />
+            <span class="switch-track"><span class="switch-thumb"></span></span>
+          </label>
+
+          <div class="card-divider"></div>
+
+          <label class="switch-row">
+            <div class="switch-info">
+              <span class="row-label" data-i18n="set.smartscreen_label">Microsoft Defender SmartScreen</span>
+              <span class="row-hint" data-i18n="set.smartscreen_hint">Controls sending visited URLs to Microsoft SmartScreen from WebView2. Disabled by default for privacy. Requires restart to apply.</span>
+            </div>
+            <input id="smartscreen-enabled" type="checkbox" />
             <span class="switch-track"><span class="switch-thumb"></span></span>
           </label>
 

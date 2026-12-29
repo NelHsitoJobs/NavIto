@@ -227,6 +227,7 @@
       </div>
       <span id="update-progress-pct" class="update-progress-pct hidden"></span>
     </div>
+    <div id="update-notes-panel" class="update-notes-panel hidden" role="region" aria-label="Release notes"></div>
     <div class="update-actions">
       <button id="btn-update-releases" class="perm-btn deny hidden" type="button" data-i18n="ui.update_open_releases">GitHub Releases</button>
       <button id="btn-update-later" class="perm-btn deny" type="button" data-i18n="ui.update_later">Later</button>
@@ -651,23 +652,39 @@
       </div>
       <div class="notes-head-right">
         <span id="notes-save-status" class="notes-save-status"></span>
+        <button id="btn-notes-open-folder" class="notes-head-btn" type="button" title="Open notes folder" aria-label="Open notes folder" data-i18n-title="ui.notes_open_folder">
+          <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M1.5 4.2a1 1 0 0 1 1-1h3.2l1.4 1.6h6.4a1 1 0 0 1 1 1v6.2a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1z" />
+          </svg>
+        </button>
+        <button id="btn-notes-pick-folder" class="notes-head-btn" type="button" title="Choose notes folder" aria-label="Choose notes folder" data-i18n-title="ui.notes_pick_folder">
+          <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="8" cy="8" r="2.2" />
+            <path d="M8 2.2v1.4M8 12.4v1.4M2.2 8h1.4M12.4 8h1.4M3.9 3.9l1 1M11.1 11.1l1 1M12.1 3.9l-1 1M4.9 11.1l-1 1" />
+          </svg>
+        </button>
         <button id="btn-notes-close" class="kbd-trigger" type="button">Esc</button>
       </div>
     </div>
+    <div class="notes-toolbar">
+      <select id="notes-file-select" class="notes-file-select" aria-label="Select note file"></select>
+      <button id="btn-notes-new" class="notes-btn-action subtle" type="button" data-i18n="ui.notes_new">New</button>
+    </div>
     <div class="more-divider" role="separator"></div>
-    <div id="notes-empty-state" class="overlay-empty hidden" data-i18n="ui.notes_no_site">Open an http(s) website to attach notes.</div>
+    <div id="notes-empty-state" class="overlay-empty hidden" data-i18n="ui.notes_empty_md">Create a .md note to start writing locally.</div>
     <div id="notes-body" class="notes-body">
       <textarea
         id="notes-textarea"
         class="notes-textarea"
         rows="7"
-        maxlength="65536"
+        maxlength="262144"
         spellcheck="true"
-        placeholder="Quick notes for this domain (auto-saved locally)..."
+        placeholder="Write Markdown notes (.md, auto-saved locally)..."
         data-i18n-placeholder="ui.notes_ph"
       ></textarea>
       <div class="notes-actions">
-        <button id="btn-notes-clear" class="notes-btn-action danger" type="button" data-i18n="ui.notes_clear">Clear</button>
+        <button id="btn-notes-clear" class="notes-btn-action danger" type="button" data-i18n="ui.notes_delete">Delete</button>
+        <button id="btn-notes-insert-url" class="notes-btn-action subtle" type="button" data-i18n="ui.notes_insert_url">+ URL</button>
         <button id="btn-notes-copy" class="notes-btn-action primary" type="button" data-i18n="ui.notes_copy">Copy</button>
       </div>
     </div>

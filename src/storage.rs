@@ -229,6 +229,14 @@ CREATE TABLE IF NOT EXISTS site_scriptlets (
     custom_css TEXT NOT NULL DEFAULT '',
     updated_at INTEGER NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS zapped_elements (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    host TEXT NOT NULL,
+    selector TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    UNIQUE(host, selector)
+);
 ";
 
 const DEFAULT_SHORTCUTS: [(&str, &str, &str, &str, i64); 4] = [
@@ -307,7 +315,7 @@ impl Storage {
     }
 
     pub fn migrate_settings_schema(&self) {
-        const SETTING_MIGRATION_COLUMNS: [(&str, &str); 16] = [
+        const SETTING_MIGRATION_COLUMNS: [(&str, &str); 18] = [
             ("language", "TEXT NOT NULL DEFAULT 'en'"),
             ("onboarding_completed", "INTEGER NOT NULL DEFAULT 0"),
             ("transparent_mode", "INTEGER NOT NULL DEFAULT 1"),
@@ -324,6 +332,8 @@ impl Storage {
             ("ai_model", "TEXT NOT NULL DEFAULT ''"),
             ("vertical_tabs", "INTEGER NOT NULL DEFAULT 0"),
             ("vertical_tabs_collapsed", "INTEGER NOT NULL DEFAULT 0"),
+            ("smartscreen_enabled", "INTEGER NOT NULL DEFAULT 0"),
+            ("notes_dir", "TEXT NOT NULL DEFAULT ''"),
         ];
         for (col, spec) in SETTING_MIGRATION_COLUMNS {
             let sql = format!("ALTER TABLE settings ADD COLUMN {col} {spec}");
@@ -451,6 +461,28 @@ impl Storage {
             ],
         ) {
             eprintln!("[NavIto] SQLite sync_browser_8c_columns warning: {err}");
+        }
+    }
+
+    pub fn sync_browser_9a_columns(&self, key: &str, smartscreen_enabled: bool) {
+        if let Err(err) = self.conn.execute(
+            "UPDATE settings
+             SET smartscreen_enabled = ?2
+             WHERE key = ?1",
+            params![key, if smartscreen_enabled { 1_i64 } else { 0_i64 }],
+        ) {
+            eprintln!("[NavIto] SQLite sync_browser_9a_columns warning: {err}");
+        }
+    }
+
+    pub fn sync_browser_9c_columns(&self, key: &str, notes_dir: &str) {
+        if let Err(err) = self.conn.execute(
+            "UPDATE settings
+             SET notes_dir = ?2
+             WHERE key = ?1",
+            params![key, notes_dir],
+        ) {
+            eprintln!("[NavIto] SQLite sync_browser_9c_columns warning: {err}");
         }
     }
 
@@ -1508,6 +1540,14 @@ impl Storage {
         Ok(true)
     }
 
+    pub fn list_all_domain_notes(&self) -> rusqlite::Result<Vec<(String, String)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT domain, content FROM domain_notes ORDER BY updated_at DESC, domain ASC",
+        )?;
+        let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        rows.collect()
+    }
+
     #[cfg(test)]
     pub fn has_domain_note(&self, domain: &str) -> bool {
         let key = normalize_site_domain(domain);
@@ -1597,6 +1637,74 @@ impl Storage {
             ],
         )?;
         Ok(())
+    }
+
+    // --- Element Zapper (selectores CSS persistentes por dominio) ---
+
+    pub fn add_zapped_element(&mut self, host: &str, selector: &str) -> rusqlite::Result<bool> {
+        let key = normalize_site_domain(host);
+        let trimmed = selector.trim();
+        if key.is_empty() || !is_valid_zapper_selector(trimmed) {
+            return Err(rusqlite::Error::InvalidParameterName(
+                "Invalid zapper selector".to_string(),
+            ));
+        }
+        let now = unix_timestamp();
+        let inserted = self.conn.execute(
+            "INSERT OR IGNORE INTO zapped_elements (host, selector, created_at)
+             VALUES (?1, ?2, ?3)",
+            params![key, trimmed, now],
+        )?;
+        Ok(inserted > 0)
+    }
+
+    pub fn list_zapped_elements(&self, host: &str) -> Vec<String> {
+        let key = normalize_site_domain(host);
+        if key.is_empty() {
+            return Vec::new();
+        }
+        let Ok(mut stmt) = self
+            .conn
+            .prepare("SELECT selector FROM zapped_elements WHERE host = ?1 ORDER BY id ASC")
+        else {
+            return Vec::new();
+        };
+        stmt.query_map(params![key], |row| row.get::<_, String>(0))
+            .ok()
+            .into_iter()
+            .flatten()
+            .filter_map(Result::ok)
+            .filter(|sel| is_valid_zapper_selector(sel))
+            .collect()
+    }
+
+    pub fn undo_last_zapped_element(&mut self, host: &str) -> Option<String> {
+        let key = normalize_site_domain(host);
+        if key.is_empty() {
+            return None;
+        }
+        let (id, selector): (i64, String) = self
+            .conn
+            .query_row(
+                "SELECT id, selector FROM zapped_elements WHERE host = ?1 ORDER BY id DESC LIMIT 1",
+                params![key],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .ok()?;
+        self.conn
+            .execute("DELETE FROM zapped_elements WHERE id = ?1", params![id])
+            .ok()?;
+        Some(selector)
+    }
+
+    pub fn clear_zapped_elements(&mut self, host: &str) -> usize {
+        let key = normalize_site_domain(host);
+        if key.is_empty() {
+            return 0;
+        }
+        self.conn
+            .execute("DELETE FROM zapped_elements WHERE host = ?1", params![key])
+            .unwrap_or(0)
     }
 
     // --- Bóveda cifrada de contraseñas ---
@@ -2248,6 +2356,34 @@ fn unix_timestamp() -> i64 {
         .unwrap_or(0)
 }
 
+pub const MAX_ZAPPER_SELECTOR_LEN: usize = 256;
+
+pub fn is_valid_zapper_selector(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > MAX_ZAPPER_SELECTOR_LEN {
+        return false;
+    }
+    if trimmed
+        .chars()
+        .any(|c| c.is_control() || matches!(c, '{' | '}' | '<' | '>' | ';'))
+    {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.contains("</style")
+        || lower.contains("@import")
+        || lower.contains("navito-zapper-overlay")
+        || lower.contains("navito-zapper-badge")
+        || lower.contains("navito-zapper-rules")
+    {
+        return false;
+    }
+    !matches!(
+        lower.as_str(),
+        "html" | "body" | ":root" | "*" | "head" | "script" | "style"
+    )
+}
+
 pub fn normalize_site_domain(raw: &str) -> String {
     let mut value = raw.trim().to_ascii_lowercase();
     if value.is_empty() {
@@ -2812,6 +2948,66 @@ mod tests {
             !storage
                 .upsert_history_content("app://settings", "settings", "Settings", "vault")
                 .unwrap()
+        );
+    }
+
+    #[test]
+    fn zapped_elements_crud_and_validation() {
+        let mut storage = Storage::open_in_memory().unwrap();
+        assert!(storage.list_zapped_elements("example.com").is_empty());
+
+        assert!(
+            storage
+                .add_zapped_element("https://www.example.com/page", ".cookie-banner")
+                .unwrap()
+        );
+        assert!(
+            !storage
+                .add_zapped_element("example.com", ".cookie-banner")
+                .unwrap()
+        );
+        assert!(
+            storage
+                .add_zapped_element("example.com", "#signup-modal")
+                .unwrap()
+        );
+
+        let list = storage.list_zapped_elements("example.com");
+        assert_eq!(list, vec![".cookie-banner", "#signup-modal"]);
+
+        assert_eq!(
+            storage.undo_last_zapped_element("example.com").as_deref(),
+            Some("#signup-modal")
+        );
+        assert_eq!(
+            storage.list_zapped_elements("example.com"),
+            vec![".cookie-banner"]
+        );
+
+        assert_eq!(storage.clear_zapped_elements("example.com"), 1);
+        assert!(storage.list_zapped_elements("example.com").is_empty());
+        assert!(storage.undo_last_zapped_element("example.com").is_none());
+
+        for bad in [
+            "",
+            "   ",
+            "html",
+            "BODY",
+            ":root",
+            "*",
+            "div { display: none; }",
+            "div</style><script>",
+            "#navito-zapper-overlay",
+        ] {
+            assert!(
+                storage.add_zapped_element("example.com", bad).is_err(),
+                "expected rejection for selector: {bad}"
+            );
+        }
+        assert!(
+            storage
+                .add_zapped_element("example.com", &".a".repeat(200))
+                .is_err()
         );
     }
 

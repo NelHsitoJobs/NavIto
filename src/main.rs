@@ -14,6 +14,7 @@ mod importer;
 mod ipc;
 mod local_ai;
 mod mcp;
+mod notes_fs;
 mod os_integration;
 mod passwords;
 mod permissions;

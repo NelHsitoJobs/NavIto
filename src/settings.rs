@@ -58,6 +58,11 @@ impl SettingsManager {
             current.vertical_tabs,
             current.vertical_tabs_collapsed,
         );
+        storage.sync_browser_9a_columns(SETTING_BROWSER_CONFIG, current.smartscreen_enabled);
+        storage.sync_browser_9c_columns(
+            SETTING_BROWSER_CONFIG,
+            current.notes_dir.as_deref().unwrap_or(""),
+        );
 
         Self { current }
     }
@@ -99,6 +104,11 @@ impl SettingsManager {
             sanitized.vertical_tabs,
             sanitized.vertical_tabs_collapsed,
         );
+        storage.sync_browser_9a_columns(SETTING_BROWSER_CONFIG, sanitized.smartscreen_enabled);
+        storage.sync_browser_9c_columns(
+            SETTING_BROWSER_CONFIG,
+            sanitized.notes_dir.as_deref().unwrap_or(""),
+        );
         self.current = sanitized.clone();
         sanitized
     }
@@ -129,6 +139,12 @@ impl SettingsManager {
     ) -> BrowserSettings {
         let mut next = self.current.clone();
         next.file_manager_path = path;
+        self.update(storage, next)
+    }
+
+    pub fn set_notes_dir(&mut self, storage: &Storage, path: Option<String>) -> BrowserSettings {
+        let mut next = self.current.clone();
+        next.notes_dir = path;
         self.update(storage, next)
     }
 
@@ -372,6 +388,10 @@ pub fn sanitize_settings(mut settings: BrowserSettings) -> BrowserSettings {
     }
     settings.file_manager_path = settings
         .file_manager_path
+        .map(|p| p.trim().to_string())
+        .filter(|p| !p.is_empty());
+    settings.notes_dir = settings
+        .notes_dir
         .map(|p| p.trim().to_string())
         .filter(|p| !p.is_empty());
     if settings.mcp_port == 0 {

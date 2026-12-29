@@ -226,6 +226,11 @@ const notesBody = document.getElementById("notes-body");
 const notesTextarea = document.getElementById("notes-textarea");
 const btnNotesCopy = document.getElementById("btn-notes-copy");
 const btnNotesClear = document.getElementById("btn-notes-clear");
+const notesFileSelect = document.getElementById("notes-file-select");
+const btnNotesNew = document.getElementById("btn-notes-new");
+const btnNotesInsertUrl = document.getElementById("btn-notes-insert-url");
+const btnNotesOpenFolder = document.getElementById("btn-notes-open-folder");
+const btnNotesPickFolder = document.getElementById("btn-notes-pick-folder");
 
 const BANG_LABELS = {
   "!g": "Google",
@@ -276,6 +281,10 @@ let siteControlOpen = false;
 let notesOpen = false;
 let currentNoteDomain = "";
 let currentNoteHasNote = false;
+let currentNoteFile = "";
+let currentNotesDir = "";
+let noteFiles = [];
+let noteDeleteConfirmTimer = null;
 let noteDirty = false;
 let noteSaveTimer = null;
 let currentScriptlets = {
@@ -413,27 +422,23 @@ function flushPendingDomainNote() {
     clearTimeout(noteSaveTimer);
     noteSaveTimer = null;
   }
-  if (!noteDirty || !currentNoteDomain || !notesTextarea) {
+  if (!noteDirty || !currentNoteFile || !notesTextarea) {
     return;
   }
   const content = notesTextarea.value;
   noteDirty = false;
   sendIpc({
-    type: "SaveDomainNote",
-    domain: currentNoteDomain,
+    type: "SaveNoteFile",
+    name: currentNoteFile,
     content
   });
-  currentNoteHasNote = content.trim().length > 0;
-  if (notesDot) {
-    notesDot.classList.toggle("hidden", !currentNoteHasNote);
-  }
   if (notesSaveStatus) {
     notesSaveStatus.textContent = tr("ui.notes_saved");
   }
 }
 
 function scheduleSaveDomainNote() {
-  if (!currentNoteDomain || !notesTextarea) {
+  if (!currentNoteFile || !notesTextarea) {
     return;
   }
   noteDirty = true;
@@ -445,17 +450,64 @@ function scheduleSaveDomainNote() {
   }
   noteSaveTimer = setTimeout(() => {
     flushPendingDomainNote();
-  }, 600);
+  }, 350);
 }
 
-function syncNotesUiForDomain(domain) {
-  if (!notesDomainLabel || !notesEmptyState || !notesBody) {
+function resetNoteDeleteConfirm() {
+  if (noteDeleteConfirmTimer) {
+    clearTimeout(noteDeleteConfirmTimer);
+    noteDeleteConfirmTimer = null;
+  }
+  if (btnNotesClear) {
+    btnNotesClear.classList.remove("confirming");
+    btnNotesClear.textContent = tr("ui.notes_delete");
+  }
+}
+
+function renderNotesFileList(selectName) {
+  if (notesDomainLabel) {
+    notesDomainLabel.textContent = currentNotesDir || "";
+    notesDomainLabel.title = currentNotesDir || "";
+  }
+  if (!notesFileSelect || !notesEmptyState || !notesBody) {
     return;
   }
-  const hasDomain = Boolean(domain);
-  notesDomainLabel.textContent = hasDomain ? domain : "";
-  notesEmptyState.classList.toggle("hidden", hasDomain);
-  notesBody.classList.toggle("hidden", !hasDomain);
+  notesFileSelect.textContent = "";
+  if (noteFiles.length === 0) {
+    const opt = document.createElement("option");
+    opt.value = "";
+    opt.textContent = tr("ui.notes_select_ph");
+    notesFileSelect.appendChild(opt);
+    notesFileSelect.disabled = true;
+    currentNoteFile = "";
+    notesEmptyState.classList.remove("hidden");
+    notesBody.classList.add("hidden");
+    return;
+  }
+  notesFileSelect.disabled = false;
+  notesEmptyState.classList.add("hidden");
+  notesBody.classList.remove("hidden");
+  for (const item of noteFiles) {
+    const opt = document.createElement("option");
+    opt.value = item.name;
+    opt.textContent = item.title || item.name;
+    notesFileSelect.appendChild(opt);
+  }
+  const preferred =
+    (selectName && noteFiles.some((n) => n.name === selectName) && selectName) ||
+    (currentNoteFile && noteFiles.some((n) => n.name === currentNoteFile) && currentNoteFile) ||
+    noteFiles[0].name;
+  const changed = preferred !== currentNoteFile;
+  currentNoteFile = preferred;
+  notesFileSelect.value = preferred;
+  if (changed || selectName) {
+    noteDirty = false;
+    sendIpc({ type: "ReadNoteFile", name: preferred });
+  }
+}
+
+function syncNotesUiForDomain() {
+  renderNotesFileList(null);
 }
 
 function syncSiteControlUi() {
@@ -557,6 +609,7 @@ function saveCurrentSiteScriptlets() {
 
 function closeNotesOverlay() {
   flushPendingDomainNote();
+  resetNoteDeleteConfirm();
   if (!notesOverlay || notesOverlay.classList.contains("hidden")) {
     return;
   }
@@ -581,22 +634,16 @@ function openNotesOverlay() {
     sendIpc({ type: "CloseAddonsPanel" });
   }
   notesOpen = true;
+  resetNoteDeleteConfirm();
   syncOverlayTopOffset();
-  const domain = normalizeSiteDomain(lastActiveUrl);
-  if (domain !== currentNoteDomain) {
-    flushPendingDomainNote();
-    currentNoteDomain = domain;
-  }
-  syncNotesUiForDomain(domain);
-  if (domain) {
-    sendIpc({ type: "GetDomainNote", domain });
-  }
+  renderNotesFileList(null);
+  sendIpc({ type: "ListNotes" });
   notesOverlay.classList.remove("hidden");
   if (btnNotes) {
     btnNotes.classList.add("active");
   }
   syncChromeOverlayRects();
-  if (domain && notesTextarea) {
+  if (currentNoteFile && notesTextarea) {
     notesTextarea.focus();
   }
 }
@@ -836,6 +883,8 @@ function buildTabFaviconElement(tab) {
   if (favicon && (favicon.startsWith("data:image/") || favicon.startsWith("https://") || favicon.startsWith("http://"))) {
     const img = document.createElement("img");
     img.alt = "";
+    img.draggable = false;
+    img.setAttribute("draggable", "false");
     img.src = favicon;
     img.addEventListener("error", () => {
       wrap.classList.add("globe");
@@ -1887,6 +1936,11 @@ window.addEventListener("pointerup", handleTabPointerUp);
 window.addEventListener("pointercancel", resetDragState);
 window.addEventListener("blur", resetDragState);
 window.addEventListener("dragend", resetDragState);
+if (tabsEl) {
+  tabsEl.addEventListener("dragstart", (event) => {
+    event.preventDefault();
+  });
+}
 
 function renderTabs(tabs, activeId) {
   if (activeDragState) {
@@ -2424,6 +2478,20 @@ function getQuickActions() {
       run: () => sendIpc({ type: "TileGrid2x2" })
     },
     {
+      id: "element_zapper",
+      label: tr("ui.act_element_zapper"),
+      sub: "CSS",
+      keywords: "element zapper hide block remove popup banner",
+      run: () => sendIpc({ type: "StartElementZapper" })
+    },
+    {
+      id: "clear_zapped",
+      label: tr("ui.act_clear_zapped"),
+      sub: "CSS",
+      keywords: "clear reset restore zapped hidden elements",
+      run: () => sendIpc({ type: "ClearZappedElements", host: "" })
+    },
+    {
       id: "single_view",
       label: tr("ui.act_single_view"),
       sub: "BSP",
@@ -2913,16 +2981,43 @@ window.__rustyNavReceive = (event) => {
   } else if (event.type === "DomainNoteUpdated") {
     const evtDomain = String(event.domain || "");
     const activeDomain = normalizeSiteDomain(lastActiveUrl);
-    if (!evtDomain || evtDomain === activeDomain || evtDomain === currentNoteDomain) {
+    if (!evtDomain || evtDomain === activeDomain) {
       currentNoteHasNote = Boolean(event.has_note);
       if (notesDot) {
         notesDot.classList.toggle("hidden", !currentNoteHasNote || !activeDomain);
       }
-      if (!noteDirty && notesTextarea && evtDomain === currentNoteDomain) {
-        notesTextarea.value = String(event.content || "");
+    }
+  } else if (event.type === "NotesListUpdated") {
+    currentNotesDir = String(event.dir || "");
+    noteFiles = Array.isArray(event.items) ? event.items : [];
+    renderNotesFileList(event.select_name || null);
+    if (event.error && notesSaveStatus) {
+      notesSaveStatus.textContent = tr("ui.notes_error");
+      notesSaveStatus.title = String(event.error);
+    } else if (notesSaveStatus && !noteDirty) {
+      notesSaveStatus.title = "";
+    }
+  } else if (event.type === "NoteContentUpdated") {
+    if (event.name === currentNoteFile && notesTextarea && !noteDirty) {
+      notesTextarea.value = String(event.content || "");
+      if (notesSaveStatus) {
+        if (event.error) {
+          notesSaveStatus.textContent = tr("ui.notes_error");
+          notesSaveStatus.title = String(event.error);
+        } else {
+          notesSaveStatus.textContent = tr("ui.notes_saved");
+          notesSaveStatus.title = "";
+        }
       }
-      if (notesSaveStatus && !noteDirty) {
-        notesSaveStatus.textContent = currentNoteHasNote ? tr("ui.notes_saved") : "";
+    }
+  } else if (event.type === "NoteSaveStatus") {
+    if (notesSaveStatus && (!event.name || event.name === currentNoteFile)) {
+      if (event.ok) {
+        notesSaveStatus.textContent = tr("ui.notes_saved");
+        notesSaveStatus.title = "";
+      } else {
+        notesSaveStatus.textContent = tr("ui.notes_error");
+        notesSaveStatus.title = String(event.error || "");
       }
     }
   } else if (event.type === "SiteScriptletsUpdated") {
@@ -3117,10 +3212,21 @@ window.__rustyNavReceive = (event) => {
     showChromeToast(msg);
   } else if (event.type === "TabLoadingChanged") {
     if (typeof event.tab_id === "number") {
+      const targetTab = currentTabs.find((item) => item && item.id === event.tab_id);
       if (event.is_loading) {
         loadingTabIds.add(event.tab_id);
+        if (targetTab) {
+          targetTab.is_loading = true;
+        }
       } else {
         loadingTabIds.delete(event.tab_id);
+        if (targetTab) {
+          targetTab.is_loading = false;
+        }
+      }
+      const node = tabsEl.querySelector('.tab[data-tab-id="' + event.tab_id + '"]');
+      if (node) {
+        node.classList.toggle("loading", Boolean(event.is_loading));
       }
       updateTabFaviconInPlace(event.tab_id);
     }
@@ -3501,12 +3607,24 @@ function ensureUpdateNotesPanel() {
   if (updateNotesPanel) {
     return updateNotesPanel;
   }
+  const existing = document.getElementById("update-notes-panel");
+  if (existing) {
+    updateNotesPanel = existing;
+    return existing;
+  }
   const panel = document.createElement("div");
   panel.id = "update-notes-panel";
   panel.className = "update-notes-panel hidden";
   panel.setAttribute("role", "region");
   panel.setAttribute("aria-label", tr("ui.update_pill"));
-  document.body.appendChild(panel);
+  const actions = updateOverlay ? updateOverlay.querySelector(".update-actions") : null;
+  if (updateOverlay && actions) {
+    updateOverlay.insertBefore(panel, actions);
+  } else if (updateOverlay) {
+    updateOverlay.appendChild(panel);
+  } else {
+    document.body.appendChild(panel);
+  }
   updateNotesPanel = panel;
   return panel;
 }
@@ -3514,6 +3632,32 @@ function ensureUpdateNotesPanel() {
 function hideUpdateNotesPanel() {
   if (updateNotesPanel) {
     updateNotesPanel.classList.add("hidden");
+  }
+}
+
+function appendFormattedInline(parent, text) {
+  const tokenRe = /(\*\*[^*]+\*\*|`[^`]+`)/g;
+  let lastIndex = 0;
+  let match = tokenRe.exec(text);
+  while (match !== null) {
+    if (match.index > lastIndex) {
+      parent.appendChild(document.createTextNode(text.slice(lastIndex, match.index)));
+    }
+    const token = match[0];
+    if (token.startsWith("**") && token.endsWith("**")) {
+      const strong = document.createElement("strong");
+      strong.textContent = token.slice(2, -2);
+      parent.appendChild(strong);
+    } else if (token.startsWith("`") && token.endsWith("`")) {
+      const code = document.createElement("code");
+      code.textContent = token.slice(1, -1);
+      parent.appendChild(code);
+    }
+    lastIndex = match.index + token.length;
+    match = tokenRe.exec(text);
+  }
+  if (lastIndex < text.length) {
+    parent.appendChild(document.createTextNode(text.slice(lastIndex)));
   }
 }
 
@@ -3532,7 +3676,7 @@ function renderReleaseNotesSafe(rawText) {
       listEl = null;
       const heading = document.createElement("h4");
       heading.className = "update-notes-heading";
-      heading.textContent = line.replace(/^#{2,3}\s+/, "").trim();
+      appendFormattedInline(heading, line.replace(/^#{2,3}\s+/, "").trim());
       fragment.appendChild(heading);
       continue;
     }
@@ -3543,14 +3687,14 @@ function renderReleaseNotesSafe(rawText) {
         fragment.appendChild(listEl);
       }
       const item = document.createElement("li");
-      item.textContent = line.slice(2).trim();
+      appendFormattedInline(item, line.slice(2).trim());
       listEl.appendChild(item);
       continue;
     }
     listEl = null;
     const para = document.createElement("p");
     para.className = "update-notes-para";
-    para.textContent = line;
+    appendFormattedInline(para, line);
     fragment.appendChild(para);
   }
 
@@ -4223,10 +4367,71 @@ if (btnNotesCopy) {
 }
 if (btnNotesClear) {
   btnNotesClear.addEventListener("click", () => {
-    if (!notesTextarea) return;
-    notesTextarea.value = "";
-    noteDirty = true;
+    if (!currentNoteFile) return;
+    if (!btnNotesClear.classList.contains("confirming")) {
+      btnNotesClear.classList.add("confirming");
+      btnNotesClear.textContent = tr("ui.notes_delete_confirm");
+      noteDeleteConfirmTimer = setTimeout(resetNoteDeleteConfirm, 3000);
+      return;
+    }
+    const target = currentNoteFile;
+    resetNoteDeleteConfirm();
+    noteDirty = false;
+    if (notesSaveTimer) {
+      clearTimeout(notesSaveTimer);
+      notesSaveTimer = null;
+    }
+    sendIpc({ type: "DeleteNoteFile", name: target });
+  });
+}
+if (notesFileSelect) {
+  notesFileSelect.addEventListener("change", () => {
     flushPendingDomainNote();
+    resetNoteDeleteConfirm();
+    const nextName = notesFileSelect.value;
+    if (!nextName) return;
+    currentNoteFile = nextName;
+    noteDirty = false;
+    sendIpc({ type: "ReadNoteFile", name: nextName });
+  });
+}
+if (btnNotesNew) {
+  btnNotesNew.addEventListener("click", () => {
+    flushPendingDomainNote();
+    resetNoteDeleteConfirm();
+    sendIpc({ type: "CreateNoteFile" });
+  });
+}
+if (btnNotesInsertUrl) {
+  btnNotesInsertUrl.addEventListener("click", () => {
+    if (!notesTextarea || !currentNoteFile) return;
+    const rawUrl = String(lastActiveUrl || "").trim();
+    if (!rawUrl || (!rawUrl.startsWith("http://") && !rawUrl.startsWith("https://"))) {
+      return;
+    }
+    const activeTab = currentTabs.find((t) => t.id === activeTabId);
+    const label = activeTab && activeTab.title ? activeTab.title.trim() : rawUrl;
+    const snippet = label && label !== rawUrl ? `[${label}](${rawUrl})` : rawUrl;
+    const start = notesTextarea.selectionStart || 0;
+    const end = notesTextarea.selectionEnd || 0;
+    const before = notesTextarea.value.slice(0, start);
+    const after = notesTextarea.value.slice(end);
+    const sep = before.length > 0 && !before.endsWith("\n") && !before.endsWith(" ") ? "\n" : "";
+    notesTextarea.value = `${before}${sep}${snippet}${after}`;
+    const caret = before.length + sep.length + snippet.length;
+    notesTextarea.setSelectionRange(caret, caret);
+    notesTextarea.focus();
+    scheduleSaveDomainNote();
+  });
+}
+if (btnNotesOpenFolder) {
+  btnNotesOpenFolder.addEventListener("click", () => {
+    sendIpc({ type: "OpenNotesDir" });
+  });
+}
+if (btnNotesPickFolder) {
+  btnNotesPickFolder.addEventListener("click", () => {
+    sendIpc({ type: "PickNotesDir" });
   });
 }
 

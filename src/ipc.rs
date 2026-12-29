@@ -123,6 +123,30 @@ pub enum AppEvent {
     FileManagerPicked {
         path: String,
     },
+    NotesDirPicked {
+        path: String,
+    },
+    NotesListReady {
+        dir: String,
+        items: Vec<NoteFileSummary>,
+        select_name: Option<String>,
+        error: Option<String>,
+    },
+    NoteFileLoaded {
+        name: String,
+        content: String,
+        error: Option<String>,
+    },
+    NoteFileSaved {
+        name: String,
+        ok: bool,
+        error: Option<String>,
+        refresh_list: bool,
+    },
+    NoteFileDeleted {
+        name: String,
+        error: Option<String>,
+    },
     BookmarksImportParsed {
         result: Result<crate::importer::BookmarkParseResult, String>,
     },
@@ -652,6 +676,8 @@ pub struct BrowserSettings {
     pub https_only_mode: bool,
     #[serde(default = "default_true")]
     pub webrtc_ip_protection: bool,
+    #[serde(default)]
+    pub smartscreen_enabled: bool,
     #[serde(default = "default_true")]
     pub hardware_acceleration: bool,
     #[serde(default = "default_search_engine")]
@@ -680,6 +706,8 @@ pub struct BrowserSettings {
     pub vertical_tabs: bool,
     #[serde(default)]
     pub vertical_tabs_collapsed: bool,
+    #[serde(default)]
+    pub notes_dir: Option<String>,
     #[serde(default = "default_true")]
     pub auto_check_updates: bool,
     #[serde(default = "default_language")]
@@ -762,6 +790,7 @@ impl Default for BrowserSettings {
             block_local_network_scan: true,
             https_only_mode: true,
             webrtc_ip_protection: true,
+            smartscreen_enabled: false,
             hardware_acceleration: true,
             search_engine: default_search_engine(),
             custom_search_url: String::new(),
@@ -776,6 +805,7 @@ impl Default for BrowserSettings {
             ai_model: String::new(),
             vertical_tabs: false,
             vertical_tabs_collapsed: false,
+            notes_dir: None,
             auto_check_updates: true,
             language: default_language(),
             onboarding_completed: false,
@@ -918,6 +948,17 @@ pub enum UiCommand {
     ToggleAdblockGlobal,
     ToggleAdblockSite {
         domain: String,
+    },
+    StartElementZapper,
+    SaveZappedElement {
+        selector: String,
+    },
+    CancelElementZapper,
+    UndoLastZappedElement {
+        host: String,
+    },
+    ClearZappedElements {
+        host: String,
     },
     ToggleAdblockWhitelist {
         domain: String,
@@ -1246,6 +1287,35 @@ pub enum UiCommand {
     SaveSiteScriptlets {
         config: SiteScriptlets,
     },
+    ListNotes,
+    ReadNoteFile {
+        name: String,
+    },
+    SaveNoteFile {
+        name: String,
+        content: String,
+    },
+    CreateNoteFile {
+        #[serde(default)]
+        name: Option<String>,
+    },
+    RenameNoteFile {
+        old_name: String,
+        new_name: String,
+    },
+    DeleteNoteFile {
+        name: String,
+    },
+    PickNotesDir,
+    OpenNotesDir,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct NoteFileSummary {
+    pub name: String,
+    pub title: String,
+    pub modified_at: i64,
+    pub size_bytes: u64,
 }
 
 fn default_true() -> bool {
@@ -1326,6 +1396,11 @@ pub enum HostEvent {
         global_enabled: bool,
         site_enabled: bool,
         blocked_count: u64,
+    },
+    ZapperStatsUpdated {
+        tab_id: TabId,
+        host: String,
+        count: usize,
     },
     AdblockListsUpdated {
         ok: bool,
@@ -1599,6 +1674,26 @@ pub enum HostEvent {
         content: String,
         has_note: bool,
     },
+    NotesListUpdated {
+        dir: String,
+        items: Vec<NoteFileSummary>,
+        #[serde(default)]
+        select_name: Option<String>,
+        #[serde(default)]
+        error: Option<String>,
+    },
+    NoteContentUpdated {
+        name: String,
+        content: String,
+        #[serde(default)]
+        error: Option<String>,
+    },
+    NoteSaveStatus {
+        name: String,
+        ok: bool,
+        #[serde(default)]
+        error: Option<String>,
+    },
     SiteScriptletsUpdated {
         config: SiteScriptlets,
     },
@@ -1758,6 +1853,26 @@ mod tests {
                     domain: "youtube.com".to_string(),
                 },
                 "ToggleAdblockSite",
+            ),
+            (UiCommand::StartElementZapper, "StartElementZapper"),
+            (
+                UiCommand::SaveZappedElement {
+                    selector: ".banner".to_string(),
+                },
+                "SaveZappedElement",
+            ),
+            (UiCommand::CancelElementZapper, "CancelElementZapper"),
+            (
+                UiCommand::UndoLastZappedElement {
+                    host: "example.com".to_string(),
+                },
+                "UndoLastZappedElement",
+            ),
+            (
+                UiCommand::ClearZappedElements {
+                    host: "example.com".to_string(),
+                },
+                "ClearZappedElements",
             ),
             (
                 UiCommand::ToggleAdblockWhitelist {
@@ -2221,6 +2336,41 @@ mod tests {
                 },
                 "SaveDomainNote",
             ),
+            (UiCommand::ListNotes, "ListNotes"),
+            (
+                UiCommand::ReadNoteFile {
+                    name: "ideas.md".to_string(),
+                },
+                "ReadNoteFile",
+            ),
+            (
+                UiCommand::SaveNoteFile {
+                    name: "ideas.md".to_string(),
+                    content: "# Ideas".to_string(),
+                },
+                "SaveNoteFile",
+            ),
+            (
+                UiCommand::CreateNoteFile {
+                    name: Some("todo".to_string()),
+                },
+                "CreateNoteFile",
+            ),
+            (
+                UiCommand::RenameNoteFile {
+                    old_name: "todo.md".to_string(),
+                    new_name: "tasks.md".to_string(),
+                },
+                "RenameNoteFile",
+            ),
+            (
+                UiCommand::DeleteNoteFile {
+                    name: "tasks.md".to_string(),
+                },
+                "DeleteNoteFile",
+            ),
+            (UiCommand::PickNotesDir, "PickNotesDir"),
+            (UiCommand::OpenNotesDir, "OpenNotesDir"),
             (
                 UiCommand::GetSiteScriptlets {
                     domain: "youtube.com".to_string(),
@@ -2392,6 +2542,14 @@ mod tests {
                     blocked_count: 14,
                 },
                 "AdblockStatsUpdated",
+            ),
+            (
+                HostEvent::ZapperStatsUpdated {
+                    tab_id: 1,
+                    host: "example.com".to_string(),
+                    count: 2,
+                },
+                "ZapperStatsUpdated",
             ),
             (
                 HostEvent::AdblockListsUpdated {

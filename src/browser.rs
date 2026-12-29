@@ -397,6 +397,7 @@ pub struct BrowserApp {
     chrome_overlay_rects: Vec<OverlayRect>,
     reader_mode_tabs: HashSet<TabId>,
     reader_mode_tokens: HashMap<TabId, String>,
+    armed_zapper_tab: Option<(WindowId, TabId)>,
     auto_hibernate_ticker_started: bool,
     peek: Option<PeekState>,
     pending_screenshot: Option<PendingScreenshot>,
@@ -472,6 +473,7 @@ impl BrowserApp {
             addons::windows_extension_browser_args(),
             settings.get().hardware_acceleration,
             settings.get().webrtc_ip_protection,
+            settings.get().smartscreen_enabled,
         );
         #[cfg(not(target_os = "windows"))]
         let shared_browser_args: Option<String> = None;
@@ -641,6 +643,7 @@ impl BrowserApp {
             chrome_overlay_rects: Vec::new(),
             reader_mode_tabs: HashSet::new(),
             reader_mode_tokens: HashMap::new(),
+            armed_zapper_tab: None,
             auto_hibernate_ticker_started: false,
             peek: None,
             pending_screenshot: None,
@@ -1871,6 +1874,84 @@ impl BrowserApp {
         };
         self.send_to_chrome(&event);
         self.send_to_panel(&event);
+        self.emit_zapper_stats(tab_id, url);
+    }
+
+    fn emit_zapper_stats(&self, tab_id: TabId, url: &str) {
+        let host = storage::normalize_site_domain(url);
+        let count = if host.is_empty() || is_internal_url(url) {
+            0
+        } else {
+            self.storage.list_zapped_elements(&host).len()
+        };
+        let event = HostEvent::ZapperStatsUpdated {
+            tab_id,
+            host,
+            count,
+        };
+        self.send_to_chrome(&event);
+        self.send_to_panel(&event);
+    }
+
+    fn apply_zapped_elements_live_all_tabs(&self, host: &str) {
+        let target_host = storage::normalize_site_domain(host);
+        if target_host.is_empty() {
+            return;
+        }
+        let selectors = self.storage.list_zapped_elements(&target_host);
+        let js = build_zapper_apply_script(&selectors);
+        for tab in self.tabs.all_tabs() {
+            if storage::normalize_site_domain(&tab.url) == target_host
+                && let Some(wv) = tab.webview.as_ref()
+            {
+                let _ = wv.evaluate_script(&js);
+            }
+        }
+        for detached in self.detached_windows.values() {
+            for tab in detached.tabs.all_tabs() {
+                if storage::normalize_site_domain(&tab.url) == target_host
+                    && let Some(wv) = tab.webview.as_ref()
+                {
+                    let _ = wv.evaluate_script(&js);
+                }
+            }
+        }
+    }
+
+    fn start_element_zapper_for_window(&mut self, window_id: WindowId) {
+        self.set_panel_mode(PanelMode::Closed);
+        if window_id == self.window.id() {
+            let Some((tab_id, url)) = self.tabs.active_tab().map(|t| (t.id, t.url.clone())) else {
+                return;
+            };
+            let lower = url.trim().to_ascii_lowercase();
+            if is_internal_url(&url)
+                || (!lower.starts_with("http://") && !lower.starts_with("https://"))
+            {
+                return;
+            }
+            self.armed_zapper_tab = Some((window_id, tab_id));
+            if let Some(wv) = self.tabs.get(tab_id).and_then(|t| t.webview.as_ref()) {
+                let _ = wv.evaluate_script(ELEMENT_ZAPPER_JS);
+                let _ = wv.focus();
+            }
+        } else if let Some(detached) = self.detached_windows.get(&window_id) {
+            let Some((tab_id, url)) = detached.tabs.active_tab().map(|t| (t.id, t.url.clone()))
+            else {
+                return;
+            };
+            let lower = url.trim().to_ascii_lowercase();
+            if is_internal_url(&url)
+                || (!lower.starts_with("http://") && !lower.starts_with("https://"))
+            {
+                return;
+            }
+            self.armed_zapper_tab = Some((window_id, tab_id));
+            if let Some(wv) = detached.tabs.get(tab_id).and_then(|t| t.webview.as_ref()) {
+                let _ = wv.evaluate_script(ELEMENT_ZAPPER_JS);
+                let _ = wv.focus();
+            }
+        }
     }
 
     fn adblock_status_event(&self) -> HostEvent {
@@ -1965,6 +2046,11 @@ impl BrowserApp {
             let js = scriptlets::build_live_apply_script(&cfg);
             let _ = wv.evaluate_script(&js);
         }
+        let zapped = self.storage.list_zapped_elements(&domain);
+        if !zapped.is_empty() {
+            let js = build_zapper_apply_script(&zapped);
+            let _ = wv.evaluate_script(&js);
+        }
     }
 
     fn apply_site_scriptlets_live_all_tabs(&self, config: &crate::ipc::SiteScriptlets) {
@@ -2010,6 +2096,183 @@ impl BrowserApp {
                 }
             }
         }
+    }
+
+    fn broadcast_notes_event(&self, event: &HostEvent) {
+        self.send_to_chrome(event);
+        for detached in self.detached_windows.values() {
+            send_event_to_webview(&detached.chrome_ui, event);
+        }
+    }
+
+    fn spawn_list_notes(&self, select_name: Option<String>) {
+        let configured = self.settings.get().notes_dir.clone();
+        let legacy = self.storage.list_all_domain_notes().unwrap_or_default();
+        let proxy = self.proxy.clone();
+        std::thread::spawn(move || match crate::notes_fs::resolve_notes_dir(configured.as_deref()) {
+            Ok(dir) => {
+                if let Err(err) = crate::notes_fs::migrate_legacy_domain_notes(&dir, &legacy) {
+                    eprintln!("[notes] Legacy migration warning: {err}");
+                }
+                let (items, error) = match crate::notes_fs::list_notes(&dir) {
+                    Ok(list) => (list, None),
+                    Err(err) => (Vec::new(), Some(err)),
+                };
+                let _ = proxy.send_event(AppEvent::NotesListReady {
+                    dir: dir.to_string_lossy().to_string(),
+                    items,
+                    select_name,
+                    error,
+                });
+            }
+            Err(err) => {
+                let _ = proxy.send_event(AppEvent::NotesListReady {
+                    dir: String::new(),
+                    items: Vec::new(),
+                    select_name: None,
+                    error: Some(err),
+                });
+            }
+        });
+    }
+
+    fn spawn_read_note(&self, name: String) {
+        let configured = self.settings.get().notes_dir.clone();
+        let proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            let result = crate::notes_fs::resolve_notes_dir(configured.as_deref())
+                .and_then(|dir| crate::notes_fs::read_note(&dir, &name));
+            let (content, error) = match result {
+                Ok(text) => (text, None),
+                Err(err) => (String::new(), Some(err)),
+            };
+            let _ = proxy.send_event(AppEvent::NoteFileLoaded {
+                name,
+                content,
+                error,
+            });
+        });
+    }
+
+    fn spawn_save_note(&self, name: String, content: String) {
+        let configured = self.settings.get().notes_dir.clone();
+        let proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            let result = crate::notes_fs::resolve_notes_dir(configured.as_deref())
+                .and_then(|dir| crate::notes_fs::write_note_atomic(&dir, &name, &content));
+            let (ok, error) = match result {
+                Ok(_) => (true, None),
+                Err(err) => (false, Some(err)),
+            };
+            let _ = proxy.send_event(AppEvent::NoteFileSaved {
+                name,
+                ok,
+                error,
+                refresh_list: false,
+            });
+        });
+    }
+
+    fn spawn_create_note(&self, requested_name: Option<String>) {
+        let configured = self.settings.get().notes_dir.clone();
+        let proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            match crate::notes_fs::resolve_notes_dir(configured.as_deref())
+                .and_then(|dir| crate::notes_fs::create_note(&dir, requested_name.as_deref()))
+            {
+                Ok(summary) => {
+                    let _ = proxy.send_event(AppEvent::NoteFileSaved {
+                        name: summary.name,
+                        ok: true,
+                        error: None,
+                        refresh_list: true,
+                    });
+                }
+                Err(err) => {
+                    let _ = proxy.send_event(AppEvent::NoteFileSaved {
+                        name: requested_name.unwrap_or_default(),
+                        ok: false,
+                        error: Some(err),
+                        refresh_list: false,
+                    });
+                }
+            }
+        });
+    }
+
+    fn spawn_rename_note(&self, old_name: String, new_name: String) {
+        let configured = self.settings.get().notes_dir.clone();
+        let proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            match crate::notes_fs::resolve_notes_dir(configured.as_deref())
+                .and_then(|dir| crate::notes_fs::rename_note(&dir, &old_name, &new_name))
+            {
+                Ok(summary) => {
+                    let _ = proxy.send_event(AppEvent::NoteFileSaved {
+                        name: summary.name,
+                        ok: true,
+                        error: None,
+                        refresh_list: true,
+                    });
+                }
+                Err(err) => {
+                    let _ = proxy.send_event(AppEvent::NoteFileSaved {
+                        name: old_name,
+                        ok: false,
+                        error: Some(err),
+                        refresh_list: false,
+                    });
+                }
+            }
+        });
+    }
+
+    fn spawn_delete_note(&self, name: String) {
+        let configured = self.settings.get().notes_dir.clone();
+        let proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            let err = crate::notes_fs::resolve_notes_dir(configured.as_deref())
+                .and_then(|dir| crate::notes_fs::delete_note(&dir, &name))
+                .err();
+            let _ = proxy.send_event(AppEvent::NoteFileDeleted { name, error: err });
+        });
+    }
+
+    fn spawn_pick_notes_dir(&self) {
+        let initial = self
+            .settings
+            .get()
+            .notes_dir
+            .as_deref()
+            .map(PathBuf::from)
+            .or_else(crate::notes_fs::default_notes_dir);
+        let pick_proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            let mut dialog = rfd::FileDialog::new();
+            if let Some(dir) = initial
+                && dir.is_dir()
+            {
+                dialog = dialog.set_directory(dir);
+            }
+            if let Some(path) = dialog.pick_folder() {
+                let _ = pick_proxy.send_event(AppEvent::NotesDirPicked {
+                    path: path.to_string_lossy().to_string(),
+                });
+            }
+        });
+    }
+
+    fn spawn_open_notes_dir(&self) {
+        let configured = self.settings.get().notes_dir.clone();
+        let custom_fm = self.settings.get().file_manager_path.clone();
+        std::thread::spawn(move || {
+            match crate::notes_fs::resolve_notes_dir(configured.as_deref()).and_then(|dir| {
+                crate::notes_fs::open_notes_folder(&dir, custom_fm.as_deref())
+            }) {
+                Ok(()) => {}
+                Err(err) => eprintln!("[notes] Failed to open notes folder: {err}"),
+            }
+        });
     }
 
     fn handle_domain_note_save(&mut self, domain: &str, content: &str) {
@@ -2194,6 +2457,7 @@ impl BrowserApp {
             .with_initialization_script(OPAQUE_EXTERNAL_BG_JS)
             .with_initialization_script(shortcuts::SHORTCUTS_JS)
             .with_initialization_script(PEEK_LINK_CLICK_JS)
+            .with_initialization_script(adblock_engine::YOUTUBE_ADBLOCK_JS)
             .with_custom_protocol(APP_SCHEME.to_string(), move |_, request| {
                 handle_app_protocol(request, &tab_bg)
             })
@@ -2928,13 +3192,29 @@ impl BrowserApp {
                                     is_transparent,
                                 },
                             );
-                            send_event_to_webview(
-                                &detached.chrome_ui,
-                                &HostEvent::TabLoadingChanged {
-                                    tab_id,
-                                    is_loading: !finished,
-                                },
-                            );
+                        }
+                        send_event_to_webview(
+                            &detached.chrome_ui,
+                            &HostEvent::TabLoadingChanged {
+                                tab_id,
+                                is_loading: !finished,
+                            },
+                        );
+                        if finished
+                            && let Some(tab) = detached.tabs.get(tab_id)
+                            && tab.favicon.is_empty()
+                            && let Some(origin) = crate::mcp::extract_origin(&normalized)
+                        {
+                            let fallback = format!("{origin}/favicon.ico");
+                            if let Some(clean) = detached.tabs.update_favicon(tab_id, &fallback) {
+                                send_event_to_webview(
+                                    &detached.chrome_ui,
+                                    &HostEvent::TabFaviconUpdated {
+                                        tab_id,
+                                        favicon: clean,
+                                    },
+                                );
+                            }
                         }
                         if finished && self.pending_omnibox_focus.get(&window_id) == Some(&tab_id) {
                             self.pending_omnibox_focus.remove(&window_id);
@@ -3265,16 +3545,29 @@ impl BrowserApp {
                         }
                         self.save_session();
                     }
+                    self.send_to_chrome(&HostEvent::TabLoadingChanged {
+                        tab_id,
+                        is_loading: !finished,
+                    });
+                    if finished
+                        && let Some(tab) = self.tabs.get(tab_id)
+                        && tab.favicon.is_empty()
+                        && let Some(origin) = crate::mcp::extract_origin(&normalized)
+                    {
+                        let fallback = format!("{origin}/favicon.ico");
+                        if let Some(clean) = self.tabs.update_favicon(tab_id, &fallback) {
+                            self.send_to_chrome(&HostEvent::TabFaviconUpdated {
+                                tab_id,
+                                favicon: clean,
+                            });
+                        }
+                    }
                     if self.tabs.active_id() == Some(tab_id) {
                         self.send_to_chrome(&HostEvent::UrlChanged {
                             tab_id,
                             url: normalized.clone(),
                             title,
                             is_transparent,
-                        });
-                        self.send_to_chrome(&HostEvent::TabLoadingChanged {
-                            tab_id,
-                            is_loading: !finished,
                         });
                         self.send_to_chrome(&HostEvent::ReaderModeChanged {
                             tab_id,
@@ -3696,6 +3989,69 @@ impl BrowserApp {
                     .settings
                     .set_file_manager_path(&self.storage, Some(path));
                 self.broadcast_settings(&updated);
+                FlowAction::Continue
+            }
+            AppEvent::NotesDirPicked { path } => {
+                let updated = self.settings.set_notes_dir(&self.storage, Some(path));
+                self.broadcast_settings(&updated);
+                self.spawn_list_notes(None);
+                FlowAction::Continue
+            }
+            AppEvent::NotesListReady {
+                dir,
+                items,
+                select_name,
+                error,
+            } => {
+                let evt = HostEvent::NotesListUpdated {
+                    dir,
+                    items,
+                    select_name,
+                    error,
+                };
+                self.broadcast_notes_event(&evt);
+                FlowAction::Continue
+            }
+            AppEvent::NoteFileLoaded {
+                name,
+                content,
+                error,
+            } => {
+                let evt = HostEvent::NoteContentUpdated {
+                    name,
+                    content,
+                    error,
+                };
+                self.broadcast_notes_event(&evt);
+                FlowAction::Continue
+            }
+            AppEvent::NoteFileSaved {
+                name,
+                ok,
+                error,
+                refresh_list,
+            } => {
+                let evt = HostEvent::NoteSaveStatus {
+                    name: name.clone(),
+                    ok,
+                    error,
+                };
+                self.broadcast_notes_event(&evt);
+                if refresh_list && ok {
+                    self.spawn_list_notes(Some(name));
+                }
+                FlowAction::Continue
+            }
+            AppEvent::NoteFileDeleted { name, error } => {
+                if let Some(err) = error {
+                    self.broadcast_notes_event(&HostEvent::NoteSaveStatus {
+                        name,
+                        ok: false,
+                        error: Some(err),
+                    });
+                } else {
+                    self.spawn_list_notes(None);
+                }
                 FlowAction::Continue
             }
             AppEvent::BookmarksImportParsed { result } => {
@@ -4314,6 +4670,74 @@ impl BrowserApp {
                     },
                 );
                 self.send_to_source(source, &self.adblock_status_event());
+                if let Some(active) = self.tabs.active_tab() {
+                    self.emit_zapper_stats(active.id, &active.url);
+                }
+            }
+            UiCommand::StartElementZapper => {
+                self.start_element_zapper_for_window(self.window.id());
+            }
+            UiCommand::SaveZappedElement { selector } => {
+                let main_id = self.window.id();
+                let WebViewSource::Tab(tab_id) = source else {
+                    return FlowAction::Continue;
+                };
+                if self.armed_zapper_tab != Some((main_id, tab_id)) {
+                    return FlowAction::Continue;
+                }
+                self.armed_zapper_tab = None;
+                let Some(url) = self.tabs.get(tab_id).map(|t| t.url.clone()) else {
+                    return FlowAction::Continue;
+                };
+                let host = storage::normalize_site_domain(&url);
+                if host.is_empty() || is_internal_url(&url) {
+                    return FlowAction::Continue;
+                }
+                if self.storage.add_zapped_element(&host, &selector).is_ok() {
+                    self.apply_zapped_elements_live_all_tabs(&host);
+                    self.emit_zapper_stats(tab_id, &url);
+                }
+            }
+            UiCommand::CancelElementZapper => {
+                if let WebViewSource::Tab(tab_id) = source
+                    && self.armed_zapper_tab == Some((self.window.id(), tab_id))
+                {
+                    self.armed_zapper_tab = None;
+                }
+            }
+            UiCommand::UndoLastZappedElement { host } => {
+                let target = if host.trim().is_empty() {
+                    self.tabs
+                        .active_tab()
+                        .map(|t| storage::normalize_site_domain(&t.url))
+                        .unwrap_or_default()
+                } else {
+                    storage::normalize_site_domain(&host)
+                };
+                if !target.is_empty() {
+                    let _ = self.storage.undo_last_zapped_element(&target);
+                    self.apply_zapped_elements_live_all_tabs(&target);
+                    if let Some(active) = self.tabs.active_tab() {
+                        self.emit_zapper_stats(active.id, &active.url);
+                    }
+                }
+            }
+            UiCommand::ClearZappedElements { host } => {
+                let target = if host.trim().is_empty() {
+                    self.tabs
+                        .active_tab()
+                        .map(|t| storage::normalize_site_domain(&t.url))
+                        .unwrap_or_default()
+                } else {
+                    storage::normalize_site_domain(&host)
+                };
+                if !target.is_empty() {
+                    let _ = self.storage.clear_zapped_elements(&target);
+                    self.apply_zapped_elements_live_all_tabs(&target);
+                    if let Some(active) = self.tabs.active_tab() {
+                        self.emit_zapper_stats(active.id, &active.url);
+                    }
+                }
             }
             UiCommand::CopyCleanUrl => {
                 self.copy_active_clean_url();
@@ -4675,6 +5099,30 @@ impl BrowserApp {
             }
             UiCommand::SaveDomainNote { domain, content } => {
                 self.handle_domain_note_save(&domain, &content);
+            }
+            UiCommand::ListNotes => {
+                self.spawn_list_notes(None);
+            }
+            UiCommand::ReadNoteFile { name } => {
+                self.spawn_read_note(name);
+            }
+            UiCommand::SaveNoteFile { name, content } => {
+                self.spawn_save_note(name, content);
+            }
+            UiCommand::CreateNoteFile { name } => {
+                self.spawn_create_note(name);
+            }
+            UiCommand::RenameNoteFile { old_name, new_name } => {
+                self.spawn_rename_note(old_name, new_name);
+            }
+            UiCommand::DeleteNoteFile { name } => {
+                self.spawn_delete_note(name);
+            }
+            UiCommand::PickNotesDir => {
+                self.spawn_pick_notes_dir();
+            }
+            UiCommand::OpenNotesDir => {
+                self.spawn_open_notes_dir();
             }
             UiCommand::GetSiteScriptlets { domain } => {
                 let normalized = storage::normalize_site_domain(&domain);
@@ -5945,6 +6393,7 @@ impl BrowserApp {
             .with_background_color((15, 17, 23, 255))
             .with_devtools(false)
             .with_initialization_script(PEEK_ESCAPE_JS)
+            .with_initialization_script(adblock_engine::YOUTUBE_ADBLOCK_JS)
             .with_ipc_handler(move |request| {
                 if let Ok(UiCommand::ClosePeek) = UiCommand::parse(request.body()) {
                     let _ = ipc_proxy.send_event(AppEvent::PeekCloseRequested { window_id });
@@ -7684,6 +8133,7 @@ impl BrowserApp {
         let https_only = self.settings.get().https_only_mode;
         let hw_accel = self.settings.get().hardware_acceleration;
         let webrtc_protect = self.settings.get().webrtc_ip_protection;
+        let smartscreen_enabled = self.settings.get().smartscreen_enabled;
         let is_incognito_tab;
 
         let webview = {
@@ -7710,6 +8160,7 @@ impl BrowserApp {
             .with_initialization_script(OPAQUE_EXTERNAL_BG_JS)
             .with_initialization_script(shortcuts::SHORTCUTS_JS)
             .with_initialization_script(PEEK_LINK_CLICK_JS)
+            .with_initialization_script(adblock_engine::YOUTUBE_ADBLOCK_JS)
             .with_custom_protocol(APP_SCHEME.to_string(), move |_, request| {
                 handle_app_protocol(request, &tab_bg)
             })
@@ -7799,6 +8250,7 @@ impl BrowserApp {
                     addons::windows_extension_browser_args(),
                     hw_accel,
                     webrtc_protect,
+                    smartscreen_enabled,
                 )
             } else {
                 self.shared_browser_args.clone()
@@ -10201,6 +10653,30 @@ impl BrowserApp {
             UiCommand::SaveDomainNote { domain, content } => {
                 self.handle_domain_note_save(&domain, &content);
             }
+            UiCommand::ListNotes => {
+                self.spawn_list_notes(None);
+            }
+            UiCommand::ReadNoteFile { name } => {
+                self.spawn_read_note(name);
+            }
+            UiCommand::SaveNoteFile { name, content } => {
+                self.spawn_save_note(name, content);
+            }
+            UiCommand::CreateNoteFile { name } => {
+                self.spawn_create_note(name);
+            }
+            UiCommand::RenameNoteFile { old_name, new_name } => {
+                self.spawn_rename_note(old_name, new_name);
+            }
+            UiCommand::DeleteNoteFile { name } => {
+                self.spawn_delete_note(name);
+            }
+            UiCommand::PickNotesDir => {
+                self.spawn_pick_notes_dir();
+            }
+            UiCommand::OpenNotesDir => {
+                self.spawn_open_notes_dir();
+            }
             UiCommand::GetSiteScriptlets { domain } => {
                 let normalized = storage::normalize_site_domain(&domain);
                 let config = if security::is_valid_domain_key(&normalized) {
@@ -10216,6 +10692,85 @@ impl BrowserApp {
             }
             UiCommand::SaveSiteScriptlets { config } => {
                 let _ = self.handle_site_scriptlets_save(config);
+            }
+            UiCommand::StartElementZapper => {
+                self.start_element_zapper_for_window(window_id);
+            }
+            UiCommand::SaveZappedElement { selector } => {
+                let WebViewSource::Tab(tab_id) = source else {
+                    return FlowAction::Continue;
+                };
+                if self.armed_zapper_tab != Some((window_id, tab_id)) {
+                    return FlowAction::Continue;
+                }
+                self.armed_zapper_tab = None;
+                let Some(url) = self
+                    .detached_windows
+                    .get(&window_id)
+                    .and_then(|d| d.tabs.get(tab_id))
+                    .map(|t| t.url.clone())
+                else {
+                    return FlowAction::Continue;
+                };
+                let host = storage::normalize_site_domain(&url);
+                if host.is_empty() || is_internal_url(&url) {
+                    return FlowAction::Continue;
+                }
+                if self.storage.add_zapped_element(&host, &selector).is_ok() {
+                    self.apply_zapped_elements_live_all_tabs(&host);
+                    self.emit_zapper_stats(tab_id, &url);
+                }
+            }
+            UiCommand::CancelElementZapper => {
+                if let WebViewSource::Tab(tab_id) = source
+                    && self.armed_zapper_tab == Some((window_id, tab_id))
+                {
+                    self.armed_zapper_tab = None;
+                }
+            }
+            UiCommand::UndoLastZappedElement { host } => {
+                let target = if host.trim().is_empty() {
+                    self.detached_windows
+                        .get(&window_id)
+                        .and_then(|d| d.tabs.active_tab())
+                        .map(|t| storage::normalize_site_domain(&t.url))
+                        .unwrap_or_default()
+                } else {
+                    storage::normalize_site_domain(&host)
+                };
+                if !target.is_empty() {
+                    let _ = self.storage.undo_last_zapped_element(&target);
+                    self.apply_zapped_elements_live_all_tabs(&target);
+                    if let Some(active) = self
+                        .detached_windows
+                        .get(&window_id)
+                        .and_then(|d| d.tabs.active_tab())
+                    {
+                        self.emit_zapper_stats(active.id, &active.url);
+                    }
+                }
+            }
+            UiCommand::ClearZappedElements { host } => {
+                let target = if host.trim().is_empty() {
+                    self.detached_windows
+                        .get(&window_id)
+                        .and_then(|d| d.tabs.active_tab())
+                        .map(|t| storage::normalize_site_domain(&t.url))
+                        .unwrap_or_default()
+                } else {
+                    storage::normalize_site_domain(&host)
+                };
+                if !target.is_empty() {
+                    let _ = self.storage.clear_zapped_elements(&target);
+                    self.apply_zapped_elements_live_all_tabs(&target);
+                    if let Some(active) = self
+                        .detached_windows
+                        .get(&window_id)
+                        .and_then(|d| d.tabs.active_tab())
+                    {
+                        self.emit_zapper_stats(active.id, &active.url);
+                    }
+                }
             }
             UiCommand::ToggleAdblockSite { domain }
             | UiCommand::ToggleAdblockWhitelist { domain } => {
@@ -14325,6 +14880,199 @@ fn effective_content_rect(content: PhysRect, scale: f64, ai_drawer_open: bool) -
         content
     }
 }
+
+fn build_zapper_apply_script(selectors: &[String]) -> String {
+    let mut css = String::new();
+    for sel in selectors {
+        if storage::is_valid_zapper_selector(sel) {
+            css.push_str(sel.trim());
+            css.push_str(" { display: none !important; }\n");
+        }
+    }
+    let json_css = serde_json::to_string(&css).unwrap_or_else(|_| "\"\"".to_string());
+    format!(
+        r#"(() => {{
+  const id = 'navito-zapper-rules';
+  const css = {json_css};
+  let el = document.getElementById(id);
+  if (!css) {{
+    if (el) el.remove();
+    return;
+  }}
+  if (!el) {{
+    el = document.createElement('style');
+    el.id = id;
+    (document.head || document.documentElement).appendChild(el);
+  }}
+  el.textContent = css;
+}})();"#
+    )
+}
+
+const ELEMENT_ZAPPER_JS: &str = r#"(() => {
+  if (typeof window.__navitoZapperCleanup === 'function') {
+    window.__navitoZapperCleanup();
+  }
+  const FORBIDDEN = new Set(['HTML', 'BODY', 'HEAD', 'SCRIPT', 'STYLE']);
+  const overlay = document.createElement('div');
+  overlay.id = 'navito-zapper-overlay';
+  overlay.style.cssText = 'position:fixed;pointer-events:none;z-index:2147483647;background:rgba(99,102,241,0.22);border:2px solid rgba(129,140,248,0.95);border-radius:4px;box-sizing:border-box;display:none;transition:all 60ms ease;';
+
+  const badge = document.createElement('div');
+  badge.id = 'navito-zapper-badge';
+  badge.style.cssText = 'position:fixed;pointer-events:none;z-index:2147483647;top:12px;left:50%;transform:translateX(-50%);padding:6px 12px;border-radius:999px;background:rgba(18,18,22,0.92);border:1px solid rgba(255,255,255,0.16);color:#f3f4f6;font:500 12px/1.3 system-ui,sans-serif;white-space:nowrap;max-width:90vw;overflow:hidden;text-overflow:ellipsis;';
+  badge.textContent = 'Click: hide · ↑↓: parent/child · Esc: cancel';
+
+  (document.documentElement || document.body).appendChild(overlay);
+  (document.documentElement || document.body).appendChild(badge);
+
+  let currentEl = null;
+  let childStack = [];
+
+  function isForbidden(el) {
+    if (!el || el.nodeType !== 1) return true;
+    if (el === overlay || el === badge || el.id === 'navito-zapper-overlay' || el.id === 'navito-zapper-badge' || el.id === 'navito-zapper-rules') return true;
+    return FORBIDDEN.has(el.tagName);
+  }
+
+  function escapeIdent(s) {
+    if (typeof CSS !== 'undefined' && typeof CSS.escape === 'function') {
+      return CSS.escape(s);
+    }
+    return String(s).replace(/([^a-zA-Z0-9_-])/g, '\\$1');
+  }
+
+  function buildSelector(el) {
+    if (isForbidden(el)) return '';
+    if (el.id && !/^\d/.test(el.id) && el.id.length <= 64) {
+      return '#' + escapeIdent(el.id);
+    }
+    const stableAttrs = ['data-testid', 'data-test-id', 'aria-label'];
+    for (const attr of stableAttrs) {
+      const val = el.getAttribute(attr);
+      if (val && val.length <= 64 && !/[\{\}<>;\n\r]/.test(val)) {
+        return el.tagName.toLowerCase() + '[' + attr + '="' + val.replace(/"/g, '\\"') + '"]';
+      }
+    }
+    const parts = [];
+    let cur = el;
+    let depth = 0;
+    while (cur && !isForbidden(cur) && depth < 4) {
+      let part = cur.tagName.toLowerCase();
+      if (cur.id && !/^\d/.test(cur.id) && cur.id.length <= 64) {
+        parts.unshift('#' + escapeIdent(cur.id));
+        break;
+      }
+      const cls = Array.from(cur.classList || []).filter((c) => c && c.length <= 32 && !/[:\[\]\/]/.test(c)).slice(0, 2);
+      if (cls.length > 0) {
+        part += '.' + cls.map(escapeIdent).join('.');
+      }
+      parts.unshift(part);
+      cur = cur.parentElement;
+      depth += 1;
+    }
+    const sel = parts.join(' > ').trim();
+    if (!sel || sel.length > 256) return '';
+    return sel;
+  }
+
+  function highlight(el) {
+    if (isForbidden(el)) {
+      overlay.style.display = 'none';
+      currentEl = null;
+      return;
+    }
+    currentEl = el;
+    const r = el.getBoundingClientRect();
+    overlay.style.display = 'block';
+    overlay.style.left = Math.max(0, r.left) + 'px';
+    overlay.style.top = Math.max(0, r.top) + 'px';
+    overlay.style.width = Math.max(0, r.width) + 'px';
+    overlay.style.height = Math.max(0, r.height) + 'px';
+    const sel = buildSelector(el);
+    badge.textContent = (sel ? sel + '  ·  ' : '') + 'Click: hide · ↑↓: parent/child · Esc: cancel';
+  }
+
+  function cleanup(sendCancel) {
+    window.removeEventListener('mousemove', onMove, true);
+    window.removeEventListener('click', onClick, true);
+    window.removeEventListener('contextmenu', onCancel, true);
+    window.removeEventListener('keydown', onKey, true);
+    overlay.remove();
+    badge.remove();
+    delete window.__navitoZapperCleanup;
+    if (sendCancel && window.ipc && window.ipc.postMessage) {
+      window.ipc.postMessage(JSON.stringify({ type: 'CancelElementZapper' }));
+    }
+  }
+
+  function onMove(e) {
+    const el = document.elementFromPoint(e.clientX, e.clientY);
+    if (!isForbidden(el) && el !== currentEl) {
+      childStack = [];
+      highlight(el);
+    }
+  }
+
+  function onClick(e) {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const target = currentEl || document.elementFromPoint(e.clientX, e.clientY);
+    const sel = buildSelector(target);
+    cleanup(false);
+    if (!sel) {
+      if (window.ipc && window.ipc.postMessage) {
+        window.ipc.postMessage(JSON.stringify({ type: 'CancelElementZapper' }));
+      }
+      return;
+    }
+    let style = document.getElementById('navito-zapper-rules');
+    if (!style) {
+      style = document.createElement('style');
+      style.id = 'navito-zapper-rules';
+      (document.head || document.documentElement).appendChild(style);
+    }
+    style.textContent += '\n' + sel + ' { display: none !important; }\n';
+    if (window.ipc && window.ipc.postMessage) {
+      window.ipc.postMessage(JSON.stringify({ type: 'SaveZappedElement', selector: sel }));
+    }
+  }
+
+  function onCancel(e) {
+    e.preventDefault();
+    e.stopPropagation();
+    cleanup(true);
+  }
+
+  function onKey(e) {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      cleanup(true);
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      e.stopPropagation();
+      if (currentEl && currentEl.parentElement && !isForbidden(currentEl.parentElement)) {
+        childStack.push(currentEl);
+        highlight(currentEl.parentElement);
+      }
+    } else if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      e.stopPropagation();
+      if (childStack.length > 0) {
+        const prev = childStack.pop();
+        highlight(prev);
+      }
+    }
+  }
+
+  window.__navitoZapperCleanup = () => cleanup(false);
+  window.addEventListener('mousemove', onMove, true);
+  window.addEventListener('click', onClick, true);
+  window.addEventListener('contextmenu', onCancel, true);
+  window.addEventListener('keydown', onKey, true);
+})();"#;
 
 fn compute_ai_drawer_rect(content: PhysRect, scale: f64) -> (PhysRect, PhysRect) {
     let desired_w = (360.0 * scale.max(0.1)).round().max(0.0) as i64;

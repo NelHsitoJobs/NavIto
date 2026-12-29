@@ -66,6 +66,7 @@ const enableTilingCheckbox = document.getElementById("enable-tiling");
 const tilingGapInput = document.getElementById("tiling-gap");
 const gapVal = document.getElementById("gap-val");
 const fileManagerPathInput = document.getElementById("file-manager-path");
+const notesDirPathInput = document.getElementById("notes-dir-path");
 const langBtnEn = document.getElementById("lang-btn-en");
 const langBtnEs = document.getElementById("lang-btn-es");
 const backdropButtons = document.querySelectorAll(".backdrop-seg-btn");
@@ -82,10 +83,12 @@ const updateProgressFill = document.getElementById("update-progress-fill");
 const updateProgressPct = document.getElementById("update-progress-pct");
 const updateNotesCard = document.getElementById("update-notes-card");
 const updateNotesBody = document.getElementById("update-notes-body");
+const btnRestartUpdate = document.getElementById("btn-restart-update");
 const btnCheckUpdates = document.getElementById("btn-check-updates");
 const blockLocalScanCheckbox = document.getElementById("block-local-scan");
 const httpsOnlyCheckbox = document.getElementById("https-only-mode");
 const webrtcProtectionCheckbox = document.getElementById("webrtc-ip-protection");
+const smartscreenCheckbox = document.getElementById("smartscreen-enabled");
 const hardwareAccelerationCheckbox = document.getElementById("hardware-acceleration");
 const searchEngineSelect = document.getElementById("search-engine-select");
 const customSearchUrlRow = document.getElementById("custom-search-url-row");
@@ -151,6 +154,7 @@ let currentSettings = {
   block_local_network_scan: true,
   https_only_mode: true,
   webrtc_ip_protection: true,
+  smartscreen_enabled: false,
   hardware_acceleration: true,
   search_engine: "google",
   custom_search_url: "",
@@ -160,6 +164,7 @@ let currentSettings = {
   ai_endpoint: "http://127.0.0.1:11434",
   ai_model: "",
   file_manager_path: null,
+  notes_dir: null,
   mcp_enabled: false,
   mcp_allow_interactions: false,
   mcp_port: 47891,
@@ -380,6 +385,9 @@ function applySettingsToUi(settings) {
   blockLocalScanCheckbox.checked = currentSettings.block_local_network_scan !== false;
   httpsOnlyCheckbox.checked = currentSettings.https_only_mode !== false;
   webrtcProtectionCheckbox.checked = currentSettings.webrtc_ip_protection !== false;
+  if (smartscreenCheckbox) {
+    smartscreenCheckbox.checked = Boolean(currentSettings.smartscreen_enabled);
+  }
   if (hardwareAccelerationCheckbox) {
     hardwareAccelerationCheckbox.checked = currentSettings.hardware_acceleration !== false;
   }
@@ -427,6 +435,9 @@ function applySettingsToUi(settings) {
   mcpPortInput.value = String(currentSettings.mcp_port || 47891);
   autoCheckUpdatesCheckbox.checked = currentSettings.auto_check_updates !== false;
   fileManagerPathInput.value = currentSettings.file_manager_path || "";
+  if (notesDirPathInput) {
+    notesDirPathInput.value = currentSettings.notes_dir || "";
+  }
   renderBgPreview(currentSettings);
   updateTransparencyWarning();
   if (lastUpdateEvent) {
@@ -1337,6 +1348,13 @@ webrtcProtectionCheckbox.addEventListener("change", () => {
   showToast(tr("set.toast_webrtc"));
 });
 
+if (smartscreenCheckbox) {
+  smartscreenCheckbox.addEventListener("change", () => {
+    pushSettingsUpdate({ smartscreen_enabled: smartscreenCheckbox.checked });
+    showToast(tr("set.toast_restart_required"));
+  });
+}
+
 if (hardwareAccelerationCheckbox) {
   hardwareAccelerationCheckbox.addEventListener("change", () => {
     pushSettingsUpdate({ hardware_acceleration: hardwareAccelerationCheckbox.checked });
@@ -1661,6 +1679,26 @@ document.getElementById("btn-reset-file-manager").addEventListener("click", () =
   showToast(tr("set.toast_fm_reset"));
 });
 
+const btnPickNotesDir = document.getElementById("btn-pick-notes-dir");
+if (btnPickNotesDir) {
+  btnPickNotesDir.addEventListener("click", () => {
+    sendIpc({ type: "PickNotesDir" });
+  });
+}
+const btnOpenNotesDir = document.getElementById("btn-open-notes-dir");
+if (btnOpenNotesDir) {
+  btnOpenNotesDir.addEventListener("click", () => {
+    sendIpc({ type: "OpenNotesDir" });
+  });
+}
+const btnResetNotesDir = document.getElementById("btn-reset-notes-dir");
+if (btnResetNotesDir) {
+  btnResetNotesDir.addEventListener("click", () => {
+    pushSettingsUpdate({ notes_dir: null });
+    showToast(tr("set.toast_notes_dir_reset"));
+  });
+}
+
 let historyFtsTimer = null;
 
 function appendSnippetWithMarks(container, rawSnippet) {
@@ -1950,6 +1988,32 @@ document.getElementById("btn-mcp-copy-config").addEventListener("click", () => {
   showToast(tr("set.toast_mcp_copied"));
 });
 
+function appendFormattedInline(parent, text) {
+  const tokenRe = /(\*\*[^*]+\*\*|`[^`]+`)/g;
+  let lastIndex = 0;
+  let match = tokenRe.exec(text);
+  while (match !== null) {
+    if (match.index > lastIndex) {
+      parent.appendChild(document.createTextNode(text.slice(lastIndex, match.index)));
+    }
+    const token = match[0];
+    if (token.startsWith("**") && token.endsWith("**")) {
+      const strong = document.createElement("strong");
+      strong.textContent = token.slice(2, -2);
+      parent.appendChild(strong);
+    } else if (token.startsWith("`") && token.endsWith("`")) {
+      const code = document.createElement("code");
+      code.textContent = token.slice(1, -1);
+      parent.appendChild(code);
+    }
+    lastIndex = match.index + token.length;
+    match = tokenRe.exec(text);
+  }
+  if (lastIndex < text.length) {
+    parent.appendChild(document.createTextNode(text.slice(lastIndex)));
+  }
+}
+
 function renderReleaseNotesSafe(rawText) {
   const fragment = document.createDocumentFragment();
   const lines = String(rawText || "").replace(/\r\n?/g, "\n").split("\n");
@@ -1965,7 +2029,7 @@ function renderReleaseNotesSafe(rawText) {
       listEl = null;
       const heading = document.createElement("h4");
       heading.className = "update-notes-heading";
-      heading.textContent = line.replace(/^#{2,3}\s+/, "").trim();
+      appendFormattedInline(heading, line.replace(/^#{2,3}\s+/, "").trim());
       fragment.appendChild(heading);
       continue;
     }
@@ -1976,14 +2040,14 @@ function renderReleaseNotesSafe(rawText) {
         fragment.appendChild(listEl);
       }
       const item = document.createElement("li");
-      item.textContent = line.slice(2).trim();
+      appendFormattedInline(item, line.slice(2).trim());
       listEl.appendChild(item);
       continue;
     }
     listEl = null;
     const para = document.createElement("p");
     para.className = "update-notes-para";
-    para.textContent = line;
+    appendFormattedInline(para, line);
     fragment.appendChild(para);
   }
   return fragment;
@@ -1992,6 +2056,9 @@ function renderReleaseNotesSafe(rawText) {
 function renderUpdateStatus(event) {
   lastUpdateEvent = event;
   currentUpdateState = event.state || "idle";
+  if (btnRestartUpdate) {
+    btnRestartUpdate.classList.toggle("hidden", currentUpdateState !== "ready");
+  }
   if (event.current_version) {
     updateVersionBadges(event.current_version);
   }
@@ -2129,6 +2196,12 @@ btnCheckUpdates.addEventListener("click", () => {
     sendIpc({ type: "CheckForUpdates" });
   }
 });
+
+if (btnRestartUpdate) {
+  btnRestartUpdate.addEventListener("click", () => {
+    sendIpc({ type: "ApplyUpdateAndRestart" });
+  });
+}
 
 sendIpc({ type: "GetSettings" });
 sendIpc({ type: "UiReady", surface: "settings" });

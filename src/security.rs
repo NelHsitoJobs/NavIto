@@ -292,6 +292,9 @@ pub fn is_privileged_command(command: &UiCommand) -> bool {
             | UiCommand::ToggleAddon { .. }
             | UiCommand::DeleteAddon { .. }
             | UiCommand::UpdateAdblockLists
+            | UiCommand::StartElementZapper
+            | UiCommand::UndoLastZappedElement { .. }
+            | UiCommand::ClearZappedElements { .. }
             | UiCommand::ImportChromeBookmarks
             | UiCommand::ImportBookmarksHtml
             | UiCommand::ExportBookmarksHtml
@@ -351,6 +354,14 @@ pub fn is_privileged_command(command: &UiCommand) -> bool {
             | UiCommand::SaveDomainNote { .. }
             | UiCommand::GetSiteScriptlets { .. }
             | UiCommand::SaveSiteScriptlets { .. }
+            | UiCommand::ListNotes
+            | UiCommand::ReadNoteFile { .. }
+            | UiCommand::SaveNoteFile { .. }
+            | UiCommand::CreateNoteFile { .. }
+            | UiCommand::RenameNoteFile { .. }
+            | UiCommand::DeleteNoteFile { .. }
+            | UiCommand::PickNotesDir
+            | UiCommand::OpenNotesDir
     )
 }
 
@@ -709,6 +720,8 @@ pub fn is_command_allowed_from_origin(
             matches!(
                 command,
                 UiCommand::NewTab { .. }
+                    | UiCommand::SaveZappedElement { .. }
+                    | UiCommand::CancelElementZapper
                     | UiCommand::CloseTab { .. }
                     | UiCommand::Reload
                     | UiCommand::HardReload
@@ -808,6 +821,7 @@ pub fn build_webview2_args(
     existing: Option<String>,
     hardware_acceleration: bool,
     webrtc_protection: bool,
+    smartscreen_enabled: bool,
 ) -> String {
     let mut parts = Vec::new();
     let mut disable_features: Vec<String> = Vec::new();
@@ -841,6 +855,10 @@ pub fn build_webview2_args(
         push_disable(feat);
     }
 
+    if !smartscreen_enabled {
+        push_disable("msSmartScreen");
+    }
+
     parts.push(format!("--disable-features={}", disable_features.join(",")));
     parts.push("--enable-features=msPlayReady,PlatformHEVCDecoderSupport".to_string());
     parts.push("--enable-blink-features=AudioVideoTracks,PaymentRequest".to_string());
@@ -865,11 +883,13 @@ pub fn build_windows_browser_args(
     existing: Option<String>,
     hardware_acceleration: bool,
     webrtc_ip_protection: bool,
+    smartscreen_enabled: bool,
 ) -> Option<String> {
     Some(build_webview2_args(
         existing,
         hardware_acceleration,
         webrtc_ip_protection,
+        smartscreen_enabled,
     ))
 }
 
@@ -879,11 +899,13 @@ pub fn build_windows_browser_args(
     existing: Option<String>,
     hardware_acceleration: bool,
     webrtc_ip_protection: bool,
+    smartscreen_enabled: bool,
 ) -> Option<String> {
     Some(build_webview2_args(
         existing,
         hardware_acceleration,
         webrtc_ip_protection,
+        smartscreen_enabled,
     ))
 }
 
@@ -1099,8 +1121,10 @@ mod tests {
             Some("--load-extension=foo --disable-features=CustomFlag,UseEcoQoSForBackgroundProcess".to_string()),
             true,
             true,
+            false,
         )
         .unwrap();
+        assert!(args.contains("msSmartScreen"));
         assert!(args.contains("--load-extension=foo"));
         assert!(args.contains("--force-webrtc-ip-handling-policy=disable_non_proxied_udp"));
         assert_eq!(args.matches("--disable-features=").count(), 1);
@@ -1124,7 +1148,8 @@ mod tests {
         assert!(args.contains("--disable-background-networking"));
         assert!(args.contains("--no-pings"));
 
-        let sw_args = build_webview2_args(None, false, false);
+        let sw_args = build_webview2_args(None, false, false, true);
+        assert!(!sw_args.contains("msSmartScreen"));
         assert!(sw_args.contains("--disable-gpu"));
         assert!(sw_args.contains("--disable-gpu-compositing"));
         assert!(sw_args.contains("MediaRouter"));
