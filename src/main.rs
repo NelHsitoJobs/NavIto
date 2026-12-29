@@ -12,6 +12,7 @@ mod downloads;
 mod google_sync;
 mod importer;
 mod ipc;
+mod local_ai;
 mod mcp;
 mod os_integration;
 mod passwords;

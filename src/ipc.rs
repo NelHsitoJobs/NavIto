@@ -295,6 +295,22 @@ pub enum AppEvent {
         title: String,
         body: String,
     },
+    LocalAiModels {
+        ok: bool,
+        models: Vec<String>,
+        error: Option<String>,
+    },
+    LocalAiReply {
+        request_id: u64,
+        ok: bool,
+        reply: String,
+        error: Option<String>,
+    },
+    LocalAiContextCaptured {
+        request_id: u64,
+        prompt: String,
+        context: String,
+    },
 }
 
 // --- Modelos serializables ---
@@ -652,6 +668,14 @@ pub struct BrowserSettings {
     pub mcp_allow_interactions: bool,
     #[serde(default = "default_mcp_port")]
     pub mcp_port: u16,
+    #[serde(default)]
+    pub ai_enabled: bool,
+    #[serde(default = "default_ai_provider")]
+    pub ai_provider: String,
+    #[serde(default = "default_ai_endpoint")]
+    pub ai_endpoint: String,
+    #[serde(default)]
+    pub ai_model: String,
     #[serde(default = "default_true")]
     pub auto_check_updates: bool,
     #[serde(default = "default_language")]
@@ -700,6 +724,14 @@ fn default_startup_behavior() -> String {
     "new_tab".to_string()
 }
 
+fn default_ai_provider() -> String {
+    "ollama".to_string()
+}
+
+fn default_ai_endpoint() -> String {
+    "http://127.0.0.1:11434".to_string()
+}
+
 fn default_tiling_gap() -> u32 {
     4
 }
@@ -734,6 +766,10 @@ impl Default for BrowserSettings {
             mcp_enabled: false,
             mcp_allow_interactions: false,
             mcp_port: default_mcp_port(),
+            ai_enabled: false,
+            ai_provider: default_ai_provider(),
+            ai_endpoint: default_ai_endpoint(),
+            ai_model: String::new(),
             auto_check_updates: true,
             language: default_language(),
             onboarding_completed: false,
@@ -810,6 +846,7 @@ pub struct PasswordSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type")]
+#[allow(clippy::large_enum_variant)]
 pub enum UiCommand {
     NewTab {
         #[serde(default)]
@@ -1093,6 +1130,22 @@ pub enum UiCommand {
     RegenerateMcpToken,
     SetMcpEnabled {
         enabled: bool,
+    },
+    ToggleMcpPanelAuth,
+    SetLocalAiDrawerOpen {
+        open: bool,
+    },
+    LocalAiListModels {
+        provider: String,
+        endpoint: String,
+    },
+    LocalAiChat {
+        request_id: u64,
+        prompt: String,
+        #[serde(default)]
+        include_page_context: bool,
+        #[serde(default)]
+        include_selection: bool,
     },
     CheckForUpdates,
     ApplyUpdateAndRestart,
@@ -1440,6 +1493,26 @@ pub enum HostEvent {
         allow_interactions: bool,
         port: u16,
         token: String,
+    },
+    McpPanelAuthChanged {
+        tab_id: Option<TabId>,
+        authorized: bool,
+        count: usize,
+        is_incognito: bool,
+        #[serde(default)]
+        error: Option<String>,
+    },
+    ToggleLocalAiDrawer,
+    LocalAiModelsResult {
+        ok: bool,
+        models: Vec<String>,
+        error: Option<String>,
+    },
+    LocalAiReply {
+        request_id: u64,
+        ok: bool,
+        reply: String,
+        error: Option<String>,
     },
     UpdateStatus {
         state: String,
@@ -1960,6 +2033,27 @@ mod tests {
             (UiCommand::GetMcpStatus, "GetMcpStatus"),
             (UiCommand::RegenerateMcpToken, "RegenerateMcpToken"),
             (UiCommand::SetMcpEnabled { enabled: false }, "SetMcpEnabled"),
+            (UiCommand::ToggleMcpPanelAuth, "ToggleMcpPanelAuth"),
+            (
+                UiCommand::SetLocalAiDrawerOpen { open: false },
+                "SetLocalAiDrawerOpen",
+            ),
+            (
+                UiCommand::LocalAiListModels {
+                    provider: "ollama".to_string(),
+                    endpoint: "http://127.0.0.1:11434".to_string(),
+                },
+                "LocalAiListModels",
+            ),
+            (
+                UiCommand::LocalAiChat {
+                    request_id: 1,
+                    prompt: "Summarize".to_string(),
+                    include_page_context: true,
+                    include_selection: false,
+                },
+                "LocalAiChat",
+            ),
             (UiCommand::CheckForUpdates, "CheckForUpdates"),
             (UiCommand::ApplyUpdateAndRestart, "ApplyUpdateAndRestart"),
             (UiCommand::RestorePreviousSession, "RestorePreviousSession"),
@@ -2764,6 +2858,34 @@ mod tests {
             ),
             (HostEvent::ToggleStickyNotes, "ToggleStickyNotes"),
             (HostEvent::ToggleSiteControl, "ToggleSiteControl"),
+            (
+                HostEvent::McpPanelAuthChanged {
+                    tab_id: Some(1),
+                    authorized: true,
+                    count: 1,
+                    is_incognito: false,
+                    error: None,
+                },
+                "McpPanelAuthChanged",
+            ),
+            (HostEvent::ToggleLocalAiDrawer, "ToggleLocalAiDrawer"),
+            (
+                HostEvent::LocalAiModelsResult {
+                    ok: true,
+                    models: vec!["llama3.2".to_string()],
+                    error: None,
+                },
+                "LocalAiModelsResult",
+            ),
+            (
+                HostEvent::LocalAiReply {
+                    request_id: 1,
+                    ok: true,
+                    reply: "Hi".to_string(),
+                    error: None,
+                },
+                "LocalAiReply",
+            ),
         ];
 
         for (event, tag) in events {

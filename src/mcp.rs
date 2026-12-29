@@ -32,6 +32,7 @@ const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
 #[derive(Debug, Clone)]
 pub enum McpCommand {
     ListTabs,
+    ListAuthorizedPanels,
     OpenTab {
         url: String,
     },
@@ -40,6 +41,10 @@ pub enum McpCommand {
         url: String,
     },
     GetPageContent {
+        tab_id: TabId,
+        max_chars: usize,
+    },
+    GetPanelSelection {
         tab_id: TabId,
         max_chars: usize,
     },
@@ -135,6 +140,98 @@ pub fn is_tab_accessible_to_mcp(url: &str, is_incognito: bool) -> bool {
     !is_incognito && !security::is_internal_app_url(url)
 }
 
+pub fn extract_origin(url: &str) -> Option<String> {
+    let trimmed = url.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    let (scheme, rest) = if let Some(r) = lower.strip_prefix("https://") {
+        ("https", r)
+    } else {
+        ("http", lower.strip_prefix("http://")?)
+    };
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let host_port = authority.rsplit('@').next().unwrap_or(authority);
+    if host_port.is_empty() || host_port.starts_with(':') {
+        return None;
+    }
+    Some(format!("{scheme}://{host_port}"))
+}
+
+// --- Autorización fail-closed por panel BSP y origen ---
+
+#[derive(Debug, Default)]
+pub struct AuthorizedPanels {
+    grants: HashMap<TabId, String>,
+}
+
+impl AuthorizedPanels {
+    pub fn toggle(
+        &mut self,
+        tab_id: TabId,
+        url: &str,
+        is_incognito: bool,
+    ) -> Result<bool, String> {
+        if is_incognito {
+            self.grants.remove(&tab_id);
+            return Err("InPrivate tabs cannot be authorized for MCP".to_string());
+        }
+        if !is_tab_accessible_to_mcp(url, false) {
+            self.grants.remove(&tab_id);
+            return Err("Only http:// or https:// web tabs can be authorized for MCP".to_string());
+        }
+        let Some(origin) = extract_origin(url) else {
+            self.grants.remove(&tab_id);
+            return Err("Invalid tab origin".to_string());
+        };
+        match self.grants.entry(tab_id) {
+            std::collections::hash_map::Entry::Occupied(entry) => {
+                entry.remove();
+                Ok(false)
+            }
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                entry.insert(origin);
+                Ok(true)
+            }
+        }
+    }
+
+    pub fn is_authorized(&self, tab_id: TabId, url: &str, is_incognito: bool) -> bool {
+        if is_incognito || !is_tab_accessible_to_mcp(url, false) {
+            return false;
+        }
+        let Some(current_origin) = extract_origin(url) else {
+            return false;
+        };
+        self.grants
+            .get(&tab_id)
+            .is_some_and(|allowed| allowed == &current_origin)
+    }
+
+    pub fn revoke_on_navigation(&mut self, tab_id: TabId, new_url: &str) -> bool {
+        let Some(allowed_origin) = self.grants.get(&tab_id).cloned() else {
+            return false;
+        };
+        let still_valid = extract_origin(new_url)
+            .is_some_and(|current| current == allowed_origin && is_tab_accessible_to_mcp(new_url, false));
+        if !still_valid {
+            self.grants.remove(&tab_id);
+            return true;
+        }
+        false
+    }
+
+    pub fn revoke_tab(&mut self, tab_id: TabId) -> bool {
+        self.grants.remove(&tab_id).is_some()
+    }
+
+    pub fn revoke_all(&mut self) {
+        self.grants.clear();
+    }
+
+    pub fn len(&self) -> usize {
+        self.grants.len()
+    }
+}
+
 // --- Estado compartido y ciclo de vida del servidor ---
 
 #[derive(Clone)]
@@ -148,6 +245,7 @@ pub struct McpServer {
     shutdown: Option<Arc<AtomicBool>>,
     handle: Option<JoinHandle<()>>,
     config: Arc<Mutex<McpSharedConfig>>,
+    authorized_panels: AuthorizedPanels,
 }
 
 impl McpServer {
@@ -160,7 +258,38 @@ impl McpServer {
                 token,
                 allow_interactions,
             })),
+            authorized_panels: AuthorizedPanels::default(),
         }
+    }
+
+    pub fn toggle_panel_auth(
+        &mut self,
+        tab_id: TabId,
+        url: &str,
+        is_incognito: bool,
+    ) -> Result<bool, String> {
+        self.authorized_panels.toggle(tab_id, url, is_incognito)
+    }
+
+    pub fn is_panel_authorized(&self, tab_id: TabId, url: &str, is_incognito: bool) -> bool {
+        self.authorized_panels
+            .is_authorized(tab_id, url, is_incognito)
+    }
+
+    pub fn revoke_panel_on_navigation(&mut self, tab_id: TabId, new_url: &str) -> bool {
+        self.authorized_panels.revoke_on_navigation(tab_id, new_url)
+    }
+
+    pub fn revoke_panel(&mut self, tab_id: TabId) -> bool {
+        self.authorized_panels.revoke_tab(tab_id)
+    }
+
+    pub fn revoke_all_panels(&mut self) {
+        self.authorized_panels.revoke_all();
+    }
+
+    pub fn authorized_count(&self) -> usize {
+        self.authorized_panels.len()
     }
 
     pub fn update_config(&self, token: String, allow_interactions: bool) {
@@ -181,6 +310,7 @@ impl McpServer {
         self.update_config(token, allow_interactions);
         let safe_port = if port == 0 { DEFAULT_MCP_PORT } else { port };
         if !enabled {
+            self.authorized_panels.revoke_all();
             self.stop();
             return Ok(());
         }
@@ -475,6 +605,39 @@ fn tools_schema() -> Value {
     json!({
         "tools": [
             {
+                "name": "list_authorized_panels",
+                "description": "Lists only BSP panels explicitly authorized by the user for the current origin (excludes InPrivate and internal pages).",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {},
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "get_panel_content",
+                "description": "Extracts sanitized visible text from an authorized panel, excluding password/hidden fields, cookies, and localStorage.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "tab_id": { "type": "integer" },
+                        "max_chars": { "type": "integer", "minimum": 100, "maximum": HARD_MAX_CHARS }
+                    },
+                    "required": ["tab_id"]
+                }
+            },
+            {
+                "name": "get_panel_selection",
+                "description": "Extracts currently selected text in an authorized panel.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "tab_id": { "type": "integer" },
+                        "max_chars": { "type": "integer", "minimum": 100, "maximum": HARD_MAX_CHARS }
+                    },
+                    "required": ["tab_id"]
+                }
+            },
+            {
                 "name": "navito_list_tabs",
                 "description": "Lists open normal tabs (excludes incognito and internal app:// pages).",
                 "inputSchema": {
@@ -630,6 +793,31 @@ fn parse_tool_call(
     allow_interactions: bool,
 ) -> Result<McpCommand, String> {
     match name {
+        "list_authorized_panels" => Ok(McpCommand::ListAuthorizedPanels),
+        "get_panel_content" => {
+            let tab_id = args
+                .get("tab_id")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| "Missing 'tab_id' parameter".to_string())?;
+            let max_chars = args
+                .get("max_chars")
+                .and_then(Value::as_u64)
+                .map(|v| (v as usize).clamp(100, HARD_MAX_CHARS))
+                .unwrap_or(DEFAULT_MAX_CHARS);
+            Ok(McpCommand::GetPageContent { tab_id, max_chars })
+        }
+        "get_panel_selection" => {
+            let tab_id = args
+                .get("tab_id")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| "Missing 'tab_id' parameter".to_string())?;
+            let max_chars = args
+                .get("max_chars")
+                .and_then(Value::as_u64)
+                .map(|v| (v as usize).clamp(100, HARD_MAX_CHARS))
+                .unwrap_or(DEFAULT_MAX_CHARS);
+            Ok(McpCommand::GetPanelSelection { tab_id, max_chars })
+        }
         "navito_list_tabs" => Ok(McpCommand::ListTabs),
         "navito_open_tab" => {
             let raw_url = args
@@ -727,7 +915,14 @@ pub fn extract_content_script(max_chars: usize) -> String {
     let limit = max_chars.clamp(100, HARD_MAX_CHARS);
     format!(
         r#"(() => {{
-  const text = (document.body ? document.body.innerText : '').replace(/\s+/g, ' ').trim().slice(0, {limit});
+  const clone = document.body ? document.body.cloneNode(true) : null;
+  let text = '';
+  if (clone) {{
+    for (const el of clone.querySelectorAll('script,style,noscript,input[type="password"],input[type="hidden"],[hidden],[aria-hidden="true"]')) {{
+      el.remove();
+    }}
+    text = (clone.innerText || clone.textContent || '').replace(/\s+/g, ' ').trim().slice(0, {limit});
+  }}
   const links = [];
   for (const a of document.querySelectorAll('a[href]')) {{
     const href = a.href || '';
@@ -737,6 +932,16 @@ pub fn extract_content_script(max_chars: usize) -> String {
     if (links.length >= 30) break;
   }}
   return JSON.stringify({{ title: document.title || '', url: location.href, text, links }});
+}})()"#
+    )
+}
+
+pub fn extract_selection_script(max_chars: usize) -> String {
+    let limit = max_chars.clamp(100, HARD_MAX_CHARS);
+    format!(
+        r#"(() => {{
+  const selection = String(window.getSelection ? window.getSelection() : '').trim().slice(0, {limit});
+  return JSON.stringify({{ url: location.href, selection }});
 }})()"#
     )
 }
@@ -1036,6 +1241,45 @@ mod tests {
         let list = json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" });
         let list_resp = handle_jsonrpc_message(&list, false, |_| McpReply::Ok(json!({}))).unwrap();
         let tools = list_resp["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 7);
+        assert_eq!(tools.len(), 10);
+    }
+
+    #[test]
+    fn enforces_fail_closed_panel_authorization_and_origin_revocation() {
+        let mut panels = AuthorizedPanels::default();
+        assert_eq!(panels.len(), 0);
+        assert!(!panels.is_authorized(1, "https://docs.rs/tokio", false));
+
+        assert!(panels.toggle(2, "https://secret.example", true).is_err());
+        assert!(!panels.is_authorized(2, "https://secret.example", true));
+        assert!(panels.toggle(3, "app://settings", false).is_err());
+
+        assert!(panels.toggle(1, "https://docs.rs/tokio", false).unwrap());
+        assert!(panels.is_authorized(1, "https://docs.rs/serde", false));
+        assert!(!panels.is_authorized(1, "https://docs.rs/serde", true));
+        assert!(!panels.is_authorized(1, "https://evil.example/", false));
+
+        assert!(!panels.revoke_on_navigation(1, "https://docs.rs/axum"));
+        assert!(panels.is_authorized(1, "https://docs.rs/axum", false));
+
+        assert!(panels.revoke_on_navigation(1, "https://other.example/home"));
+        assert!(!panels.is_authorized(1, "https://other.example/home", false));
+        assert_eq!(panels.len(), 0);
+
+        assert!(panels.toggle(4, "https://github.com/rust-lang", false).unwrap());
+        assert!(panels.revoke_tab(4));
+        assert_eq!(panels.len(), 0);
+    }
+
+    #[test]
+    fn sanitized_panel_script_excludes_passwords_hidden_cookies_and_local_storage() {
+        let script = extract_content_script(2000);
+        assert!(script.contains("input[type=\"password\"]"));
+        assert!(script.contains("input[type=\"hidden\"]"));
+        assert!(!script.contains("document.cookie"));
+        assert!(!script.contains("localStorage"));
+
+        let sel = extract_selection_script(1000);
+        assert!(sel.contains("getSelection"));
     }
 }

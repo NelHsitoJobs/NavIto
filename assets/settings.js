@@ -2,6 +2,7 @@ const navButtons = document.querySelectorAll(".nav-item");
 const sections = {
   appearance: document.getElementById("sec-appearance"),
   browsing: document.getElementById("sec-browsing"),
+  ai: document.getElementById("sec-ai"),
   profile: document.getElementById("sec-profile"),
   history: document.getElementById("sec-history"),
   passwords: document.getElementById("sec-passwords"),
@@ -91,6 +92,12 @@ const customSearchUrlRow = document.getElementById("custom-search-url-row");
 const customSearchUrlInput = document.getElementById("custom-search-url");
 const startupBehaviorSelect = document.getElementById("startup-behavior-select");
 const btnSetDefaultBrowser = document.getElementById("btn-set-default-browser");
+const aiEnabledCheckbox = document.getElementById("ai-enabled");
+const aiProviderSelect = document.getElementById("ai-provider");
+const aiEndpointInput = document.getElementById("ai-endpoint");
+const btnAiDetectModels = document.getElementById("btn-ai-detect-models");
+const aiModelSelect = document.getElementById("ai-model");
+const aiModelsStatus = document.getElementById("ai-models-status");
 const adblockEnabledCheckbox = document.getElementById("adblock-enabled");
 const adblockModeSelect = document.getElementById("adblock-mode");
 const adblockLastUpdatedEl = document.getElementById("adblock-last-updated");
@@ -148,6 +155,10 @@ let currentSettings = {
   search_engine: "google",
   custom_search_url: "",
   startup_behavior: "new_tab",
+  ai_enabled: false,
+  ai_provider: "ollama",
+  ai_endpoint: "http://127.0.0.1:11434",
+  ai_model: "",
   file_manager_path: null,
   mcp_enabled: false,
   mcp_allow_interactions: false,
@@ -384,6 +395,25 @@ function applySettingsToUi(settings) {
   if (startupBehaviorSelect) {
     const behavior = currentSettings.startup_behavior || (currentSettings.startup_mode === "restore" ? "restore_session" : "new_tab");
     startupBehaviorSelect.value = behavior;
+  }
+  if (aiEnabledCheckbox) {
+    aiEnabledCheckbox.checked = Boolean(currentSettings.ai_enabled);
+  }
+  if (aiProviderSelect) {
+    aiProviderSelect.value = currentSettings.ai_provider === "lm_studio" ? "lm_studio" : "ollama";
+  }
+  if (aiEndpointInput) {
+    aiEndpointInput.value = currentSettings.ai_endpoint || "http://127.0.0.1:11434";
+  }
+  if (aiModelSelect && currentSettings.ai_model) {
+    const exists = Array.from(aiModelSelect.options).some((opt) => opt.value === currentSettings.ai_model);
+    if (!exists) {
+      const opt = document.createElement("option");
+      opt.value = currentSettings.ai_model;
+      opt.textContent = currentSettings.ai_model;
+      aiModelSelect.appendChild(opt);
+    }
+    aiModelSelect.value = currentSettings.ai_model;
   }
   if (requireOsAuthCheckbox) {
     requireOsAuthCheckbox.checked = currentSettings.require_os_auth_for_passwords !== false;
@@ -1356,6 +1386,87 @@ if (btnSetDefaultBrowser) {
     sendIpc({ type: "OpenDefaultBrowserSettings" });
     showToast(tr("set.toast_default_registered"));
   });
+}
+
+if (aiEnabledCheckbox) {
+  aiEnabledCheckbox.addEventListener("change", () => {
+    pushSettingsUpdate({ ai_enabled: aiEnabledCheckbox.checked });
+    showToast(tr("set.toast_saved"));
+  });
+}
+
+if (aiProviderSelect) {
+  aiProviderSelect.addEventListener("change", () => {
+    const provider = aiProviderSelect.value === "lm_studio" ? "lm_studio" : "ollama";
+    const defaultEndpoint = provider === "lm_studio" ? "http://127.0.0.1:1234" : "http://127.0.0.1:11434";
+    if (aiEndpointInput) {
+      aiEndpointInput.value = defaultEndpoint;
+    }
+    pushSettingsUpdate({ ai_provider: provider, ai_endpoint: defaultEndpoint });
+    showToast(tr("set.toast_saved"));
+  });
+}
+
+if (aiEndpointInput) {
+  aiEndpointInput.addEventListener("change", () => {
+    pushSettingsUpdate({ ai_endpoint: aiEndpointInput.value.trim() });
+    showToast(tr("set.toast_saved"));
+  });
+}
+
+if (aiModelSelect) {
+  aiModelSelect.addEventListener("change", () => {
+    pushSettingsUpdate({ ai_model: aiModelSelect.value });
+    showToast(tr("set.toast_saved"));
+  });
+}
+
+if (btnAiDetectModels) {
+  btnAiDetectModels.addEventListener("click", () => {
+    const provider = aiProviderSelect ? aiProviderSelect.value : "ollama";
+    const endpoint = aiEndpointInput ? aiEndpointInput.value.trim() : "";
+    if (aiModelsStatus) {
+      aiModelsStatus.textContent = tr("set.ai_detecting");
+    }
+    sendIpc({ type: "LocalAiListModels", provider, endpoint });
+  });
+}
+
+const origReceive8b = window.__rustyNavReceive;
+if (typeof origReceive8b === "function") {
+  window.__rustyNavReceive = (event) => {
+    if (event && event.type === "LocalAiModelsResult") {
+      if (event.ok && Array.isArray(event.models)) {
+        if (aiModelSelect) {
+          const prev = currentSettings.ai_model || "";
+          aiModelSelect.innerHTML = "";
+          const placeholder = document.createElement("option");
+          placeholder.value = "";
+          placeholder.textContent = tr("set.ai_model_none");
+          aiModelSelect.appendChild(placeholder);
+          for (const name of event.models) {
+            const opt = document.createElement("option");
+            opt.value = name;
+            opt.textContent = name;
+            aiModelSelect.appendChild(opt);
+          }
+          if (prev && event.models.includes(prev)) {
+            aiModelSelect.value = prev;
+          } else if (event.models.length > 0) {
+            aiModelSelect.value = event.models[0];
+            pushSettingsUpdate({ ai_model: event.models[0] });
+          }
+        }
+        if (aiModelsStatus) {
+          aiModelsStatus.textContent = tr("set.ai_models_found", { count: event.models.length });
+        }
+      } else if (aiModelsStatus) {
+        aiModelsStatus.textContent = String(event.error || tr("set.ai_models_err"));
+      }
+      return;
+    }
+    return origReceive8b(event);
+  };
 }
 
 adblockEnabledCheckbox.addEventListener("change", () => {

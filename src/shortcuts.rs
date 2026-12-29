@@ -46,6 +46,14 @@ pub const SHORTCUTS_JS: &str = r#"
       post({ type: "Shortcut", action: "toggle_site_control" });
       return;
     }
+    if (e.altKey && !e.ctrlKey && !e.shiftKey && !e.metaKey && lower === "a") {
+      post({ type: "Shortcut", action: "toggle_mcp_panel" });
+      return;
+    }
+    if (e.altKey && !e.ctrlKey && !e.shiftKey && !e.metaKey && lower === "i") {
+      post({ type: "Shortcut", action: "toggle_local_ai" });
+      return;
+    }
     if (!mod) return;
     if (e.altKey && key === "ArrowLeft") {
       post({ type: "Back" });
@@ -122,6 +130,8 @@ pub enum ShortcutAction {
     CaptureScreenshot,
     ToggleStickyNotes,
     ToggleSiteControl,
+    ToggleMcpPanel,
+    ToggleLocalAi,
 }
 
 #[cfg(test)]
@@ -179,6 +189,12 @@ pub fn map_win32_accelerator(
     }
     if alt && !ctrl && !shift && vk == 0x53 {
         return Some(ShortcutAction::ToggleSiteControl);
+    }
+    if alt && !ctrl && !shift && vk == 0x41 {
+        return Some(ShortcutAction::ToggleMcpPanel);
+    }
+    if alt && !ctrl && !shift && vk == 0x49 {
+        return Some(ShortcutAction::ToggleLocalAi);
     }
     if !ctrl {
         return None;
@@ -392,6 +408,14 @@ mod tests {
         assert_eq!(
             map_win32_accelerator(0x53, false, false, true),
             Some(ShortcutAction::ToggleSiteControl)
+        );
+        assert_eq!(
+            map_win32_accelerator(0x41, false, false, true),
+            Some(ShortcutAction::ToggleMcpPanel)
+        );
+        assert_eq!(
+            map_win32_accelerator(0x49, false, false, true),
+            Some(ShortcutAction::ToggleLocalAi)
         );
         assert_eq!(map_win32_accelerator(0x53, true, false, true), None);
         assert_eq!(map_win32_accelerator(0x53, false, true, true), None);

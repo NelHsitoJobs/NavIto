@@ -307,7 +307,7 @@ impl Storage {
     }
 
     pub fn migrate_settings_schema(&self) {
-        const SETTING_MIGRATION_COLUMNS: [(&str, &str); 10] = [
+        const SETTING_MIGRATION_COLUMNS: [(&str, &str); 14] = [
             ("language", "TEXT NOT NULL DEFAULT 'en'"),
             ("onboarding_completed", "INTEGER NOT NULL DEFAULT 0"),
             ("transparent_mode", "INTEGER NOT NULL DEFAULT 1"),
@@ -318,6 +318,10 @@ impl Storage {
             ("search_engine", "TEXT NOT NULL DEFAULT 'google'"),
             ("custom_search_url", "TEXT NOT NULL DEFAULT ''"),
             ("startup_behavior", "TEXT NOT NULL DEFAULT 'new_tab'"),
+            ("ai_enabled", "INTEGER NOT NULL DEFAULT 0"),
+            ("ai_provider", "TEXT NOT NULL DEFAULT 'ollama'"),
+            ("ai_endpoint", "TEXT NOT NULL DEFAULT 'http://127.0.0.1:11434'"),
+            ("ai_model", "TEXT NOT NULL DEFAULT ''"),
         ];
         for (col, spec) in SETTING_MIGRATION_COLUMNS {
             let sql = format!("ALTER TABLE settings ADD COLUMN {col} {spec}");
@@ -397,6 +401,33 @@ impl Storage {
             ],
         ) {
             eprintln!("[NavIto] SQLite sync_browser_8a_columns warning: {err}");
+        }
+    }
+
+    pub fn sync_browser_8b_columns(
+        &self,
+        key: &str,
+        ai_enabled: bool,
+        ai_provider: &str,
+        ai_endpoint: &str,
+        ai_model: &str,
+    ) {
+        if let Err(err) = self.conn.execute(
+            "UPDATE settings
+             SET ai_enabled = ?2,
+                 ai_provider = ?3,
+                 ai_endpoint = ?4,
+                 ai_model = ?5
+             WHERE key = ?1",
+            params![
+                key,
+                if ai_enabled { 1_i64 } else { 0_i64 },
+                ai_provider,
+                ai_endpoint,
+                ai_model,
+            ],
+        ) {
+            eprintln!("[NavIto] SQLite sync_browser_8b_columns warning: {err}");
         }
     }
 

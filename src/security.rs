@@ -307,6 +307,10 @@ pub fn is_privileged_command(command: &UiCommand) -> bool {
             | UiCommand::GetMcpStatus
             | UiCommand::RegenerateMcpToken
             | UiCommand::SetMcpEnabled { .. }
+            | UiCommand::ToggleMcpPanelAuth
+            | UiCommand::SetLocalAiDrawerOpen { .. }
+            | UiCommand::LocalAiListModels { .. }
+            | UiCommand::LocalAiChat { .. }
             | UiCommand::CheckForUpdates
             | UiCommand::ApplyUpdateAndRestart
             | UiCommand::RestorePreviousSession
@@ -414,8 +418,47 @@ pub fn is_valid_https_url(url: &str) -> bool {
 pub fn is_valid_settings_section(section: &str) -> bool {
     matches!(
         section.trim(),
-        "appearance" | "browsing" | "profile" | "history" | "passwords" | "security" | "updates"
+        "appearance" | "browsing" | "ai" | "profile" | "history" | "passwords" | "security" | "updates"
     )
+}
+
+pub fn is_valid_local_ai_endpoint(raw: &str) -> bool {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.is_empty() || trimmed.len() > 256 {
+        return false;
+    }
+    if trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let Some(rest) = lower.strip_prefix("http://") else {
+        return false;
+    };
+    if rest.contains(['@', '?', '#', '/']) {
+        return false;
+    }
+    if let Some(port_str) = rest.strip_prefix("127.0.0.1:") {
+        return port_str.parse::<u16>().is_ok_and(|p| p >= 1);
+    }
+    if rest == "127.0.0.1" || rest == "localhost" || rest == "[::1]" {
+        return true;
+    }
+    if let Some(port_str) = rest.strip_prefix("localhost:") {
+        return port_str.parse::<u16>().is_ok_and(|p| p >= 1);
+    }
+    if let Some(port_str) = rest.strip_prefix("[::1]:") {
+        return port_str.parse::<u16>().is_ok_and(|p| p >= 1);
+    }
+    false
+}
+
+pub fn sanitize_extracted_context(raw: &str, max_chars: usize) -> String {
+    raw.chars()
+        .filter(|c| !c.is_control() || *c == '\n' || *c == '\t')
+        .take(max_chars)
+        .collect::<String>()
+        .trim()
+        .to_string()
 }
 
 pub const MIN_ZOOM_FACTOR: f64 = 0.25;
@@ -1553,6 +1596,7 @@ mod tests {
         assert!(!is_valid_https_url("https://"));
 
         assert!(is_valid_settings_section("profile"));
+        assert!(is_valid_settings_section("ai"));
         assert!(is_valid_settings_section("passwords"));
         assert!(!is_valid_settings_section("admin"));
 

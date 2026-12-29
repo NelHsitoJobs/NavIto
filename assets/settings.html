@@ -30,6 +30,15 @@
           </svg>
           <span data-i18n="set.nav_browsing">Browsing</span>
         </button>
+        <button class="nav-item" type="button" data-section="ai">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="4" y="4" width="16" height="16" rx="4" />
+            <circle cx="9.5" cy="11" r="1.2" fill="currentColor" stroke="none" />
+            <circle cx="14.5" cy="11" r="1.2" fill="currentColor" stroke="none" />
+            <path d="M9 15.5h6" />
+          </svg>
+          <span data-i18n="set.nav_ai">Local AI</span>
+        </button>
         <button class="nav-item" type="button" data-section="profile">
           <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">
             <circle cx="12" cy="8.2" r="3.6" />
@@ -406,6 +415,51 @@
             </div>
             <button id="btn-set-default-browser" class="btn primary" type="button" data-i18n="set.default_app_btn">Set as Default Browser / PDF Viewer</button>
           </div>
+        </div>
+      </section>
+
+      <section id="sec-ai" class="panel-section hidden">
+        <header class="section-header">
+          <h1 data-i18n="set.h_ai">Local AI (Opt-in)</h1>
+          <p data-i18n="set.p_ai">Connect strictly to local Ollama or LM Studio on 127.0.0.1. Disabled by default with zero network traffic.</p>
+        </header>
+
+        <div class="card">
+          <label class="switch-row">
+            <div class="switch-info">
+              <span class="row-label" data-i18n="set.ai_enable_label">Enable Local AI drawer (Alt+I)</span>
+              <span class="row-hint" data-i18n="set.ai_enable_hint">Off by default. Never sends data outside localhost or from InPrivate tabs.</span>
+            </div>
+            <input id="ai-enabled" type="checkbox" />
+            <span class="switch-track"><span class="switch-thumb"></span></span>
+          </label>
+
+          <div class="card-divider"></div>
+
+          <label class="field">
+            <span data-i18n="set.ai_provider_label">Provider</span>
+            <select id="ai-provider" class="compact-select">
+              <option value="ollama">Ollama (127.0.0.1:11434)</option>
+              <option value="lm_studio">LM Studio (127.0.0.1:1234)</option>
+            </select>
+          </label>
+
+          <label class="field">
+            <span data-i18n="set.ai_endpoint_label">Local endpoint</span>
+            <input id="ai-endpoint" type="url" placeholder="http://127.0.0.1:11434" />
+          </label>
+
+          <div class="row-actions end">
+            <button id="btn-ai-detect-models" class="btn secondary" type="button" data-i18n="set.ai_detect_btn">Detect local models</button>
+          </div>
+
+          <label class="field">
+            <span data-i18n="set.ai_model_label">Model</span>
+            <select id="ai-model" class="compact-select">
+              <option value="" data-i18n="set.ai_model_none">Select a detected model...</option>
+            </select>
+          </label>
+          <p id="ai-models-status" class="card-sub"></p>
         </div>
       </section>
 

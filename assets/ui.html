@@ -693,6 +693,42 @@
     <button id="btn-zoom-toast-reset" class="zoom-toast-reset" type="button" data-i18n="ui.zoom_reset_btn">Reset</button>
   </div>
 
+  <aside id="ai-drawer" class="ai-drawer hidden" role="dialog" aria-label="Local AI" data-i18n-aria="ui.ai_title">
+    <div class="ai-drawer-head">
+      <div class="ai-drawer-title-wrap">
+        <span class="ai-drawer-title" data-i18n="ui.ai_title">Local AI</span>
+        <span id="ai-drawer-model" class="ai-drawer-model"></span>
+      </div>
+      <button id="btn-ai-close" class="kbd-trigger" type="button">Esc</button>
+    </div>
+    <div id="ai-drawer-disabled-banner" class="ai-drawer-disabled-banner hidden">
+      <span id="ai-drawer-disabled-text" data-i18n="ui.ai_disabled_banner">Local AI is disabled. Enable it in Settings -> Local AI.</span>
+      <button id="btn-ai-open-settings" class="ai-send-btn" type="button" data-i18n="ui.ai_open_settings">Open Settings</button>
+    </div>
+    <div id="ai-drawer-messages" class="ai-drawer-messages"></div>
+    <div class="ai-drawer-toggles">
+      <label class="ai-ctx-toggle">
+        <input id="ai-include-page" type="checkbox" checked />
+        <span data-i18n="ui.ai_include_page">Page text</span>
+      </label>
+      <label class="ai-ctx-toggle">
+        <input id="ai-include-selection" type="checkbox" checked />
+        <span data-i18n="ui.ai_include_selection">Selection</span>
+      </label>
+    </div>
+    <div class="ai-drawer-input-row">
+      <input
+        id="ai-drawer-input"
+        class="ai-drawer-input"
+        type="text"
+        autocomplete="off"
+        placeholder="Ask local Ollama / LM Studio..."
+        data-i18n-placeholder="ui.ai_prompt_ph"
+      />
+      <button id="btn-ai-send" class="ai-send-btn" type="button" data-i18n="ui.ai_send">Send</button>
+    </div>
+  </aside>
+
   <script src="/i18n.js"></script>
   <script src="/ui.js"></script>
 </body>

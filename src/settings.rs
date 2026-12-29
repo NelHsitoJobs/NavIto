@@ -46,6 +46,13 @@ impl SettingsManager {
             &current.custom_search_url,
             &current.startup_behavior,
         );
+        storage.sync_browser_8b_columns(
+            SETTING_BROWSER_CONFIG,
+            current.ai_enabled,
+            &current.ai_provider,
+            &current.ai_endpoint,
+            &current.ai_model,
+        );
 
         Self { current }
     }
@@ -74,6 +81,13 @@ impl SettingsManager {
             &sanitized.search_engine,
             &sanitized.custom_search_url,
             &sanitized.startup_behavior,
+        );
+        storage.sync_browser_8b_columns(
+            SETTING_BROWSER_CONFIG,
+            sanitized.ai_enabled,
+            &sanitized.ai_provider,
+            &sanitized.ai_endpoint,
+            &sanitized.ai_model,
         );
         self.current = sanitized.clone();
         sanitized
@@ -358,6 +372,18 @@ pub fn sanitize_settings(mut settings: BrowserSettings) -> BrowserSettings {
     if settings.mcp_port == 0 {
         settings.mcp_port = crate::mcp::DEFAULT_MCP_PORT;
     }
+    let provider = crate::local_ai::AiProvider::parse(&settings.ai_provider);
+    settings.ai_provider = provider.as_str().to_string();
+    settings.ai_endpoint =
+        crate::local_ai::normalize_endpoint(provider, &settings.ai_endpoint)
+            .unwrap_or_else(|_| provider.default_endpoint().to_string());
+    settings.ai_model = settings
+        .ai_model
+        .trim()
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(128)
+        .collect();
     let lang = settings.language.trim().to_ascii_lowercase();
     settings.language = if lang == "es" {
         "es".to_string()

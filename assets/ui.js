@@ -56,6 +56,89 @@ let zoomToastFadeTimer = null;
 const btnPin = document.getElementById("btn-pin");
 const incognitoBadge = document.getElementById("incognito-badge");
 const btnMcpPill = document.getElementById("btn-mcp-pill");
+const aiDrawer = document.getElementById("ai-drawer");
+const aiDrawerModel = document.getElementById("ai-drawer-model");
+const aiDrawerDisabledBanner = document.getElementById("ai-drawer-disabled-banner");
+const btnAiOpenSettings = document.getElementById("btn-ai-open-settings");
+const aiDrawerMessages = document.getElementById("ai-drawer-messages");
+const aiIncludePage = document.getElementById("ai-include-page");
+const aiIncludeSelection = document.getElementById("ai-include-selection");
+const aiDrawerInput = document.getElementById("ai-drawer-input");
+const btnAiSend = document.getElementById("btn-ai-send");
+const btnAiClose = document.getElementById("btn-ai-close");
+let aiDrawerOpen = false;
+let aiEnabled = false;
+let aiReqSeq = 1;
+let aiModelLabel = "";
+let mcpAuthorizedCount = 0;
+let mcpActiveAuthorized = false;
+
+function updateMcpPillUi() {
+  if (!btnMcpPill) return;
+  btnMcpPill.classList.toggle("authorized", mcpActiveAuthorized);
+  const base = mcpActiveAuthorized ? tr("ui.mcp_panel_on") : tr("ui.mcp_active");
+  btnMcpPill.textContent = mcpAuthorizedCount > 0 ? `${base} (${mcpAuthorizedCount})` : base;
+}
+
+function appendAiMessage(role, text) {
+  if (!aiDrawerMessages) return;
+  const el = document.createElement("div");
+  el.className = `ai-msg ${role}`;
+  el.textContent = text;
+  aiDrawerMessages.appendChild(el);
+  aiDrawerMessages.scrollTop = aiDrawerMessages.scrollHeight;
+}
+
+function syncAiDrawerEnabledUi() {
+  if (aiDrawerDisabledBanner) {
+    aiDrawerDisabledBanner.classList.toggle("hidden", aiEnabled);
+  }
+  if (aiDrawerInput) {
+    aiDrawerInput.disabled = !aiEnabled;
+  }
+  if (btnAiSend) {
+    btnAiSend.disabled = !aiEnabled;
+  }
+}
+
+function toggleAiDrawer(forceState, notifyHost) {
+  if (!aiDrawer) return;
+  const next = typeof forceState === "boolean" ? forceState : !aiDrawerOpen;
+  aiDrawerOpen = next;
+  aiDrawer.classList.toggle("hidden", !next);
+  syncAiDrawerEnabledUi();
+  if (notifyHost) {
+    sendIpc({ type: "SetLocalAiDrawerOpen", open: next });
+  }
+  if (next) {
+    if (aiDrawerModel) {
+      aiDrawerModel.textContent = aiModelLabel || tr("ui.ai_no_model");
+    }
+    if (aiEnabled && aiDrawerInput) {
+      aiDrawerInput.focus();
+    }
+  }
+}
+
+function submitAiPrompt() {
+  if (!aiEnabled) {
+    syncAiDrawerEnabledUi();
+    return;
+  }
+  if (!aiDrawerInput) return;
+  const prompt = aiDrawerInput.value.trim();
+  if (!prompt) return;
+  aiDrawerInput.value = "";
+  appendAiMessage("user", prompt);
+  const reqId = aiReqSeq++;
+  sendIpc({
+    type: "LocalAiChat",
+    request_id: reqId,
+    prompt,
+    include_page_context: Boolean(aiIncludePage && aiIncludePage.checked),
+    include_selection: Boolean(aiIncludeSelection && aiIncludeSelection.checked)
+  });
+}
 const btnUpdatePill = document.getElementById("btn-update-pill");
 const sessionRestoreOverlay = document.getElementById("session-restore-overlay");
 const sessionRestoreText = document.getElementById("session-restore-text");
@@ -937,6 +1020,15 @@ function applyBrowserSettings(settings) {
   }
   if (typeof settings.mcp_enabled === "boolean") {
     btnMcpPill.classList.toggle("hidden", !settings.mcp_enabled);
+    updateMcpPillUi();
+  }
+  if (typeof settings.ai_enabled === "boolean") {
+    aiEnabled = settings.ai_enabled;
+    syncAiDrawerEnabledUi();
+  }
+  aiModelLabel = settings.ai_model || "";
+  if (aiDrawerModel) {
+    aiDrawerModel.textContent = aiModelLabel || tr("ui.ai_no_model");
   }
   if (typeof settings.eco_mode === "boolean") {
     applyEcoModeUi(settings.eco_mode);
@@ -2914,6 +3006,23 @@ window.__rustyNavReceive = (event) => {
     showPermissionBanner(event);
   } else if (event.type === "ZoomChanged") {
     updateZoomPill(event.factor, event.percent);
+  } else if (event.type === "McpPanelAuthChanged") {
+    mcpActiveAuthorized = Boolean(event.authorized);
+    mcpAuthorizedCount = Number(event.count || 0);
+    updateMcpPillUi();
+    if (event.error) {
+      flashStatus(String(event.error));
+    } else {
+      flashStatus(event.authorized ? tr("ui.mcp_toast_authorized") : tr("ui.mcp_toast_revoked"));
+    }
+  } else if (event.type === "ToggleLocalAiDrawer") {
+    toggleAiDrawer();
+  } else if (event.type === "LocalAiReply") {
+    if (event.ok) {
+      appendAiMessage("assistant", String(event.reply || ""));
+    } else {
+      appendAiMessage("error", String(event.error || tr("ui.ai_error")));
+    }
   } else if (event.type === "SettingsUpdated") {
     applyBrowserSettings(event.settings);
   } else if (event.type === "TileLayoutUpdated") {
@@ -3305,7 +3414,35 @@ btnPin.addEventListener("click", () => {
   closeMoreMenu();
   sendIpc({ type: "ToggleAlwaysOnTop" });
 });
-btnMcpPill.addEventListener("click", () => sendIpc({ type: "SetMcpEnabled", enabled: false }));
+btnMcpPill.addEventListener("click", (event) => {
+  if (event.shiftKey) {
+    sendIpc({ type: "SetMcpEnabled", enabled: false });
+  } else {
+    sendIpc({ type: "ToggleMcpPanelAuth" });
+  }
+});
+if (btnAiClose) {
+  btnAiClose.addEventListener("click", () => toggleAiDrawer(false, true));
+}
+if (btnAiOpenSettings) {
+  btnAiOpenSettings.addEventListener("click", () => {
+    sendIpc({ type: "OpenSettingsSection", section: "ai" });
+  });
+}
+if (btnAiSend) {
+  btnAiSend.addEventListener("click", submitAiPrompt);
+}
+if (aiDrawerInput) {
+  aiDrawerInput.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      submitAiPrompt();
+    } else if (event.key === "Escape") {
+      event.preventDefault();
+      toggleAiDrawer(false, true);
+    }
+  });
+}
 function formatVersionTag(raw) {
   const clean = raw ? String(raw).trim() : "";
   return clean ? (/^v/i.test(clean) ? clean : "v" + clean) : "";
@@ -3884,7 +4021,10 @@ document.addEventListener("keydown", (event) => {
       sendIpc({ type: "StopLoading" });
       return;
     }
-    if (moreMenu && !moreMenu.classList.contains("hidden")) {
+    if (aiDrawerOpen) {
+      event.preventDefault();
+      toggleAiDrawer(false, true);
+    } else if (moreMenu && !moreMenu.classList.contains("hidden")) {
       event.preventDefault();
       closeMoreMenu();
     } else if (profileOverlay && !profileOverlay.classList.contains("hidden")) {
@@ -3933,6 +4073,16 @@ document.addEventListener("keydown", (event) => {
     } else {
       openSiteControl();
     }
+    return;
+  }
+  if (event.altKey && !event.ctrlKey && !event.shiftKey && !event.metaKey && event.key.toLowerCase() === "a") {
+    event.preventDefault();
+    sendIpc({ type: "Shortcut", action: "toggle_mcp_panel" });
+    return;
+  }
+  if (event.altKey && !event.ctrlKey && !event.shiftKey && !event.metaKey && event.key.toLowerCase() === "i") {
+    event.preventDefault();
+    sendIpc({ type: "Shortcut", action: "toggle_local_ai" });
     return;
   }
   if (!mod) {

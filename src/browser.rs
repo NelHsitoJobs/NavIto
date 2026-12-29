@@ -222,6 +222,7 @@ struct DetachedWindow {
     is_incognito: bool,
     is_always_on_top: bool,
     dragging_for_dock: bool,
+    ai_drawer_open: bool,
     incognito_context: Option<WebContext>,
     _incognito_dir: Option<IncognitoDir>,
     pending_incognito_reveal: Option<(TabId, Vec<TabId>)>,
@@ -387,6 +388,7 @@ pub struct BrowserApp {
     job_guard: Option<crate::ProcessJobGuard>,
     resource_monitor: crate::resources::ResourceMonitor,
     resource_monitor_open: bool,
+    ai_drawer_open: bool,
     last_shortcut_at: Option<(shortcuts::ShortcutAction, std::time::Instant)>,
     chrome_overlay_rects: Vec<OverlayRect>,
     reader_mode_tabs: HashSet<TabId>,
@@ -630,6 +632,7 @@ impl BrowserApp {
             job_guard,
             resource_monitor: crate::resources::ResourceMonitor::new(),
             resource_monitor_open: false,
+            ai_drawer_open: false,
             last_shortcut_at: None,
             chrome_overlay_rects: Vec::new(),
             reader_mode_tabs: HashSet::new(),
@@ -899,7 +902,15 @@ impl BrowserApp {
                 self.tabs.resize_active(full_rect.to_wry_rect());
             } else {
                 self.tabs.set_dpi_scale(scale);
+                let ai_drawer_rect = if self.ai_drawer_open {
+                    let (adjusted, drawer_rect) = compute_ai_drawer_rect(snap.content, scale);
+                    snap.content = adjusted;
+                    Some(drawer_rect)
+                } else {
+                    None
+                };
                 let has_overlay = self.resource_monitor_open
+                    || ai_drawer_rect.is_some()
                     || self.peek.is_some()
                     || !self.chrome_overlay_rects.is_empty();
                 if has_overlay {
@@ -910,13 +921,16 @@ impl BrowserApp {
                         height: size.height.max(1),
                     };
                     apply_webview_bounds_with_scale(&self.chrome_ui, full_rect, scale);
-                    let mut base_rects = Vec::with_capacity(2);
+                    let mut base_rects = Vec::with_capacity(3);
                     let mut floating_rects = Vec::with_capacity(self.chrome_overlay_rects.len());
                     let mut peek_cutout = None;
                     if self.peek.is_some() {
                         let peek_layout = compute_peek_layout(snap.content, scale);
                         base_rects.push(snap.content);
                         peek_cutout = Some(peek_layout.webview);
+                    }
+                    if let Some(drawer_rect) = ai_drawer_rect {
+                        base_rects.push(drawer_rect);
                     }
                     if self.resource_monitor_open {
                         let win_w = i64::from(size.width.max(1)).min(i64::from(i32::MAX));
@@ -1065,7 +1079,14 @@ impl BrowserApp {
         let backdrop_mode = "non_windows";
         #[cfg(not(debug_assertions))]
         let _ = backdrop_mode;
-        if !detached.overlay_rects.is_empty() {
+        let ai_drawer_rect = if detached.ai_drawer_open {
+            let (adjusted, drawer_rect) = compute_ai_drawer_rect(snap.content, scale);
+            snap.content = adjusted;
+            Some(drawer_rect)
+        } else {
+            None
+        };
+        if !detached.overlay_rects.is_empty() || ai_drawer_rect.is_some() {
             let full_rect = PhysRect {
                 x: 0,
                 y: 0,
@@ -1073,7 +1094,10 @@ impl BrowserApp {
                 height: size.height.max(1),
             };
             apply_webview_bounds_with_scale(&detached.chrome_ui, full_rect, scale);
-            let mut extra_rects = Vec::with_capacity(detached.overlay_rects.len());
+            let mut extra_rects = Vec::with_capacity(detached.overlay_rects.len() + 1);
+            if let Some(drawer_rect) = ai_drawer_rect {
+                extra_rects.push(drawer_rect);
+            }
             for rect in &detached.overlay_rects {
                 if let Some(scaled) = scale_overlay_rect(*rect, scale, size) {
                     extra_rects.push(scaled);
@@ -2044,7 +2068,15 @@ impl BrowserApp {
 
     fn current_content_area(&self) -> (f64, f64, f64, f64) {
         let (size, scale) = win32_client_size_and_scale(&self.window);
-        self.settings.content_area_physical(size, scale)
+        let (cx, cy, cw, ch) = self.settings.content_area_physical(size, scale);
+        if self.ai_drawer_open && !self.is_fullscreen {
+            let desired_w = (360.0 * scale.max(0.1)).round().max(0.0);
+            let max_drawer_w = (cw - 320.0).max(0.0);
+            let drawer_w = desired_w.min(max_drawer_w);
+            (cx, cy, (cw - drawer_w).max(0.0), ch)
+        } else {
+            (cx, cy, cw, ch)
+        }
     }
 
     fn current_content_rect(&self) -> Rect {
@@ -3078,6 +3110,9 @@ impl BrowserApp {
                         });
                     }
                     if !finished && !is_internal_url(&normalized) {
+                        if self.mcp_server.revoke_panel_on_navigation(tab_id, &normalized) {
+                            self.emit_mcp_panel_auth(self.tabs.active_id());
+                        }
                         cancel_pending_fts_capture_for_tab(tab_id);
                         self.shields.reset_tab_count(tab_id);
                         if adblock_engine::is_drm_streaming_url(&normalized)
@@ -3245,6 +3280,9 @@ impl BrowserApp {
                         }
                     }
                     if url_changed {
+                        if self.mcp_server.revoke_panel_on_navigation(tab_id, &normalized) {
+                            self.emit_mcp_panel_auth(self.tabs.active_id());
+                        }
                         self.broadcast_tabs();
                     }
                 }
@@ -3750,6 +3788,58 @@ impl BrowserApp {
                 self.handle_mcp_request(request, response);
                 FlowAction::Continue
             }
+            AppEvent::LocalAiModels { ok, models, error } => {
+                let event = HostEvent::LocalAiModelsResult { ok, models, error };
+                self.send_to_chrome(&event);
+                for tab in self.tabs.all_tabs() {
+                    if is_settings_url(&tab.url)
+                        && let Some(wv) = tab.webview.as_ref()
+                    {
+                        send_event_to_webview(wv, &event);
+                    }
+                }
+                FlowAction::Continue
+            }
+            AppEvent::LocalAiReply {
+                request_id,
+                ok,
+                reply,
+                error,
+            } => {
+                self.send_to_chrome(&HostEvent::LocalAiReply {
+                    request_id,
+                    ok,
+                    reply,
+                    error,
+                });
+                FlowAction::Continue
+            }
+            AppEvent::LocalAiContextCaptured {
+                request_id,
+                prompt,
+                context,
+            } => {
+                let cfg = self.settings.get();
+                if cfg.ai_enabled {
+                    crate::local_ai::spawn_chat(
+                        request_id,
+                        cfg.ai_provider.clone(),
+                        cfg.ai_endpoint.clone(),
+                        cfg.ai_model.clone(),
+                        context,
+                        prompt,
+                        self.proxy.clone(),
+                    );
+                } else {
+                    self.send_to_chrome(&HostEvent::LocalAiReply {
+                        request_id,
+                        ok: false,
+                        reply: String::new(),
+                        error: Some("Local AI is disabled in Settings".to_string()),
+                    });
+                }
+                FlowAction::Continue
+            }
             AppEvent::UpdateStatusChanged {
                 state,
                 current_version,
@@ -3906,6 +3996,7 @@ impl BrowserApp {
                         self.emit_adblock_stats(tab.id, &tab.url);
                         self.emit_bookmarks();
                         self.emit_domain_knowledge_state(&tab.url);
+                        self.emit_mcp_panel_auth(Some(tab.id));
                     }
                     self.schedule_suspend_for_hidden_tabs();
                     self.broadcast_tabs();
@@ -3921,6 +4012,7 @@ impl BrowserApp {
                 if let Some(next_active) = self.tabs.close_tab(id, area) {
                     cancel_pending_fts_capture_for_tab(id);
                     self.shields.remove_tab_count(id);
+                    self.mcp_server.revoke_panel(id);
                     self.reader_mode_tabs.remove(&id);
                     self.reader_mode_tokens.remove(&id);
                     if self.tabs.is_empty() {
@@ -5060,18 +5152,49 @@ impl BrowserApp {
             }
             UiCommand::RegenerateMcpToken => {
                 self.mcp_token = mcp::regenerate_token(&self.storage);
+                self.mcp_server.revoke_all_panels();
                 self.sync_mcp_server();
                 self.send_mcp_status(source);
+                self.emit_mcp_panel_auth(self.tabs.active_id());
             }
             UiCommand::SetMcpEnabled { enabled } => {
                 let mut next = self.settings.get().clone();
                 next.mcp_enabled = enabled;
+                if !enabled {
+                    self.mcp_server.revoke_all_panels();
+                }
                 let updated = self.settings.update(&self.storage, next);
                 self.search
                     .set_engine(&updated.search_engine, &updated.custom_search_url);
                 self.sync_mcp_server();
                 self.broadcast_settings(&updated);
                 self.send_mcp_status(source);
+                self.emit_mcp_panel_auth(self.tabs.active_id());
+            }
+            UiCommand::ToggleMcpPanelAuth => {
+                self.toggle_active_panel_mcp_auth();
+            }
+            UiCommand::SetLocalAiDrawerOpen { open } => {
+                if self.ai_drawer_open != open {
+                    self.ai_drawer_open = open;
+                    self.reconcile_window_geometry(self.window.id());
+                }
+            }
+            UiCommand::LocalAiListModels { provider, endpoint } => {
+                crate::local_ai::spawn_list_models(provider, endpoint, self.proxy.clone());
+            }
+            UiCommand::LocalAiChat {
+                request_id,
+                prompt,
+                include_page_context,
+                include_selection,
+            } => {
+                self.handle_local_ai_chat(
+                    request_id,
+                    prompt,
+                    include_page_context,
+                    include_selection,
+                );
             }
             UiCommand::CheckForUpdates => {
                 updater::spawn_update_check(self.proxy.clone(), true);
@@ -5717,6 +5840,14 @@ impl BrowserApp {
             shortcuts::ShortcutAction::ToggleSiteControl => {
                 self.send_to_chrome(&HostEvent::ToggleSiteControl);
             }
+            shortcuts::ShortcutAction::ToggleMcpPanel => {
+                self.toggle_active_panel_mcp_auth();
+            }
+            shortcuts::ShortcutAction::ToggleLocalAi => {
+                self.ai_drawer_open = !self.ai_drawer_open;
+                self.reconcile_window_geometry(self.window.id());
+                self.send_to_chrome(&HostEvent::ToggleLocalAiDrawer);
+            }
         }
         FlowAction::Continue
     }
@@ -6014,22 +6145,137 @@ impl BrowserApp {
         );
     }
 
+    fn emit_mcp_panel_auth(&self, tab_id: Option<TabId>) {
+        let authorized = tab_id
+            .and_then(|id| self.tabs.get(id))
+            .is_some_and(|tab| self.mcp_server.is_panel_authorized(tab.id, &tab.url, false));
+        self.send_to_chrome(&HostEvent::McpPanelAuthChanged {
+            tab_id,
+            authorized,
+            count: self.mcp_server.authorized_count(),
+            is_incognito: false,
+            error: None,
+        });
+    }
+
+    fn toggle_active_panel_mcp_auth(&mut self) {
+        if !self.settings.get().mcp_enabled {
+            self.send_to_chrome(&HostEvent::McpPanelAuthChanged {
+                tab_id: self.tabs.active_id(),
+                authorized: false,
+                count: self.mcp_server.authorized_count(),
+                is_incognito: false,
+                error: Some("Enable local MCP server in Settings -> Security first".to_string()),
+            });
+            return;
+        }
+        let Some(active) = self.tabs.active_tab() else {
+            return;
+        };
+        let tab_id = active.id;
+        let url = active.url.clone();
+        match self.mcp_server.toggle_panel_auth(tab_id, &url, false) {
+            Ok(authorized) => {
+                self.send_to_chrome(&HostEvent::McpPanelAuthChanged {
+                    tab_id: Some(tab_id),
+                    authorized,
+                    count: self.mcp_server.authorized_count(),
+                    is_incognito: false,
+                    error: None,
+                });
+            }
+            Err(err) => {
+                self.send_to_chrome(&HostEvent::McpPanelAuthChanged {
+                    tab_id: Some(tab_id),
+                    authorized: false,
+                    count: self.mcp_server.authorized_count(),
+                    is_incognito: false,
+                    error: Some(err),
+                });
+            }
+        }
+    }
+
+    fn handle_local_ai_chat(
+        &self,
+        request_id: u64,
+        prompt: String,
+        include_page_context: bool,
+        include_selection: bool,
+    ) {
+        let cfg = self.settings.get();
+        if !cfg.ai_enabled {
+            self.send_to_chrome(&HostEvent::LocalAiReply {
+                request_id,
+                ok: false,
+                reply: String::new(),
+                error: Some("Enable Local AI in Settings -> Local AI first".to_string()),
+            });
+            return;
+        }
+        let trimmed_prompt = prompt.trim();
+        if trimmed_prompt.is_empty() {
+            return;
+        }
+        let wants_context = include_page_context || include_selection;
+        if wants_context
+            && let Some(active) = self.tabs.active_tab()
+            && !is_internal_url(&active.url)
+            && let Some(wv) = active.webview.as_ref()
+        {
+            let script = crate::local_ai::extract_ai_context_script(
+                include_page_context,
+                include_selection,
+                crate::local_ai::MAX_CONTEXT_CHARS,
+            );
+            execute_script_for_local_ai(
+                wv,
+                &script,
+                request_id,
+                trimmed_prompt.to_string(),
+                self.proxy.clone(),
+            );
+            return;
+        }
+        crate::local_ai::spawn_chat(
+            request_id,
+            cfg.ai_provider.clone(),
+            cfg.ai_endpoint.clone(),
+            cfg.ai_model.clone(),
+            String::new(),
+            trimmed_prompt.to_string(),
+            self.proxy.clone(),
+        );
+    }
+
     fn handle_mcp_request(
         &mut self,
         request: McpCommand,
         response: std::sync::mpsc::Sender<McpReply>,
     ) {
         if !self.settings.get().mcp_enabled {
-            let _ = response.send(McpReply::Err("Servidor MCP desactivado".to_string()));
+            let _ = response.send(McpReply::Err("MCP server is disabled".to_string()));
             return;
         }
         match request {
+            McpCommand::ListAuthorizedPanels => {
+                let tabs = mcp::filter_mcp_tabs(self.tabs.all_tabs().filter_map(|t| {
+                    if self.mcp_server.is_panel_authorized(t.id, &t.url, false) {
+                        Some((t.id, t.title.clone(), t.url.clone(), false))
+                    } else {
+                        None
+                    }
+                }));
+                let _ = response.send(McpReply::Ok(serde_json::json!({ "panels": tabs })));
+            }
             McpCommand::ListTabs => {
-                let tabs = mcp::filter_mcp_tabs(
-                    self.tabs
-                        .all_tabs()
-                        .map(|t| (t.id, t.title.clone(), t.url.clone(), false)),
-                );
+                let tabs = mcp::filter_mcp_tabs(self.tabs.all_tabs().filter_map(|t| {
+                    if self.mcp_server.is_panel_authorized(t.id, &t.url, false) {
+                        Some((t.id, t.title.clone(), t.url.clone(), false))
+                    } else {
+                        None
+                    }
+                }));
                 let _ = response.send(McpReply::Ok(serde_json::json!({ "tabs": tabs })));
             }
             McpCommand::OpenTab { url } => {
@@ -6087,9 +6333,10 @@ impl BrowserApp {
                     let _ = response.send(McpReply::Err("Tab not found".to_string()));
                     return;
                 };
-                if !mcp::is_tab_accessible_to_mcp(&tab.url, false) {
+                if !self.mcp_server.is_panel_authorized(tab_id, &tab.url, false) {
                     let _ = response.send(McpReply::Err(
-                        "Reading internal or incognito tabs is not allowed".to_string(),
+                        "Panel is not authorized for MCP (press Alt+A on the panel to authorize)"
+                            .to_string(),
                     ));
                     return;
                 }
@@ -6098,6 +6345,25 @@ impl BrowserApp {
                     return;
                 };
                 let script = mcp::extract_content_script(max_chars);
+                execute_script_for_mcp(wv, &script, response);
+            }
+            McpCommand::GetPanelSelection { tab_id, max_chars } => {
+                let Some(tab) = self.tabs.get(tab_id) else {
+                    let _ = response.send(McpReply::Err("Tab not found".to_string()));
+                    return;
+                };
+                if !self.mcp_server.is_panel_authorized(tab_id, &tab.url, false) {
+                    let _ = response.send(McpReply::Err(
+                        "Panel is not authorized for MCP (press Alt+A on the panel to authorize)"
+                            .to_string(),
+                    ));
+                    return;
+                }
+                let Some(wv) = tab.webview.as_ref() else {
+                    let _ = response.send(McpReply::Err("Tab is hibernated".to_string()));
+                    return;
+                };
+                let script = mcp::extract_selection_script(max_chars);
                 execute_script_for_mcp(wv, &script, response);
             }
             McpCommand::Click { tab_id, selector } => {
@@ -6109,9 +6375,9 @@ impl BrowserApp {
                     let _ = response.send(McpReply::Err("Tab not found".to_string()));
                     return;
                 };
-                if !mcp::is_tab_accessible_to_mcp(&tab.url, false) {
+                if !self.mcp_server.is_panel_authorized(tab_id, &tab.url, false) {
                     let _ = response.send(McpReply::Err(
-                        "Interacting with internal or incognito tabs is not allowed".to_string(),
+                        "Panel is not authorized for MCP".to_string(),
                     ));
                     return;
                 }
@@ -6135,9 +6401,9 @@ impl BrowserApp {
                     let _ = response.send(McpReply::Err("Tab not found".to_string()));
                     return;
                 };
-                if !mcp::is_tab_accessible_to_mcp(&tab.url, false) {
+                if !self.mcp_server.is_panel_authorized(tab_id, &tab.url, false) {
                     let _ = response.send(McpReply::Err(
-                        "Interacting with internal or incognito tabs is not allowed".to_string(),
+                        "Panel is not authorized for MCP".to_string(),
                     ));
                     return;
                 }
@@ -6159,15 +6425,16 @@ impl BrowserApp {
                     ));
                     return;
                 }
-                if !mcp::is_tab_accessible_to_mcp(&tab.url, false) {
+                if !self.mcp_server.is_panel_authorized(tab_id, &tab.url, false) {
                     let _ = response.send(McpReply::Err(
-                        "Internal tabs cannot be closed via MCP".to_string(),
+                        "Panel is not authorized for MCP".to_string(),
                     ));
                     return;
                 }
                 let area = self.current_content_area();
                 let closed = self.tabs.close_tab(tab_id, area).is_some();
                 if closed {
+                    self.mcp_server.revoke_panel(tab_id);
                     cancel_pending_fts_capture_for_tab(tab_id);
                     self.shields.remove_tab_count(tab_id);
                     if self.tabs.is_empty() {
@@ -7279,6 +7546,7 @@ impl BrowserApp {
             is_incognito,
             is_always_on_top: false,
             dragging_for_dock: false,
+            ai_drawer_open: false,
             incognito_context,
             _incognito_dir: incognito_dir,
             pending_incognito_reveal: None,
@@ -8851,6 +9119,46 @@ impl BrowserApp {
                     send_event_to_webview(&detached.chrome_ui, &HostEvent::ToggleSiteControl);
                 }
             }
+            shortcuts::ShortcutAction::ToggleMcpPanel => {
+                let mcp_enabled = self.settings.get().mcp_enabled;
+                if let Some(detached) = self.detached_windows.get(&window_id) {
+                    let err = if !mcp_enabled {
+                        "Enable local MCP server in Settings -> Security first"
+                    } else if detached.is_incognito {
+                        "InPrivate tabs cannot be authorized for MCP"
+                    } else {
+                        "MCP authorization is restricted to the main window"
+                    };
+                    send_event_to_webview(
+                        &detached.chrome_ui,
+                        &HostEvent::McpPanelAuthChanged {
+                            tab_id: detached.tabs.active_id(),
+                            authorized: false,
+                            count: self.mcp_server.authorized_count(),
+                            is_incognito: detached.is_incognito,
+                            error: Some(err.to_string()),
+                        },
+                    );
+                }
+            }
+            shortcuts::ShortcutAction::ToggleLocalAi => {
+                let mut should_send = false;
+                if let Some(detached) = self.detached_windows.get_mut(&window_id)
+                    && !detached.is_incognito
+                {
+                    detached.ai_drawer_open = !detached.ai_drawer_open;
+                    should_send = true;
+                }
+                if should_send {
+                    self.reconcile_window_geometry(window_id);
+                    if let Some(detached) = self.detached_windows.get(&window_id) {
+                        send_event_to_webview(
+                            &detached.chrome_ui,
+                            &HostEvent::ToggleLocalAiDrawer,
+                        );
+                    }
+                }
+            }
             _ => {}
         }
         FlowAction::Continue
@@ -9583,6 +9891,18 @@ impl BrowserApp {
             }
             UiCommand::OpenSettingsSection { section } => {
                 self.handle_open_settings_section(&section);
+            }
+            UiCommand::SetLocalAiDrawerOpen { open } => {
+                let mut changed = false;
+                if let Some(detached) = self.detached_windows.get_mut(&window_id)
+                    && detached.ai_drawer_open != open
+                {
+                    detached.ai_drawer_open = open;
+                    changed = true;
+                }
+                if changed {
+                    self.reconcile_window_geometry(window_id);
+                }
             }
             UiCommand::ListPasswords => {
                 let event = match self.passwords.list_summaries(&self.storage) {
@@ -12817,6 +13137,78 @@ fn execute_script_for_mcp(
     ));
 }
 
+#[cfg(target_os = "windows")]
+fn execute_script_for_local_ai(
+    webview: &WebView,
+    script: &str,
+    request_id: u64,
+    prompt: String,
+    proxy: EventLoopProxy<AppEvent>,
+) {
+    use webview2_com::ExecuteScriptCompletedHandler;
+    use windows_core::HSTRING;
+    use wry::WebViewExtWindows;
+
+    let js = HSTRING::from(script);
+    let err_proxy = proxy.clone();
+    let err_prompt = prompt.clone();
+    let handler = ExecuteScriptCompletedHandler::create(Box::new(move |hr, raw| {
+        let context = if hr.is_err() {
+            String::new()
+        } else {
+            match serde_json::from_str::<serde_json::Value>(&raw) {
+                Ok(serde_json::Value::String(inner)) => {
+                    serde_json::from_str::<serde_json::Value>(&inner)
+                        .ok()
+                        .and_then(|v| v.get("text").and_then(serde_json::Value::as_str).map(String::from))
+                        .unwrap_or(inner)
+                }
+                Ok(other) => other
+                    .get("text")
+                    .and_then(serde_json::Value::as_str)
+                    .map(String::from)
+                    .unwrap_or_default(),
+                Err(_) => String::new(),
+            }
+        };
+        let _ = proxy.send_event(AppEvent::LocalAiContextCaptured {
+            request_id,
+            prompt: prompt.clone(),
+            context,
+        });
+        Ok(())
+    }));
+
+    let result = unsafe {
+        webview
+            .controller()
+            .CoreWebView2()
+            .and_then(|core| core.ExecuteScript(&js, &handler))
+    };
+    if result.is_err() {
+        let _ = err_proxy.send_event(AppEvent::LocalAiContextCaptured {
+            request_id,
+            prompt: err_prompt,
+            context: String::new(),
+        });
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn execute_script_for_local_ai(
+    _webview: &WebView,
+    _script: &str,
+    request_id: u64,
+    prompt: String,
+    proxy: EventLoopProxy<AppEvent>,
+) {
+    let _ = proxy.send_event(AppEvent::LocalAiContextCaptured {
+        request_id,
+        prompt,
+        context: String::new(),
+    });
+}
+
 fn ensure_profile_subdir(name: &str) -> PathBuf {
     if let Some(root) = addons::navito_root() {
         let dir = root.join(name);
@@ -13729,6 +14121,27 @@ struct PeekLayout {
     webview: PhysRect,
 }
 
+fn compute_ai_drawer_rect(content: PhysRect, scale: f64) -> (PhysRect, PhysRect) {
+    let desired_w = (360.0 * scale.max(0.1)).round().max(0.0) as i64;
+    let content_w = i64::from(content.width);
+    let max_drawer_w = (content_w - 320).max(0);
+    let drawer_w = desired_w.min(max_drawer_w);
+    let new_content_w = (content_w - drawer_w).max(0) as u32;
+    let adjusted_content = PhysRect {
+        x: content.x,
+        y: content.y,
+        width: new_content_w,
+        height: content.height,
+    };
+    let drawer_rect = PhysRect {
+        x: content.x.saturating_add(new_content_w as i32),
+        y: content.y,
+        width: drawer_w as u32,
+        height: content.height,
+    };
+    (adjusted_content, drawer_rect)
+}
+
 fn compute_peek_layout(content: PhysRect, scale: f64) -> PeekLayout {
     let safe_scale = scale.max(0.1);
     let avail_w = content.width.max(1);
@@ -13806,6 +14219,8 @@ fn map_ipc_shortcut(action: &str, index: Option<usize>) -> Option<shortcuts::Sho
         "capture_screenshot" => Some(shortcuts::ShortcutAction::CaptureScreenshot),
         "toggle_sticky_notes" => Some(shortcuts::ShortcutAction::ToggleStickyNotes),
         "toggle_site_control" => Some(shortcuts::ShortcutAction::ToggleSiteControl),
+        "toggle_mcp_panel" => Some(shortcuts::ShortcutAction::ToggleMcpPanel),
+        "toggle_local_ai" => Some(shortcuts::ShortcutAction::ToggleLocalAi),
         _ => None,
     }
 }
